@@ -11,7 +11,6 @@ type sessionSnapshot struct {
 	peer     *rpc.Peer
 	revision uint64
 	seq      uint64
-	initial  bool // the connection handshake or its retry must publish the authoritative list
 }
 
 func (m *Machine) beginSessionSnapshot(peer *rpc.Peer) *sessionSnapshot {
@@ -41,12 +40,13 @@ func (m *Machine) installSessionsSnapshot(snapshot *sessionSnapshot, list []prot
 		return false, false
 	}
 	if m.sessionRevision != snapshot.revision {
-		// The sessions.list RPC succeeded on this peer even though a newer sessions.changed already advanced the list.
-		// A complete early event could not yet be published on a replacement
-		// connection. Once the initial RPC succeeds, forward the accepted
-		// event again with its current completeness, never the stale RPC rows.
+		// An event can arrive before any successful list response. Whichever
+		// caller opens the initial gate must publish that event once, even
+		// if the caller itself only wanted to observe the list. A forwarding
+		// caller can also drain a newer probe's unpublished list once.
+		first := !m.initialListDone
 		m.initialListDone = true
-		forwardCurrent := snapshot.initial && forward && m.currentConnectionListCompleteLocked(time.Now())
+		forwardCurrent := (first || (forward && m.sessionsUnforwarded)) && m.currentConnectionListCompleteLocked(time.Now())
 		if forwardCurrent {
 			m.sessionsUnforwarded = false
 		}

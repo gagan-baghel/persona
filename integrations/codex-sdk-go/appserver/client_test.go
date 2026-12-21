@@ -500,3 +500,109 @@ func TestIDStringKeys(t *testing.T) {
 		t.Fatalf("raw id key = %q", id.String())
 	}
 }
+
+func TestCloseCancelsInFlightApprovalHandlerContext(t *testing.T) {
+	tr := newScriptedTransport()
+	entered := make(chan struct{})
+	done := make(chan error, 1)
+	c := NewClient(tr, WithApprovalHandler(func(ctx context.Context, req *ServerRequest, p *ApprovalRequest) (any, error) {
+		close(entered)
+		select {
+		case <-ctx.Done():
+			done <- ctx.Err()
+			return nil, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+			done <- errors.New("approval context was not canceled on client close")
+			return nil, errors.New("timeout")
+		}
+	}))
+	go func() { _ = c.Run() }()
+
+	tr.WriteServer(serverLine(t, map[string]any{
+		"jsonrpc": "2.0", "id": 11, "method": RequestCommandApproval,
+		"params": map[string]any{"threadId": "th1", "command": "ls"},
+	}))
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("approval handler not invoked")
+	}
+	_ = c.Close()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("approval ctx err = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("approval handler did not finish")
+	}
+}
+
+func TestTransportEOFCancelsInFlightApprovalHandlerContext(t *testing.T) {
+	tr := newScriptedTransport()
+	entered := make(chan struct{})
+	done := make(chan error, 1)
+	c := NewClient(tr, WithApprovalHandler(func(ctx context.Context, req *ServerRequest, p *ApprovalRequest) (any, error) {
+		close(entered)
+		select {
+		case <-ctx.Done():
+			done <- ctx.Err()
+			return nil, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+			done <- errors.New("approval context was not canceled on transport EOF")
+			return nil, errors.New("timeout")
+		}
+	}))
+	go func() { _ = c.Run() }()
+
+	tr.WriteServer(serverLine(t, map[string]any{
+		"jsonrpc": "2.0", "id": 12, "method": RequestCommandApproval,
+		"params": map[string]any{"threadId": "th1", "command": "ls"},
+	}))
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("approval handler not invoked")
+	}
+	_ = tr.Close()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("approval ctx err = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("approval handler did not finish")
+	}
+}
+
+func TestApprovalHandlerUnmarshalableResultSendsRPCError(t *testing.T) {
+	tr := newScriptedTransport()
+	c := NewClient(tr, WithApprovalHandler(func(ctx context.Context, req *ServerRequest, p *ApprovalRequest) (any, error) {
+		return make(chan int), nil
+	}))
+	go func() { _ = c.Run() }()
+	defer c.Close()
+
+	tr.WriteServer(serverLine(t, map[string]any{
+		"jsonrpc": "2.0", "id": "req-bad-json", "method": RequestCommandApproval,
+		"params": map[string]any{"threadId": "th1", "command": "ls"},
+	}))
+
+	select {
+	case line := <-tr.in:
+		var resp Response
+		if err := json.Unmarshal(line, &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.ID.String() != "s:req-bad-json" {
+			t.Fatalf("id = %s, want s:req-bad-json", resp.ID.String())
+		}
+		if resp.Error == nil || resp.Error.Code != CodeInternalError {
+			t.Fatalf("response error = %+v, want CodeInternalError", resp.Error)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("expected JSON-RPC error response for unmarshalable approval result")
+	}
+}

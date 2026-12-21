@@ -467,7 +467,7 @@ func (c *codexRemote) enqueueBackgroundJoins(ids []string) {
 	}
 	c.joinMu.Lock()
 	if c.joinBook == nil {
-		c.joinBook = codexdaemon.NewJoinQueue(max(codexJoinConcurrency, 1))
+		c.joinBook = codexdaemon.NewJoinQueue(max(codexdaemon.JoinConcurrency, 1))
 	}
 	start := c.joinBook.Enqueue(ids)
 	c.joinMu.Unlock()

@@ -28,7 +28,7 @@ var orchestratorModelPattern = sync.OnceValue(func() *regexp.Regexp {
 
 // IsOrchestratorModelID reports whether id names an Antigravity Orchestrator meta-model.
 func IsOrchestratorModelID(id string) bool {
-	s := strings.TrimSpace(id)
+	s := TrimModelWindow(id)
 	return s != "" && orchestratorModelPattern().MatchString(s)
 }
 

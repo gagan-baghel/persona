@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
+	"github.com/nwverse/persona/server/internal/assistant/todolist"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -1235,77 +1236,50 @@ func TestDirectionTreeEffectiveDirectionsTodosV2(t *testing.T) {
 	// the legacy supervisor, origin, ancestor and unanimous-subtree inference rules.
 
 	// 1. Undirected umbrella parent with unanimous children under conv_lead_a (plus an undirected sibling).
-	umbrellaA := e.task("Umbrella goal A", func(td *Todo) {
-		td.directionStored = false
-	})
-	umbrellaAChild1 := e.task("Umbrella A child 1", func(td *Todo) {
-		td.PartOf = umbrellaA
-		td.DirectionID = "conv_lead_a"
-	})
-	umbrellaAChild2 := e.task("Umbrella A child 2 (undirected sibling)", func(td *Todo) {
-		td.PartOf, td.directionStored = umbrellaA, false
-	})
+	legacyTask := func(title string, edit func(*Todo)) string {
+		return e.task(title, func(td *Todo) {
+			td.directionStored = false
+			if edit != nil {
+				edit(td)
+			}
+		})
+	}
+	umbrellaA := legacyTask("Umbrella goal A", nil)
+	umbrellaAChild1 := e.task("Umbrella A child 1", func(td *Todo) { td.PartOf, td.DirectionID = umbrellaA, "conv_lead_a" })
+	umbrellaAChild2 := legacyTask("Umbrella A child 2 (undirected sibling)", func(td *Todo) { td.PartOf = umbrellaA })
 
 	// 2. Directed parent with undirected child (part_of ancestor inheritance).
-	directedParentB := e.task("Directed parent B", func(td *Todo) {
-		td.DirectionID = "conv_lead_b"
-	})
-	inheritedChildB := e.task("Undirected child of B", func(td *Todo) {
-		td.PartOf, td.directionStored = directedParentB, false
-	})
+	directedParentB := e.task("Directed parent B", func(td *Todo) { td.DirectionID = "conv_lead_b" })
+	inheritedChildB := legacyTask("Undirected child of B", func(td *Todo) { td.PartOf = directedParentB })
 
 	// 3. Undirected umbrella parent with conflicting children (conv_lead_a vs conv_lead_b) -> stays in secretary.
-	conflictUmbrella := e.task("Conflicting umbrella", func(td *Todo) {
-		td.directionStored = false
-	})
-	conflictChildA := e.task("Conflict child A", func(td *Todo) {
-		td.PartOf = conflictUmbrella
-		td.Supervision = &Supervision{Supervisor: "conv_lead_a"}
-		td.directionStored = false
-	})
-	conflictChildB := e.task("Conflict child B", func(td *Todo) {
-		td.PartOf = conflictUmbrella
-		td.Supervision = &Supervision{Supervisor: "conv_lead_b"}
-		td.directionStored = false
-	})
+	conflictUmbrella := legacyTask("Conflicting umbrella", nil)
+	conflictChildA := legacyTask("Conflict child A", func(td *Todo) { td.PartOf, td.Supervision = conflictUmbrella, &Supervision{Supervisor: "conv_lead_a"} })
+	conflictChildB := legacyTask("Conflict child B", func(td *Todo) { td.PartOf, td.Supervision = conflictUmbrella, &Supervision{Supervisor: "conv_lead_b"} })
 
 	// 4. Explicit direction_id pointing to an ended/unknown (non-leader) direction stays in secretary even when
 	// supervisor, origin, and children belong to current leader conv_lead_a.
 	endedExplicit := e.task("Explicit ended direction", func(td *Todo) {
-		td.DirectionID = "conv_lead_ended"
-		td.Origin = "conv_lead_a"
+		td.DirectionID, td.Origin = "conv_lead_ended", "conv_lead_a"
 		td.Supervision = &Supervision{Supervisor: "conv_lead_a"}
 	})
-	endedExplicitChild := e.task("Child of ended explicit", func(td *Todo) {
-		td.PartOf = endedExplicit
-		td.Supervision = &Supervision{Supervisor: "conv_lead_a"}
-		td.directionStored = false
-	})
+	endedExplicitChild := legacyTask("Child of ended explicit", func(td *Todo) { td.PartOf, td.Supervision = endedExplicit, &Supervision{Supervisor: "conv_lead_a"} })
 
 	// 5. Worker task under a closed task-leader agent keeps existing taskOwner behavior (resolving to conv_lead_b),
 	// and an undirected umbrella parent above that orphan worker inherits conv_lead_b.
 	closedLead := e.task("Closed leader task", func(td *Todo) {
-		td.Supervision = &Supervision{Supervisor: "conv_lead_b"}
-		td.DoneAt = &now
+		td.Supervision, td.DoneAt = &Supervision{Supervisor: "conv_lead_b"}, &now
 		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-lead-old", Source: sourceLeader}}
 	})
-	workerUmbrella := e.task("Umbrella above orphan worker", func(td *Todo) {
-		td.directionStored = false
-	})
-	orphanWorker := e.task("Orphan worker of closed leader", func(td *Todo) {
-		td.PartOf = workerUmbrella
-		td.Supervision = &Supervision{Supervisor: leaderRef("mac", "s-lead-old")}
+	workerUmbrella := legacyTask("Umbrella above orphan worker", nil)
+	orphanWorker := legacyTask("Orphan worker of closed leader", func(td *Todo) {
+		td.PartOf, td.Supervision = workerUmbrella, &Supervision{Supervisor: leaderRef("mac", "s-lead-old")}
 		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-w2", Source: sourceWorker, Via: closedLead}}
-		td.directionStored = false
 	})
 
 	// 6. Cycle in part_of stays safe and lands in secretary.
-	cycleA := e.task("Cycle A", func(td *Todo) {
-		td.directionStored = false
-	})
-	cycleB := e.task("Cycle B", func(td *Todo) {
-		td.PartOf, td.directionStored = cycleA, false
-	})
+	cycleA := legacyTask("Cycle A", nil)
+	cycleB := legacyTask("Cycle B", func(td *Todo) { td.PartOf = cycleA })
 	e.s.todos.mu.Lock()
 	e.s.todos.todos[cycleA].PartOf = cycleB
 	e.s.todos.mu.Unlock()
@@ -1313,12 +1287,11 @@ func TestDirectionTreeEffectiveDirectionsTodosV2(t *testing.T) {
 	byID := func(tr directionTree) map[string]string {
 		out := map[string]string{}
 		for _, d := range tr.Directions {
-			group := d.ID
 			if d.Secretary {
-				group = "secretary"
+				d.ID = "secretary"
 			}
 			for _, tk := range d.Tasks {
-				out[tk.ID] = group
+				out[tk.ID] = d.ID
 			}
 		}
 		return out
@@ -1358,6 +1331,14 @@ func TestDirectionTreeEffectiveDirectionsTodosV2(t *testing.T) {
 				t.Errorf("board row %s has direction %q, tree has %q", row.ID, row.EffectiveDirectionID, v2[row.ID])
 			}
 		}
+	}
+	cold := now.Add(-31 * 24 * time.Hour)
+	e.s.todos.mu.Lock()
+	e.s.todos.todos[umbrellaAChild1].DoneAt = &cold
+	e.s.todos.mu.Unlock()
+	hot := byID(e.s.directionTree(todolist.WithCutoff(context.Background(), todolist.Cutoff(now)), now))
+	if hot[umbrellaA] != "conv_lead_a" || hot[umbrellaAChild2] != "conv_lead_a" {
+		t.Fatalf("hot-window owners = %v; want the umbrella and sibling under conv_lead_a", hot)
 	}
 }
 

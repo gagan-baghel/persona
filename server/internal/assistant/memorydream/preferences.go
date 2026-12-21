@@ -29,6 +29,24 @@ type target struct {
 	machine, session, cwd, assistant string
 }
 
+// LeaderProgressKey is the per-conversation watermark setting for a direction leader's dream pass. The main chat keeps
+// the historical ProgressKey ("assistant.memory_dream"); every leader transcript gets its own key so its checkpoint
+// never overwrites the main chat's or another leader's. The value is the same MemoryDreamProgressRecord shape.
+func LeaderProgressKey(session string) string {
+	return ProgressKey + ".leader." + session
+}
+
+// preferenceCheckpoint stores the finished run's progress record under key. The package-level PreferenceCheckpoint
+// keeps the legacy main-chat key for callers that do not carry a scope.
+func preferenceCheckpoint(key string) Checkpoint {
+	return func(_ context.Context, run Run) (string, any, error) {
+		if run.Change != nil && run.Change.Progress != nil {
+			return key, *run.Change.Progress, nil
+		}
+		return "", nil, nil
+	}
+}
+
 type Snapshot = assistantwire.MemoryDreamSnapshot
 type Page = assistantwire.MemoryDreamTranscriptPage
 
@@ -44,20 +62,35 @@ type PreferencesHost interface {
 }
 
 type Preferences struct {
-	journal  Journal
-	store    Store
-	host     PreferencesHost
-	evidence bool
+	journal     Journal
+	store       Store
+	host        PreferencesHost
+	evidence    bool
+	progressKey string
 }
 
 func PreferencesOn(store Store, host PreferencesHost) Preferences {
-	return Preferences{journal: At(store), store: store, host: host}
+	return Preferences{journal: At(store), store: store, host: host, progressKey: ProgressKey}
+}
+
+// WithProgressKey points the pass at a per-scope watermark setting. The main chat keeps the default ProgressKey;
+// each direction leader uses LeaderProgressKey(session) so its checkpoint never overwrites another scope's.
+func (p Preferences) WithProgressKey(key string) Preferences {
+	p.progressKey = key
+	return p
+}
+
+func (p Preferences) key() string {
+	if p.progressKey == "" {
+		return ProgressKey
+	}
+	return p.progressKey
 }
 
 func (p Preferences) Run(ctx context.Context, machine, session, cwd, assistant string) {
 	target := target{machine: machine, session: session, cwd: cwd, assistant: assistant}
 	var progress Progress
-	if _, err := p.store.Setting(ctx, ProgressKey, &progress); err != nil {
+	if _, err := p.store.Setting(ctx, p.key(), &progress); err != nil {
 		p.host.Log("memory dreaming: read progress: %v", err)
 		return
 	}
@@ -118,13 +151,13 @@ func (p Preferences) Run(ctx context.Context, machine, session, cwd, assistant s
 		defer cancel()
 		var checkpoint Checkpoint
 		if state != assistantwire.MemoryDreamStateFailed {
-			checkpoint = PreferenceCheckpoint
+			checkpoint = preferenceCheckpoint(p.key())
 		}
 		if err := p.journal.Finish(save, run, state, reason, time.Now(), checkpoint); err != nil {
 			p.host.Log("memory dreaming: finish run: %v", err)
 		}
 	}
-	if err := p.store.PutSetting(ctx, ProgressKey, progress); err != nil {
+	if err := p.store.PutSetting(ctx, p.key(), progress); err != nil {
 		p.host.Log("memory dreaming: save progress: %v", err)
 		finish(assistantwire.MemoryDreamStateFailed, assistantwire.MemoryDreamReasonMemory)
 		return

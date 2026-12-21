@@ -180,6 +180,11 @@ func (s *Service) UpdatePhoto(ctx context.Context, id string, n int, upd PhotoUp
 		}
 		note = clean
 	}
+	if _, _, exists, err := s.loadMeta(ctx, did); err != nil {
+		return nil, err
+	} else if !exists {
+		return nil, ErrNotFound
+	}
 
 	out := &PhotoOutcome{N: n}
 	var stored materialalgo.StoredPhoto
@@ -216,6 +221,7 @@ func (s *Service) UpdatePhoto(ctx context.Context, id string, n int, upd PhotoUp
 	if err != nil {
 		return nil, err
 	}
+	out.ID = stored.ID
 	out.Revision = rev
 	out.Photo = materialalgo.PhotoOf(stored, nil)
 	return out, nil

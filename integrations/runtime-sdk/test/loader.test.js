@@ -414,3 +414,117 @@ test('stop() immediately wakes a long idleEveryMs busy-wait and allows a later s
   await loader.offer(v2)
   await until('switch to v2 after restart', () => n.hello?.version === 'v2', 5000)
 })
+
+test('stop() during initial start() stops the late-started instance once and clears running', async (t) => {
+  const { n, host, loader } = await setup(t)
+  let releaseV1
+  let v1Entering = false
+  const v1Gate = new Promise((resolve) => { releaseV1 = resolve })
+  host.beforeStart = (version) => {
+    if (version !== 'v1') return
+    v1Entering = true
+    return v1Gate
+  }
+
+  const starting = loader.start()
+  try {
+    await until('v1 entering start', () => v1Entering, 5000)
+
+    const stopping = loader.stop()
+    releaseV1()
+    await Promise.all([starting, stopping])
+  } finally {
+    releaseV1()
+  }
+
+  assert.equal(loader.running, undefined)
+  assert.equal(loader.instance, undefined)
+  assert.deepEqual(host.stops, ['v1'], 'late-started instance must be stopped exactly once')
+  await until('every runtime disconnected', () => n.peers.size === 0)
+})
+
+test('stop() while a stored version fails to start does not start the shipped fallback', async (t) => {
+  const { n, root, store, host, loader } = await setup(t)
+  const v2 = packageOf('v2')
+  n.offer = v2
+  await loader.start()
+  await until('the switch to v2', () => n.hello?.version === 'v2', 5000)
+  await loader.stop()
+
+  let releaseV2
+  let v2Entering = false
+  const v2Gate = new Promise((resolve) => { releaseV2 = resolve })
+  const host2 = {
+    socket: n.path,
+    starts: [],
+    stops: [],
+    instances: [],
+    busy: () => false,
+    beforeStart: async (version) => {
+      if (version === 'v2') {
+        v2Entering = true
+        await v2Gate
+        throw new Error('v2 failed during shutdown')
+      }
+    },
+  }
+  const again = createLoader({ name: NAME, patterns: PATTERNS, root, entry: 'impl/plugin.js', store, context: host2, log: () => {} })
+  t.after(async () => {
+    releaseV2()
+    await again.stop()
+    for (const rt of host2.instances) rt.stop()
+  })
+
+  const starting = again.start()
+  try {
+    await until('v2 entering start', () => v2Entering, 5000)
+
+    const stopping = again.stop()
+    releaseV2()
+    await Promise.all([starting, stopping])
+  } finally {
+    releaseV2()
+  }
+
+  assert.equal(again.running, undefined)
+  assert.deepEqual(host2.starts, [], 'shipped fallback must not start after stop()')
+  assert.deepEqual(host2.stops, [])
+  await until('every runtime disconnected', () => n.peers.size === 0)
+})
+
+test('stop() while an update starts the next version does not double-stop the previous version', async (t) => {
+  const { n, host, loader } = await setup(t)
+  const v2 = packageOf('v2')
+  let releaseV2
+  let v2Entering = false
+  const v2Gate = new Promise((resolve) => { releaseV2 = resolve })
+  host.beforeStart = (version) => {
+    if (version !== 'v2') return
+    v2Entering = true
+    return v2Gate
+  }
+  n.offerUpdates = false
+  n.offer = v2
+  await loader.start()
+  await n.ready
+
+  let runningDuringSwitch
+  let instanceDuringSwitch
+  try {
+    void loader.offer(v2)
+    await until('v2 entering start', () => v2Entering, 5000)
+    runningDuringSwitch = loader.running
+    instanceDuringSwitch = loader.instance
+
+    const stopping = loader.stop()
+    releaseV2()
+    await stopping
+  } finally {
+    releaseV2()
+  }
+  assert.equal(runningDuringSwitch, undefined, 'stopped old version must not be reported while next version starts')
+  assert.equal(instanceDuringSwitch, undefined, 'stopped old version must not be exposed while next version starts')
+  assert.equal(loader.running, undefined)
+  assert.deepEqual(host.stops, ['v1', 'v2'], 'old and next versions must each be stopped once')
+  await until('every runtime disconnected', () => n.peers.size === 0)
+})

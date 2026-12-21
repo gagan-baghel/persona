@@ -55,7 +55,7 @@ func (s *Service) WriteMinutes(ctx context.Context, max int) (int, error) {
 	for _, id := range ids {
 		m, _, exists, err := s.loadMeta(ctx, id)
 		if err != nil {
-			return len(todo), err
+			return 0, err
 		}
 		if !exists || !minutesDue(m, now) {
 			continue
@@ -398,9 +398,9 @@ func (s *Service) runMinutes(ctx context.Context, did kbdoc.DomainID, quiet bool
 		return nil, err
 	}
 
-	result := &minutesResult{ID: did, Version: doc.Version, Revision: m.Revision, Quiet: quiet, Minutes: doc}
+	result := &minutesResult{ID: did, Version: doc.Version, Revision: doc.Revision, Quiet: quiet, Minutes: doc}
 	if !quiet && s.notify.OnMinutesWritten != nil {
-		s.notify.OnMinutesWritten(ctx, MinutesWrittenEvent{ID: did, Revision: m.Revision, Version: doc.Version})
+		s.notify.OnMinutesWritten(ctx, MinutesWrittenEvent{ID: did, Revision: doc.Revision, Version: doc.Version})
 	}
 	return result, nil
 }
@@ -426,6 +426,9 @@ func (s *Service) completeJSON(ctx context.Context, purpose, system, user string
 
 // recordMinutesFailure applies the legacy failure counters and state plan.
 func (s *Service) recordMinutesFailure(ctx context.Context, did kbdoc.DomainID, err error) (*minutesResult, error) {
+	if isModelOutage(err) || errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+		return nil, err
+	}
 	now := s.clock()
 	reason, timeout := classifyMinutesError(err)
 	becameFailed := false

@@ -20,7 +20,7 @@ func TestDeliveryRefreshesOnlyReplacedSource(t *testing.T) {
 			live, archived := 0, 0
 			publish := func(machine string, gen *byte, complete bool, rows []proto.Session, fail string) {
 				t.Helper()
-				d, ok := h.Delivery(machine, gen, complete)
+				d, ok := h.Delivery(machine, gen, complete, nil)
 				if !ok {
 					return
 				}
@@ -63,10 +63,10 @@ func TestDeliveryRefreshesOnlyReplacedSource(t *testing.T) {
 			publish("B", first, true, rows, "")
 			publish("A", first, true, rows, "")
 			check(2, 2)
-			if _, ok := h.Delivery("A", second, false); ok {
+			if _, ok := h.Delivery("A", second, false, nil); ok {
 				t.Fatal("replacement accepted a partial list")
 			}
-			d, ok := h.Delivery("A", second, true)
+			d, ok := h.Delivery("A", second, true, nil)
 			if !ok || d.Begin(third) {
 				t.Fatal("accepted a read crossing connections")
 			}
@@ -99,7 +99,7 @@ func TestDeliveryCompletesInitialPartialList(t *testing.T) {
 	msg := assistantwire.FleetSessions{MachineID: "a", Sessions: sessionRows(4)}
 	publish := func(generation *byte, complete bool, want string) {
 		t.Helper()
-		d, ok := h.Delivery("a", generation, complete)
+		d, ok := h.Delivery("a", generation, complete, nil)
 		if !ok || !d.Begin(generation) {
 			t.Fatal("unexpectedly rejected snapshot")
 		}
@@ -112,7 +112,7 @@ func TestDeliveryCompletesInitialPartialList(t *testing.T) {
 		}
 	}
 	publish(first, false, assistantwire.EventFleetSessions)
-	if _, ok := h.Delivery("a", second, false); ok {
+	if _, ok := h.Delivery("a", second, false, nil); ok {
 		t.Fatal("carried a partial source across reconnect")
 	}
 	publish(first, true, assistantwire.EventFleetSessions)
@@ -120,4 +120,45 @@ func TestDeliveryCompletesInitialPartialList(t *testing.T) {
 	publish(second, true, assistantwire.EventFleetSessions)
 	h.Reset()
 	publish(first, true, assistantwire.EventFleetSessions)
+}
+
+func TestDeliveryRestoresReconnectedSegmentsOnLogicalRoot(t *testing.T) {
+	for _, root := range []*byte{nil, new(byte)} {
+		var h sessionspatch.History
+		msg := assistantwire.FleetSessions{MachineID: "a", Sessions: sessionRows(4)}
+		b, c := new(byte), new(byte)
+		var lists, archives int
+		publish := func(segments map[string]*byte, fail bool, want int) {
+			t.Helper()
+			// Root is offline or projected only. Other segments are independent of it.
+			d, ok := h.Delivery("a", root, false, segments)
+			if !ok || !d.Begin(root) {
+				t.Fatal("unavailable root hid its active segment")
+			}
+			archiveOK := h.TellArchived("a", archiveread.Part{}, nil, func(string, []proto.Session) {}, func(event string, _ any) error {
+				archives++
+				return nil
+			})
+			event, _ := h.Prepare(msg, true)
+			if event != "" {
+				if event != assistantwire.EventFleetSessions {
+					t.Fatal("patch against an invalidated root")
+				}
+				lists++
+				d.Finish(!fail && archiveOK)
+			}
+			if lists != want || archives != want {
+				t.Fatalf("live=%d, archive=%d, want both %d", lists, archives, want)
+			}
+		}
+		publish(map[string]*byte{"b": b, "c": c}, false, 1)
+		publish(map[string]*byte{"b": b}, false, 1) // no new evidence while c is unavailable
+		c = new(byte)
+		publish(map[string]*byte{"b": b, "c": c}, false, 2)
+		publish(map[string]*byte{"b": b, "c": c}, false, 2)
+		b = new(byte)
+		publish(map[string]*byte{"b": b, "c": c}, true, 3)
+		publish(map[string]*byte{"b": b, "c": c}, false, 4)
+		publish(map[string]*byte{"b": b, "c": c}, false, 4)
+	}
 }

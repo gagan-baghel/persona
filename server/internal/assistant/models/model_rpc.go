@@ -135,7 +135,6 @@ type CheckedCall struct {
 	schema            map[string]any
 	Timeout           time.Duration `json:"-"`
 	continueOnRefusal bool
-	emptyTruncation   bool // stop failover even if the low-effort retry fails differently
 }
 
 // WithContinueOnRefusal returns a copy of c that allows candidate failover after a content-policy refusal.
@@ -323,7 +322,7 @@ func (s *Component) RunModelCall(ctx context.Context, purpose, who, what string,
 	}
 	var usage assistantwire.ModelUsage
 	started := time.Now()
-	out, outcome, err := s.attemptModel(ctx, client, &c, ai.Request{}, c.Timeout, &usage)
+	out, outcome, err := s.attemptModel(ctx, client, c, ai.Request{}, c.Timeout, &usage)
 	s.host.Logf("assistant: %s model call%s on %s: %s in %s, %d request(s), %d input + %d output tokens (cache read %d, written %d)",
 		who, labelPart(c.P.Label), config.Model, outcome, time.Since(started).Round(time.Millisecond), usage.Requests,
 		usage.InputTokens, usage.OutputTokens, usage.CacheReadInputTokens, usage.CacheCreationInputTokens)
@@ -332,7 +331,7 @@ func (s *Component) RunModelCall(ctx context.Context, purpose, who, what string,
 
 // attemptModel makes c once on client within timeout, adding what it spends to usage: the answer, or the coded
 // error (*rpc.Error) model.complete returns; outcome is what the log line says (done, failed, refused, invalid output).
-func (s *Component) attemptModel(ctx context.Context, client *ai.Client, c *CheckedCall, req ai.Request, timeout time.Duration, usage *assistantwire.ModelUsage) (assistantwire.ModelCompleteResult, string, error) {
+func (s *Component) attemptModel(ctx context.Context, client *ai.Client, c CheckedCall, req ai.Request, timeout time.Duration, usage *assistantwire.ModelUsage) (assistantwire.ModelCompleteResult, string, error) {
 	p := c.P
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -390,13 +389,11 @@ func (s *Component) attemptModel(ctx context.Context, client *ai.Client, c *Chec
 		if reply.Truncated {
 			problem += " (the reply was cut off at max_tokens)"
 		}
-		if reply.TruncatedWithoutText() {
-			c.emptyTruncation = true
-			if attempt == 0 && req.TryLowEffort(actualCfg) {
-				continue
-			}
+		emptyTruncation := reply.TruncatedWithoutText()
+		if emptyTruncation && attempt == 0 && req.TryLowEffort(actualCfg) {
+			continue
 		}
-		if attempt > 0 || c.emptyTruncation {
+		if attempt > 0 || emptyTruncation {
 			data, _ := json.Marshal(assistantwire.ModelInvalidOutput{Problem: problem, Text: reply.Text, Usage: *usage})
 			return assistantwire.ModelCompleteResult{}, "invalid output",
 				&rpc.Error{Code: assistantwire.CodeInvalidOutput, Message: "model.complete: the reply does not match json_schema: " + problem, Data: data}

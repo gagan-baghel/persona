@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/cardburst"
 	"github.com/nwverse/persona/server/internal/assistant/codexq"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/assistant/fleetview"
 	"github.com/nwverse/persona/server/internal/assistant/larkfamily"
@@ -92,7 +93,7 @@ type pending struct {
 	// endedBy is who gave the answer claimed on it, for the history (interactions.ended_by, recordEndBy): a device,
 	// the assistant, a kept "Always"… "" while none is claimed, or when the way it came does not say.
 	endedBy string
-	// announced: a screen card that rang (announce), carried through a detach (screenGone.announced), so the card
+	// announced: a screen card that rang (announce), carried through a detach (screencard.Gone's announcement), so the card
 	// read again once the node is back rings at the window's end only if its predecessor never did (#4979).
 	announced bool
 	// told: it is the user's: it went through tell, when the phone is pushed, or it is a screen card back from a
@@ -453,6 +454,9 @@ func (s *Service) show(ix proto.Interaction) {
 func (s *Service) tellCard(ix proto.Interaction) {
 	s.fleet.cardTell.Lock()
 	defer s.fleet.cardTell.Unlock()
+	if !screencard.CurrentOccurrence(ix, s.pendingIx) {
+		return // do not publish a late announcement for a withdrawn screen
+	}
 	if err := s.hub.Tell(assistantwire.EventFleetInteraction, assistantwire.FleetInteraction{Interaction: ix}); err != nil {
 		return // the hub did not get it: nothing of it to take back (its handshake gets the pending cards again)
 	}
@@ -2075,8 +2079,7 @@ func (s *Service) pendingOf(want map[string]map[string]bool) map[[2]string][]pro
 	return out
 }
 
-// heldOnlySessions returns canonical (machine, session) keys whose pending cards (direct or folded) are all held by a
-// supervisor or assistant (Delegating == true), with at least one pending card and zero non-delegating owner cards.
+// heldOnlySessions snapshots unclaimed cards before projecting the sessions held only by a supervisor or assistant.
 func (s *Service) heldOnlySessions() map[[2]string]bool {
 	s.fleet.mu.Lock()
 	snap := make([]proto.Interaction, 0, len(s.fleet.interactions))
@@ -2086,48 +2089,10 @@ func (s *Service) heldOnlySessions() map[[2]string]bool {
 		}
 	}
 	s.fleet.mu.Unlock()
-	if len(snap) == 0 {
-		return nil
-	}
-	type flags struct {
-		held bool
-		user bool
-	}
-	bySession := map[[2]string]flags{}
-	mark := func(m, sid string, delegating bool) {
-		if m == "" || sid == "" {
-			return
-		}
-		k := [2]string{m, sid}
-		st := bySession[k]
-		if delegating {
-			st.held = true
-		} else {
-			st.user = true
-		}
-		bySession[k] = st
-	}
-	for _, ix := range snap {
-		mid := s.canonical(ix.MachineID)
-		underMid, under, _, side := s.foldedUnderWithMachine(mid, ix.SessionID)
-		if under == "" && ix.FoldedUnder != "" {
-			under, underMid, side = ix.FoldedUnder, ix.FoldedUnderMachineID, ix.FoldedSide
-		}
-		mark(mid, ix.SessionID, ix.Delegating)
-		if under != "" {
-			mark(s.canonical(cmp.Or(underMid, mid)), under, ix.Delegating)
-		}
-		if side != "" {
-			mark(mid, side, ix.Delegating)
-		}
-	}
-	out := map[[2]string]bool{}
-	for k, st := range bySession {
-		if st.held && !st.user {
-			out[k] = true
-		}
-	}
-	return out
+	return fleetinventory.HeldOnlySessions(snap, s.canonical, func(mid, sid string) (string, string, string) {
+		underMid, under, _, side := s.foldedUnderWithMachine(mid, sid)
+		return underMid, under, side
+	})
 }
 
 // cardStateChanged refreshes todo views and the direction tree when a card is routed, escalated, or resolved, even if
@@ -2559,10 +2524,9 @@ func (s *Service) cancelMachineInteractions(machineID string) {
 			ids = append(ids, id)
 			if p.ix.Kind == proto.IxScreen { // its dialog may still be there when the node is back (screenBackLocked)
 				if s.fleet.screenDetached == nil {
-					s.fleet.screenDetached = map[string]screenGone{}
+					s.fleet.screenDetached = map[string]screencard.Gone{}
 				}
-				s.fleet.screenDetached[id] = screenGone{machine: machineID, session: p.ix.SessionID, at: now, announced: p.announced,
-					told: p.told}
+				s.fleet.screenDetached[id] = screencard.NewGone(machineID, p.ix.SessionID, now, nil, p.announced, p.told)
 			}
 		}
 	}

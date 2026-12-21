@@ -84,7 +84,23 @@ export interface TransportProxy {
   isCurrent(): boolean;
 }
 
+export function isDebugAppBuild(): boolean {
+  try {
+    return bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION).appInfo?.debug === true;
+  } catch (_) {
+    return false;
+  }
+}
+
+export function isDebugLoopbackMockUrl(rawUrl: string, debugBuild: boolean = isDebugAppBuild()): boolean {
+  if (debugBuild !== true || typeof rawUrl !== 'string' || rawUrl.length > 2048 || /[?#\\\s\x00-\x1f\x7f]/.test(rawUrl)) return false;
+  const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})(?:\/.*)?$/.exec(rawUrl);
+  return !!match && Number(match[1]) <= 65535;
+}
+
 export class EndpointConfig {
+  debugLoopbackMock: boolean = false;
+  readonly literalLoopback: boolean;
   readonly baseUrl: string;
   readonly hubId: string;
   readonly token: string;
@@ -111,6 +127,8 @@ export class EndpointConfig {
     activeIsVia: boolean = false,
     hubName: string = ''
   ) {
+    // URL parsers can canonicalize aliases such as 127.1 to 127.0.0.1. Check the input too.
+    this.literalLoopback = isDebugLoopbackMockUrl(baseUrl, true);
     this.baseUrl = normalizeBaseUrl(baseUrl);
     this.hubId = hubId;
     this.token = token;
@@ -442,6 +460,7 @@ export class HubTransport {
 
   private readonly access: HubAccess | undefined;
   private readonly credentialOrigin: string;
+  private readonly debugLoopbackMock: boolean;
   private readonly assistantEtagCache: AssistantProfileEtagCache = new AssistantProfileEtagCache();
 
   constructor(config: EndpointConfig, streamPath: string = '/api/v1/ws') {
@@ -456,7 +475,9 @@ export class HubTransport {
     this.managerId = config.managerId; this.streamPath = streamPath; routePath(this.endpoint, streamPath);
     this.proxy = config.proxy;
     if (this.proxy && (this.endpoint.scheme !== 'https' || this.proxy.host !== '127.0.0.1' || !this.pin)) throw new Error('ssh_invalid_config');
-    if (this.token && this.endpoint.scheme !== 'https' && !isLanAltUrl(config.baseUrl)) throw new Error('credentials_require_https');
+    this.debugLoopbackMock = config.debugLoopbackMock === true && config.literalLoopback && isDebugLoopbackMockUrl(config.baseUrl);
+    if (config.debugLoopbackMock && !this.debugLoopbackMock) throw new Error('credentials_require_https');
+    if (this.token && this.endpoint.scheme !== 'https' && !isLanAltUrl(config.baseUrl) && !this.debugLoopbackMock) throw new Error('credentials_require_https');
     if (this.pin && this.endpoint.scheme !== 'https') throw new Error('pin_requires_https');
   }
 
@@ -481,6 +502,7 @@ export class HubTransport {
     if (this.children.length >= 4) throw new Error('stream_limit');
     const streamManager = extensionStreamManagerOverride(path, this.managerId);
     const config = new EndpointConfig(this.endpoint.origin + this.endpoint.basePath, this.hubId, this.token, this.pin, streamManager, [], this.proxy, this.access);
+    config.debugLoopbackMock = this.debugLoopbackMock;
     if (network && (!network.current() || this.proxy && network.directOnly)) throw new Error('audio_network_unverified');
     const child = new HubTransport(config, path); child.streamNetwork=network; this.children.push(child); return child;
   }
@@ -649,6 +671,7 @@ export class HubTransport {
     const inactivityTimeout = binaryOptions ? Math.min(responseTimeout, REQUEST_TIMEOUT_MS) : responseTimeout;
     request.configuration = { transfer: { autoRedirect: false, timeout: { connectMs: REQUEST_TIMEOUT_MS, transferMs: responseTimeout, inactivityMs: inactivityTimeout } },
       security: { remoteValidation: this.pin ? (context: rcp.ValidationContext) => this.validateContextPin(context) : 'system' } };
+    if (this.debugLoopbackMock) request.configuration.proxy = 'no-proxy';
     if (this.proxy) request.configuration.proxy = { url: 'http://' + this.proxy.host + ':' + this.proxy.port,
       createTunnel: 'always', security: { serverAuthentication: { authenticationType: 'basic', credential: {
         username: this.proxy.username, password: this.proxy.password } } } };

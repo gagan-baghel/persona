@@ -517,6 +517,7 @@ func (h larkHost) TodoOfThread(chatID, threadID string) (assistantwire.ChatTodo,
 		return assistantwire.ChatTodo{}, false
 	}
 	out := assistantwire.ChatTodo{ID: t.ID, Title: t.Title, Done: t.DoneAt != nil}
+	_, out.Isolated = taskConversationBinding(t)
 	if t.Thread != nil {
 		out.ThreadTitle = t.Thread.Title
 	}

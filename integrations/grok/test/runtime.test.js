@@ -1403,3 +1403,40 @@ test('listHistory preserves fresher live updated_at over stale disk active_at an
   assert.equal(rowB.active_at, fiveMinAgo)
   assert.equal(rowB.updated_at, fiveMinAgo, 'fresher disk summary timestamp must also advance merged updated_at')
 })
+
+test('stop() aborts active turns, drops queued turns, and drains metadata writes without persisting synthetic failures', async (t) => {
+  const f = await fixture(t)
+  // Mirror real GrokAcp.stop(), which rejects pending RPCs and subsequent calls with a stop error.
+  let acpStopped = false
+  const origReady = f.acp.ready.bind(f.acp)
+  const origCall = f.acp.call.bind(f.acp)
+  f.acp.ready = async () => {
+    if (acpStopped) throw new Error('Grok runtime is stopped')
+    return origReady()
+  }
+  f.acp.call = async (method, params, timeout) => {
+    if (acpStopped) throw new Error('Grok runtime is stopped')
+    return origCall(method, params, timeout)
+  }
+  f.acp.stop = async () => {
+    acpStopped = true
+    for (const p of f.acp.prompts.splice(0)) p.reject(new Error('Grok runtime stopped'))
+  }
+
+  await f.start()
+  await f.send('Active turn')
+  await until('active prompt dispatched', () => f.acp.prompts.length === 1)
+  const queued = await f.send('Queued turn')
+  assert.equal(queued.queued, true)
+
+  await f.runtime.stop()
+
+  const s = f.runtime.sessions.get(ID)
+  assert.equal(s.running, false)
+  assert.equal(s.queued, 0)
+  assert.equal(s.failure, null, 'stopping cleanly must not record a synthetic failure on the active turn')
+  assert.equal(f.acp.calls.filter((c) => c.method === 'session/prompt').length, 1, 'queued turns must not start after stop()')
+  const dir = join(f.home, '.grok', 'sessions', encodeURIComponent(f.cwd), RAW)
+  const meta = JSON.parse(await readFile(join(dir, 'persona-runtime.json'), 'utf8'))
+  assert.equal(meta.failure, undefined, 'stop() must not persist a synthetic shutdown failure to persona-runtime.json')
+})

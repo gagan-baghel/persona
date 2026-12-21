@@ -553,156 +553,127 @@ func (r *Runner) GetChatAs(ctx context.Context, identity, chatID string) (Chat, 
 		if err != nil {
 			return Chat{}, err
 		}
-		var env struct {
-			OK    *bool           `json:"ok"`
-			Code  json.RawMessage `json:"code"`
-			Error json.RawMessage `json:"error"`
-		}
-		if err := json.Unmarshal(out, &env); err != nil {
+		switch cli.CheckEnvelope(out) {
+		case cli.EnvelopeInvalid:
 			return Chat{}, cliError(KindOther, errors.New("invalid chat JSON"))
-		}
-		code := cli.ErrorCode(env.Code)
-		if (env.OK != nil && !*env.OK) || (code != "" && code != "0") || cli.HasJSONError(env.Error) {
+		case cli.EnvelopeFailed:
 			classified := classifyFailure(cli.Captured(out, nil))
 			if classified == nil {
 				classified = cliError(KindOther, errors.New("chat query failed"))
 			}
+			if identity == "user" && signedOut(KindOf(classified)) {
+				r.invalidateAuth()
+			}
 			return Chat{}, classified
 		}
-		var meta botChatMeta
-		if err := cli.DecodeData(out, &meta); err != nil {
+		var chat Chat
+		if err := cli.DecodeData(out, &chat); err != nil {
 			return Chat{}, cliError(KindOther, errors.New("invalid chat JSON"))
 		}
 		if identity == "bot" {
-			switch classifyBotChatMeta(meta) {
-			case botChatMetaNotInChat:
+			switch cli.ClassifyBotChatJSON(out) {
+			case cli.BotChatNotInChat:
 				return Chat{}, &Error{Kind: KindBotNotInChat}
-			case botChatMetaEmpty:
+			case cli.BotChatEmpty:
 				return Chat{}, cliError(KindOther, errors.New("incomplete chat JSON"))
+			case cli.BotChatInvalid:
+				return Chat{}, cliError(KindOther, errors.New("invalid chat JSON"))
 			}
 		}
-		chat := meta.Chat
 		chat.ChatID = chatID
 		return chat, nil
 	}, func(err error) bool { return identity == "bot" && KindOf(err) == KindBotNotInChat })
 }
 
-type botChatMeta struct {
-	Chat
-	Avatar                 string          `json:"avatar"`
-	I18nNames              json.RawMessage `json:"i18n_names"`
-	BotCount               json.RawMessage `json:"bot_count"`
-	UserCount              json.RawMessage `json:"user_count"`
-	AgentCount             json.RawMessage `json:"agent_count"`
-	AddMemberPermission    string          `json:"add_member_permission"`
-	MembershipApproval     string          `json:"membership_approval"`
-	ModerationPermission   string          `json:"moderation_permission"`
-	EditPermission         string          `json:"edit_permission"`
-	ShareCardPermission    string          `json:"share_card_permission"`
-	AtAllPermission        string          `json:"at_all_permission"`
-	GroupMessageType       string          `json:"group_message_type"`
-	HideMemberCountSetting string          `json:"hide_member_count_setting"`
-	TenantKey              string          `json:"tenant_key"`
-	ChatTag                string          `json:"chat_tag"`
-}
-
-type botChatMetaState uint8
-
-const (
-	botChatMetaValid botChatMetaState = iota
-	botChatMetaNotInChat
-	botChatMetaEmpty
-)
-
-// classifyBotChatMeta distinguishes genuine bot-in-chat metadata from Lark's
-// redacted 7-field stub (`ok: true` with empty chat_mode/chat_type/owner_id and
-// zeroed member counts) and explicit zero-bot group responses. Direct/P2P chats
-// (Bot DM) always stay valid so they are never falsely disabled even when count
-// fields are zero or omitted.
-func classifyBotChatMeta(meta botChatMeta) botChatMetaState {
-	chatMode := strings.ToLower(strings.TrimSpace(meta.ChatMode))
-	chatType := strings.ToLower(strings.TrimSpace(meta.ChatType))
-	if chatMode == "p2p" || chatMode == "direct" ||
-		chatType == "p2p" || chatType == "direct" ||
-		meta.IsGroup == ChatGroupFalse ||
-		strings.TrimSpace(meta.P2PTargetID) != "" ||
-		strings.TrimSpace(meta.P2PTargetType) != "" {
-		return botChatMetaValid
+// GetChatInviteMetaAsUser reads live group metadata for an exact `oc_...` chat
+// via `im chats get --chat-id=<id> --user-id-type=open_id --as user` so callers
+// can evaluate fail-closed bot-invite eligibility without stale cache.
+func (r *Runner) GetChatInviteMetaAsUser(ctx context.Context, chatID string) (cli.ChatInviteMeta, error) {
+	if r == nil {
+		return cli.ChatInviteMeta{}, &Error{Kind: KindNotInstalled}
 	}
-
-	botCount, hasBotCount := parseOptionalCount(meta.BotCount)
-	userCount, hasUserCount := parseOptionalCount(meta.UserCount)
-	agentCount, hasAgentCount := parseOptionalCount(meta.AgentCount)
-
-	isGroup := chatMode == "group" || chatMode == "topic" ||
-		chatType == "group" || chatType == "topic" || chatType == "public" ||
-		meta.IsGroup == ChatGroupTrue
-	if isGroup && hasBotCount && botCount == 0 && !strings.EqualFold(strings.TrimSpace(meta.HideMemberCountSetting), "only_owner") {
-		return botChatMetaNotInChat
+	if !strings.HasPrefix(chatID, "oc_") || len(chatID) < 4 || !ValidChatID(chatID) {
+		return cli.ChatInviteMeta{}, ErrInvalidChatID
 	}
-
-	hasMemberMetadata := chatMode != "" ||
-		chatType != "" ||
-		meta.IsGroup != ChatGroupUnspecified ||
-		strings.TrimSpace(meta.OwnerID) != "" ||
-		strings.TrimSpace(meta.AddMemberPermission) != "" ||
-		strings.TrimSpace(meta.MembershipApproval) != "" ||
-		strings.TrimSpace(meta.ModerationPermission) != "" ||
-		strings.TrimSpace(meta.EditPermission) != "" ||
-		strings.TrimSpace(meta.ShareCardPermission) != "" ||
-		strings.TrimSpace(meta.AtAllPermission) != "" ||
-		strings.TrimSpace(meta.GroupMessageType) != "" ||
-		strings.TrimSpace(meta.HideMemberCountSetting) != "" ||
-		strings.TrimSpace(meta.TenantKey) != "" ||
-		strings.TrimSpace(meta.ChatTag) != ""
-	if hasMemberMetadata {
-		return botChatMetaValid
+	profile, err := r.resolveProfile(ctx)
+	if err != nil {
+		return cli.ChatInviteMeta{}, err
 	}
-	if hasBotCount && botCount == 0 {
-		return botChatMetaNotInChat
+	args := []string{"im", "chats", "get", "--chat-id=" + chatID, "--user-id-type=open_id"}
+	out, err := r.executeProfile(ctx, profile, args, outputJSON, "user", nil)
+	if err != nil {
+		return cli.ChatInviteMeta{}, err
 	}
-	if (hasBotCount && botCount > 0) || (hasUserCount && userCount > 0) {
-		return botChatMetaValid
-	}
-	hasStubMarker := (hasUserCount && userCount == 0) ||
-		(hasAgentCount && agentCount == 0) ||
-		strings.TrimSpace(meta.ChatStatus) != "" ||
-		strings.TrimSpace(meta.Name) != "" ||
-		strings.TrimSpace(meta.Avatar) != "" ||
-		hasNonNullJSON(meta.I18nNames)
-	if hasStubMarker {
-		return botChatMetaNotInChat
-	}
-	return botChatMetaEmpty
-}
-
-func parseOptionalCount(raw json.RawMessage) (int, bool) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return 0, false
-	}
-	var s string
-	if json.Unmarshal(trimmed, &s) == nil {
-		s = strings.TrimSpace(s)
-		if s == "" {
-			return 0, false
+	switch cli.CheckEnvelope(out) {
+	case cli.EnvelopeInvalid:
+		return cli.ChatInviteMeta{}, cliError(KindOther, errors.New("invalid chat JSON"))
+	case cli.EnvelopeFailed:
+		classified := classifyFailure(cli.Captured(out, nil))
+		if classified == nil {
+			classified = cliError(KindOther, errors.New("chat query failed"))
 		}
-		n, err := strconv.Atoi(s)
-		if err != nil || n < 0 {
-			return 0, false
+		if signedOut(KindOf(classified)) {
+			r.invalidateAuth()
 		}
-		return n, true
+		return cli.ChatInviteMeta{}, classified
 	}
-	var n int
-	if json.Unmarshal(trimmed, &n) == nil && n >= 0 {
-		return n, true
+	meta, err := cli.DecodeChatInviteMeta(out)
+	if err != nil {
+		return cli.ChatInviteMeta{}, cliError(KindOther, err)
 	}
-	return 0, false
+	return meta, nil
 }
 
-func hasNonNullJSON(raw json.RawMessage) bool {
-	trimmed := bytes.TrimSpace(raw)
-	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
+// AddChatBotAsUser adds the bound bot appID to an exact `oc_...` group/topic
+// chat through official `lark-cli im chat.members create --as user`. Callers
+// must only invoke this after explicit user approval of a bot_invite option.
+func (r *Runner) AddChatBotAsUser(ctx context.Context, chatID, appID string) error {
+	if r == nil {
+		return &Error{Kind: KindNotInstalled}
+	}
+	if !strings.HasPrefix(chatID, "oc_") || len(chatID) < 4 || !ValidChatID(chatID) {
+		return ErrInvalidChatID
+	}
+	appID = strings.TrimSpace(appID)
+	if !cli.ValidAppID(appID) {
+		return ErrInvalidAppID
+	}
+	payload, err := cli.BuildBotInvitePayload(appID)
+	if err != nil {
+		return ErrInvalidAppID
+	}
+	profile, err := r.resolveProfile(ctx)
+	if err != nil {
+		return err
+	}
+	args := []string{
+		"im", "chat.members", "create",
+		"--chat-id=" + chatID,
+		"--member-id-type=app_id",
+		"--succeed-type=2",
+		"--data", string(payload),
+	}
+	out, err := r.executeProfile(ctx, profile, args, outputJSON, "user", nil)
+	if err != nil {
+		return err
+	}
+	switch cli.ParseBotInviteResponse(out) {
+	case cli.BotInviteOK:
+		return nil
+	case cli.BotInviteEnvelopeError:
+		classified := classifyFailure(cli.Captured(out, nil))
+		if classified == nil {
+			classified = cliError(KindOther, ErrBotInviteRejected)
+		}
+		if signedOut(KindOf(classified)) {
+			r.invalidateAuth()
+		}
+		return classified
+	case cli.BotInvitePendingApproval:
+		return ErrBotInvitePendingApproval
+	default:
+		return ErrBotInviteRejected
+	}
 }
 
 // ChatBotOpenIDsAs reads the bot open_ids currently in an exact `oc_...` chat
@@ -728,21 +699,11 @@ func (r *Runner) ChatBotOpenIDsAs(ctx context.Context, identity, chatID string) 
 	if err != nil {
 		return nil, err
 	}
-	trimmed := bytes.TrimSpace(out)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
+	switch cli.CheckEnvelope(out) {
+	case cli.EnvelopeInvalid:
 		return nil, cliError(KindOther, errors.New("invalid chat bots JSON"))
-	}
-	var env struct {
-		OK    *bool           `json:"ok"`
-		Code  json.RawMessage `json:"code"`
-		Error json.RawMessage `json:"error"`
-	}
-	if err := json.Unmarshal(trimmed, &env); err != nil {
-		return nil, cliError(KindOther, errors.New("invalid chat bots JSON"))
-	}
-	code := cli.ErrorCode(env.Code)
-	if (env.OK != nil && !*env.OK) || (code != "" && code != "0") || cli.HasJSONError(env.Error) {
-		classified := classifyFailure(cli.Captured(trimmed, nil))
+	case cli.EnvelopeFailed:
+		classified := classifyFailure(cli.Captured(out, nil))
 		if classified == nil {
 			classified = cliError(KindOther, errors.New("chat bots query failed"))
 		}
@@ -751,25 +712,9 @@ func (r *Runner) ChatBotOpenIDsAs(ctx context.Context, identity, chatID string) 
 		}
 		return nil, classified
 	}
-	var raw struct {
-		Items *[]struct {
-			BotID string `json:"bot_id"`
-		} `json:"items"`
-		HasMore bool `json:"has_more"`
-	}
-	if err := cli.DecodeData(trimmed, &raw); err != nil || raw.Items == nil {
-		return nil, cliError(KindOther, errors.New("invalid chat bots JSON"))
-	}
-	if raw.HasMore {
-		return nil, cliError(KindOther, errors.New("incomplete chat bots list"))
-	}
-	bots := make([]string, 0, len(*raw.Items))
-	for _, item := range *raw.Items {
-		id := strings.TrimSpace(item.BotID)
-		if !ValidOpenID(id) {
-			return nil, cliError(KindOther, errors.New("unverified chat bot id"))
-		}
-		bots = append(bots, id)
+	bots, err := cli.ParseChatBotOpenIDs(out)
+	if err != nil {
+		return nil, cliError(KindOther, err)
 	}
 	return bots, nil
 }
@@ -842,19 +787,10 @@ func (r *Runner) ListChatMembersAs(ctx context.Context, identity, chatID string)
 
 func parseChatMembersOutput(out []byte, chatID string) (ChatMembers, error) {
 	trimmed := bytes.TrimSpace(out)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
+	switch cli.CheckEnvelope(trimmed) {
+	case cli.EnvelopeInvalid:
 		return ChatMembers{}, cliError(KindOther, errors.New("invalid chat members JSON"))
-	}
-	var env struct {
-		OK    *bool           `json:"ok"`
-		Code  json.RawMessage `json:"code"`
-		Error json.RawMessage `json:"error"`
-	}
-	if err := json.Unmarshal(trimmed, &env); err != nil {
-		return ChatMembers{}, cliError(KindOther, errors.New("invalid chat members JSON"))
-	}
-	code := cli.ErrorCode(env.Code)
-	if (env.OK != nil && !*env.OK) || (code != "" && code != "0") || cli.HasJSONError(env.Error) {
+	case cli.EnvelopeFailed:
 		classified := classifyFailure(cli.Captured(trimmed, nil))
 		if classified == nil {
 			classified = cliError(KindOther, errors.New("chat members query failed"))
@@ -995,16 +931,10 @@ func (r *Runner) MessageAs(ctx context.Context, identity, messageID string) (Mes
 		return Message{}, false, cliError(KindOther, errors.New("message query output truncated"))
 	}
 	out := bytes.TrimSpace(res.Stdout())
-	var env struct {
-		OK    *bool           `json:"ok"`
-		Code  json.RawMessage `json:"code"`
-		Error json.RawMessage `json:"error"`
-	}
-	if err := json.Unmarshal(out, &env); err != nil {
+	switch cli.CheckEnvelope(out) {
+	case cli.EnvelopeInvalid:
 		return Message{}, false, cliError(KindOther, errors.New("invalid message JSON"))
-	}
-	code := cli.ErrorCode(env.Code)
-	if (env.OK != nil && !*env.OK) || (code != "" && code != "0") || cli.HasJSONError(env.Error) {
+	case cli.EnvelopeFailed:
 		notFound, cerr := classifyMessageLookupFailure(cli.Captured(out, nil))
 		if notFound {
 			return Message{}, false, nil
@@ -1552,102 +1482,35 @@ const (
 	maxChatIDLen    = 200
 )
 
-// Safe, secret-free errors returned by DeleteMessageAs, GetChatAs, and MessageChatIDAs.
+// Safe, secret-free errors returned by DeleteMessageAs, GetChatAs, MessageChatIDAs, and AddChatBotAsUser.
 var (
-	ErrInvalidMessageID        = errors.New("invalid lark message id")
-	ErrInvalidChatID           = errors.New("invalid lark chat id")
-	ErrInvalidIdentity         = errors.New("unsupported message sender identity")
-	ErrMessageReadScopeMissing = errors.New("missing lark message read scope")
-	ErrDeleteNotRecallable     = errors.New("message cannot be recalled")
-	ErrDeleteRefused           = errors.New("lark-cli refused to recall message")
-	ErrDeleteStartFailed       = errors.New("could not start lark-cli")
-	ErrDeleteOutcomeUnknown    = errors.New("could not confirm whether the message was recalled")
+	ErrInvalidMessageID         = errors.New("invalid lark message id")
+	ErrInvalidChatID            = errors.New("invalid lark chat id")
+	ErrInvalidAppID             = errors.New("invalid lark app id")
+	ErrInvalidIdentity          = errors.New("unsupported message sender identity")
+	ErrMessageReadScopeMissing  = errors.New("missing lark message read scope")
+	ErrBotInvitePendingApproval = errors.New("bot invite requires group owner approval")
+	ErrBotInviteRejected        = errors.New("lark-cli refused to add bot to chat")
+	ErrDeleteNotRecallable      = errors.New("message cannot be recalled")
+	ErrDeleteRefused            = errors.New("lark-cli refused to recall message")
+	ErrDeleteStartFailed        = errors.New("could not start lark-cli")
+	ErrDeleteOutcomeUnknown     = errors.New("could not confirm whether the message was recalled")
 )
 
 // ValidChatID reports whether id is a safe, non-empty Lark chat id matching
 // [A-Za-z0-9][A-Za-z0-9_-]* within maxChatIDLen bytes, rejecting flag,
 // whitespace, path, or control-character injection.
-func ValidChatID(id string) bool {
-	if id == "" || len(id) > maxChatIDLen {
-		return false
-	}
-	first := id[0]
-	if !(first >= 'a' && first <= 'z' || first >= 'A' && first <= 'Z' || first >= '0' && first <= '9') {
-		return false
-	}
-	for i := 1; i < len(id); i++ {
-		ch := id[i]
-		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '-') {
-			return false
-		}
-	}
-	return true
-}
+func ValidChatID(id string) bool { return cli.ValidChatID(id) }
 
 // ValidMessageID reports whether id is a safe, non-empty Lark message id
 // suitable for passing to lark-cli without flag, path, or control-character
 // injection.
-func ValidMessageID(id string) bool {
-	if id == "" || len(id) > maxMessageIDLen || id[0] == '-' {
-		return false
-	}
-	for i := 0; i < len(id); i++ {
-		ch := id[i]
-		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '-') {
-			return false
-		}
-	}
-	return true
-}
+func ValidMessageID(id string) bool { return cli.ValidMessageID(id) }
 
 // SentMessageID extracts a validated message_id from lark-cli's JSON response
 // for +messages-send or +messages-reply (either top-level or nested under data
 // or data.message). Returns "" when absent, invalid, or an error envelope.
-func SentMessageID(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var env struct {
-		OK    *bool           `json:"ok"`
-		Code  json.RawMessage `json:"code"`
-		Error json.RawMessage `json:"error"`
-	}
-	if json.Unmarshal(raw, &env) != nil {
-		return ""
-	}
-	if env.OK != nil && !*env.OK {
-		return ""
-	}
-	if c := cli.ErrorCode(env.Code); c != "" && c != "0" {
-		return ""
-	}
-	if cli.HasJSONError(env.Error) {
-		return ""
-	}
-	var res struct {
-		MessageID string          `json:"message_id"`
-		Message   json.RawMessage `json:"message"`
-	}
-	if err := cli.DecodeData(raw, &res); err != nil {
-		return ""
-	}
-	id := strings.TrimSpace(res.MessageID)
-	if id == "" {
-		trimmedMsg := bytes.TrimSpace(res.Message)
-		if len(trimmedMsg) > 0 && trimmedMsg[0] == '{' {
-			var nested struct {
-				MessageID string `json:"message_id"`
-			}
-			if json.Unmarshal(trimmedMsg, &nested) == nil {
-				id = strings.TrimSpace(nested.MessageID)
-			}
-		}
-	}
-	if !ValidMessageID(id) {
-		return ""
-	}
-	return id
-}
+func SentMessageID(raw json.RawMessage) string { return cli.ExtractSentMessageID(raw) }
 
 // DeleteMessageAs recalls a sent message through `lark-cli im messages delete`
 // using the explicit identity ("bot" or "user").
@@ -1842,80 +1705,18 @@ func (r *Runner) invoke(ctx context.Context, profile string, args []string, mode
 }
 
 func parseConfigInfo(raw []byte) ConfigInfo {
-	var value any
-	if json.Unmarshal(raw, &value) == nil {
-		var out ConfigInfo
-		findConfigFields(value, &out)
-		if out.AppID != "" {
-			return out
-		}
-	}
-	return ConfigInfo{AppID: firstRegex(raw, configAppIDPattern), Brand: firstRegex(raw, configBrandPattern)}
+	appID, brand := cli.ParseConfigInfo(raw)
+	return ConfigInfo{AppID: appID, Brand: brand}
 }
 
-func findConfigFields(value any, out *ConfigInfo) {
-	switch v := value.(type) {
-	case map[string]any:
-		for key, value := range v {
-			switch strings.ToLower(strings.ReplaceAll(key, "_", "")) {
-			case "appid":
-				if s, ok := value.(string); ok && out.AppID == "" {
-					out.AppID = strings.TrimSpace(s)
-				}
-			case "brand":
-				if s, ok := value.(string); ok && out.Brand == "" {
-					out.Brand = strings.TrimSpace(s)
-				}
-			}
-			findConfigFields(value, out)
-		}
-	case []any:
-		for _, item := range v {
-			findConfigFields(item, out)
-		}
-	}
-}
-
-var (
-	configAppIDPattern = lazyre.New(`(?i)["']?app[_-]?id["']?\s*[:=]\s*["']?([A-Za-z0-9_.-]+)`)
-	configBrandPattern = lazyre.New(`(?i)["']?brand["']?\s*[:=]\s*["']?([A-Za-z0-9_-]+)`)
-	loginURLPattern    = lazyre.New(`https://[^\s"'<>]+`)
-)
-
-func firstRegex(raw []byte, re *lazyre.Regexp) string {
-	match := re.FindSubmatch(raw)
-	if len(match) == 2 {
-		return strings.TrimRight(string(match[1]), ".,;)")
-	}
-	return ""
-}
-
-func hasControlChar(s string) bool {
-	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
-			return true
-		}
-	}
-	return false
-}
+func hasControlChar(s string) bool { return cli.HasControlChar(s) }
 
 func parseLoginInfo(line string) (LoginInfo, bool) {
-	for _, candidate := range loginURLPattern.FindAllString(line, -1) {
-		candidate = strings.TrimRight(candidate, ".,;)")
-		if hasControlChar(candidate) {
-			continue
-		}
-		u, err := url.Parse(candidate)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || strings.Contains(u.Host, "\\") || u.User != nil {
-			continue
-		}
-		code := u.Query().Get("user_code")
-		if code == "" {
-			continue
-		}
-		return LoginInfo{URL: candidate, UserCode: code}, true
+	u, code, ok := cli.ParseLoginInfo(line)
+	if !ok {
+		return LoginInfo{}, false
 	}
-	return LoginInfo{}, false
+	return LoginInfo{URL: u, UserCode: code}, true
 }
 
 func (r *Runner) binary(ctx context.Context) (string, error) {
@@ -2010,201 +1811,56 @@ func loginShell() string {
 }
 
 // shellQuote quotes s safely across POSIX shells (sh/bash/zsh), fish, and csh/tcsh.
-func shellQuote(s string) string {
-	return "'" + strings.NewReplacer(`'`, `'\''`, `\`, `'\\'`, `!`, `'\!'`).Replace(s) + "'"
-}
+func shellQuote(s string) string { return cli.ShellQuote(s) }
 
-// classifyDeleteFailure interprets a failed `im messages delete` response without
-// retaining any raw command output. alreadyGone is true only when Feishu
-// explicitly confirms the message is already recalled or deleted (idempotent).
 func classifyDeleteFailure(result commandResult) (alreadyGone bool, err error) {
-	for _, raw := range [][]byte{result.Stdout(), result.Stderr()} {
-		if len(raw) == 0 {
-			continue
-		}
-		var env struct {
-			Code  json.RawMessage `json:"code"`
-			Msg   string          `json:"msg"`
-			Error struct {
-				Code           json.RawMessage `json:"code"`
-				Type           string          `json:"type"`
-				Subtype        string          `json:"subtype"`
-				Message        string          `json:"message"`
-				MissingScopes  []string        `json:"missing_scopes"`
-				MissingScopes2 []string        `json:"missingScopes"`
-			} `json:"error"`
-		}
-		if json.Unmarshal(raw, &env) != nil {
-			continue
-		}
-		errCode := cli.ErrorCode(env.Error.Code)
-		if errCode == "0" {
-			errCode = ""
-		}
-		topCode := cli.ErrorCode(env.Code)
-		if topCode == "0" {
-			topCode = ""
-		}
-		code := cmp.Or(errCode, topCode)
-		sub := strings.ToLower(strings.TrimSpace(env.Error.Subtype))
-		typ := strings.ToLower(strings.TrimSpace(env.Error.Type))
-		words := strings.ToLower(env.Msg + " " + env.Error.Message + " " + env.Error.Subtype)
-
-		// Explicit Feishu confirmation that the message is already recalled/deleted.
-		// Never allow a phrase match to override a conflicting structured error code.
-		if code == "230011" || code == "231003" ||
-			(code == "" && cli.ContainsAny(words, "message is recalled", "message was withdrawn", "message has been withdrawn",
-				"message has been recalled", "already recalled", "already withdrawn")) {
-			return true, nil
-		}
-		// Invalid message_id parameter or past Feishu's recall time window.
-		// Checked before generic token-expiry matching so "recall time expired"
-		// never invalidates user auth.
-		if code == "230001" || code == "230014" || code == "230040" ||
-			cli.ContainsAny(words, "recall time", "withdrawal time", "withdraw time",
-				"exceed recall", "exceeded recall", "exceed the recall", "exceeded the recall",
-				"cannot recall", "cannot be recalled", "can not recall", "not recallable") {
-			return false, ErrDeleteNotRecallable
-		}
-		if code == "230002" || cli.ContainsAny(words, "bot not in the chat", "bot is not in the group", "bot_not_in_chat") {
-			return false, &Error{Kind: KindBotNotInChat}
-		}
-		scopes := append(env.Error.MissingScopes, env.Error.MissingScopes2...)
-		if len(scopes) == 0 {
-			scopes = cli.ScopesFromMessage(env.Error.Message)
-		}
-		switch {
-		case sub == "rate_limited" || sub == "too_many_requests" || typ == "rate_limit":
-			return false, &Error{Kind: KindRateLimited}
-		case sub == "token_expired" || sub == "expired":
-			return false, cliError(KindExpired, nil)
-		case sub == "not_logged_in" || sub == "unauthorized" || typ == "authentication":
-			return false, cliError(KindNotLoggedIn, nil)
-		case sub == "missing_scope" || sub == "permission_denied" || sub == "forbidden" || typ == "permission":
-			return false, &Error{Kind: KindMissingPermission, MissingScopes: scopes}
-		}
-		switch code {
-		case "230012":
-			return false, fmt.Errorf("%w: the sender cannot recall a message it did not send", ErrDeleteRefused)
-		case "230027":
-			return false, fmt.Errorf("%w: missing permission to recall this message", ErrDeleteRefused)
-		case "230013":
-			return false, fmt.Errorf("%w: the bot is not available to this user", ErrDeleteRefused)
-		case "230006":
-			return false, fmt.Errorf("%w: bot capability is not enabled", ErrDeleteRefused)
-		case "99991672", "99991679", "99991676":
-			return false, &Error{Kind: KindMissingPermission, MissingScopes: scopes}
-		}
-		switch {
-		case typ == "validation" || typ == "invalid_request" || typ == "confirmation_required" || typ == "bad_request" || typ == "client":
-			return false, fmt.Errorf("%w: request rejected", ErrDeleteRefused)
-		case sub == "validation" || sub == "invalid_params" || sub == "invalid_parameter" || sub == "confirmation_required":
-			return false, fmt.Errorf("%w: request rejected", ErrDeleteRefused)
-		}
-	}
-	rawText := string(result.Stdout()) + "\n" + string(result.Stderr())
-	text := strings.ToLower(rawText)
-	switch {
-	case cli.ContainsAny(text, "recall time", "withdrawal time", "withdraw time",
-		"exceed recall", "exceeded recall", "cannot be recalled", "not recallable"):
+	class, kind, scopes, detail := cli.ClassifyDeleteFailure(result)
+	switch class {
+	case cli.DeleteAlreadyGone:
+		return true, nil
+	case cli.DeleteNotRecallable:
 		return false, ErrDeleteNotRecallable
-	case strings.Contains(text, "missing scope") || strings.Contains(text, "missing_scope"):
-		return false, &Error{Kind: KindMissingPermission, MissingScopes: cli.ScopesFromMessage(rawText)}
-	case strings.Contains(text, "rate limit") || strings.Contains(text, "too many requests"):
-		return false, &Error{Kind: KindRateLimited}
-	case strings.Contains(text, "token expired") || strings.Contains(text, "token has expired"):
-		return false, &Error{Kind: KindExpired}
-	case strings.Contains(text, "not logged in") || strings.Contains(text, "not signed in"):
-		return false, &Error{Kind: KindNotLoggedIn}
+	case cli.DeleteRefused:
+		return false, fmt.Errorf("%w: %s", ErrDeleteRefused, detail)
+	case cli.DeleteCLIError:
+		switch ErrorKind(kind.String()) {
+		case KindBotNotInChat:
+			return false, &Error{Kind: KindBotNotInChat}
+		case KindRateLimited:
+			return false, &Error{Kind: KindRateLimited}
+		case KindExpired:
+			return false, cliError(KindExpired, nil)
+		case KindNotLoggedIn:
+			return false, cliError(KindNotLoggedIn, nil)
+		case KindMissingPermission:
+			return false, &Error{Kind: KindMissingPermission, MissingScopes: scopes}
+		}
 	}
 	return false, ErrDeleteOutcomeUnknown
 }
 
-// classifyMessageLookupFailure interprets a failed `im +messages-mget` response
-// without retaining raw command output. It strictly distinguishes missing
-// messages (notFound=true), explicit OAuth missing-scope errors (wrapping
-// ErrMessageReadScopeMissing), and pure forbidden/permission_denied errors
-// (KindMissingPermission without ErrMessageReadScopeMissing) so callers never
-// fail open on not_found or forbidden responses.
 func classifyMessageLookupFailure(result commandResult) (notFound bool, err error) {
-	for _, raw := range [][]byte{result.Stdout(), result.Stderr()} {
-		if len(raw) == 0 {
-			continue
-		}
-		var env struct {
-			Code  json.RawMessage `json:"code"`
-			Msg   string          `json:"msg"`
-			Error struct {
-				Code           json.RawMessage `json:"code"`
-				Type           string          `json:"type"`
-				Subtype        string          `json:"subtype"`
-				Message        string          `json:"message"`
-				MissingScopes  []string        `json:"missing_scopes"`
-				MissingScopes2 []string        `json:"missingScopes"`
-			} `json:"error"`
-		}
-		if json.Unmarshal(raw, &env) != nil {
-			continue
-		}
-		errCode := cli.ErrorCode(env.Error.Code)
-		if errCode == "0" {
-			errCode = ""
-		}
-		topCode := cli.ErrorCode(env.Code)
-		if topCode == "0" {
-			topCode = ""
-		}
-		code := cmp.Or(errCode, topCode)
-		sub := strings.ToLower(strings.TrimSpace(env.Error.Subtype))
-		typ := strings.ToLower(strings.TrimSpace(env.Error.Type))
-		words := strings.ToLower(env.Msg + " " + env.Error.Message + " " + env.Error.Subtype)
-
-		if code == "230002" || cli.ContainsAny(words, "bot not in the chat", "bot is not in the group", "bot_not_in_chat") {
-			return false, &Error{Kind: KindBotNotInChat}
-		}
-		if code == "230001" || code == "230011" ||
-			sub == "not_found" || sub == "resource_not_found" || sub == "message_not_found" ||
-			(code == "" && cli.ContainsAny(words, "not found", "does not exist")) {
-			return true, nil
-		}
-		scopes := append(env.Error.MissingScopes, env.Error.MissingScopes2...)
-		if len(scopes) == 0 {
-			scopes = cli.ScopesFromMessage(env.Error.Message)
-		}
-		if sub == "missing_scope" || code == "99991672" || code == "99991679" || code == "99991676" ||
-			len(scopes) > 0 || cli.ContainsAny(words, "missing scope", "missing_scope", "missing required scope") {
-			e := cliError(KindMissingPermission, ErrMessageReadScopeMissing)
-			e.MissingScopes = scopes
-			return false, e
-		}
-		switch {
-		case sub == "rate_limited" || sub == "too_many_requests" || typ == "rate_limit":
-			return false, &Error{Kind: KindRateLimited}
-		case sub == "token_expired" || sub == "expired":
-			return false, cliError(KindExpired, nil)
-		case sub == "not_logged_in" || sub == "unauthorized" || typ == "authentication":
-			return false, cliError(KindNotLoggedIn, nil)
-		case sub == "forbidden" || sub == "permission_denied" || typ == "permission":
-			return false, &Error{Kind: KindMissingPermission}
-		}
-	}
-	rawText := string(result.Stdout()) + "\n" + string(result.Stderr())
-	text := strings.ToLower(rawText)
-	switch {
-	case cli.ContainsAny(text, "not found", "does not exist"):
+	notFound, missingScope, kind, scopes := cli.ClassifyMessageLookupFailure(result)
+	if notFound {
 		return true, nil
-	case cli.ContainsAny(text, "missing scope", "missing_scope", "missing required scope"):
-		e := cliError(KindMissingPermission, ErrMessageReadScopeMissing)
-		e.MissingScopes = cli.ScopesFromMessage(rawText)
-		return false, e
-	case cli.ContainsAny(text, "rate limit", "too many requests"):
-		return false, &Error{Kind: KindRateLimited}
-	case cli.ContainsAny(text, "token expired", "token has expired"):
-		return false, &Error{Kind: KindExpired}
-	case cli.ContainsAny(text, "not logged in", "not signed in"):
-		return false, &Error{Kind: KindNotLoggedIn}
-	case cli.ContainsAny(text, "forbidden", "permission denied"):
-		return false, &Error{Kind: KindMissingPermission}
 	}
-	return false, cliError(KindOther, errors.New("message query failed"))
+	if missingScope {
+		e := cliError(KindMissingPermission, ErrMessageReadScopeMissing)
+		e.MissingScopes = scopes
+		return false, e
+	}
+	switch ErrorKind(kind.String()) {
+	case KindBotNotInChat:
+		return false, &Error{Kind: KindBotNotInChat}
+	case KindRateLimited:
+		return false, &Error{Kind: KindRateLimited}
+	case KindExpired:
+		return false, cliError(KindExpired, nil)
+	case KindNotLoggedIn:
+		return false, cliError(KindNotLoggedIn, nil)
+	case KindMissingPermission:
+		return false, &Error{Kind: KindMissingPermission}
+	default:
+		return false, cliError(KindOther, errors.New("message query failed"))
+	}
 }

@@ -293,8 +293,8 @@ func (p *TaskProgress) view() *TaskProgress {
 	return &out
 }
 
-// view borrows immutable review history. Writers clone before editing and
-// replace the ledger under the book lock. Formatting owns state and criteria.
+// view borrows review history: use it on a ledger the caller owns (a fresh decode, a copyTodoLocked snapshot).
+// Writers clone before editing and replace the ledger under the book lock; a book row leaves the lock through clone.
 func (v *Supervision) view() *Supervision {
 	if v == nil {
 		return nil
@@ -947,7 +947,7 @@ func (s *Service) updateSupervisionGuardedLockedAtEvent(ctx context.Context, id 
 			cur.UpdatedAt = now.UTC()
 		}
 	}
-	s.todos.mu.Unlock()
+	s.todos.unlockMutated()
 	s.todosChanged(ctx)
 	after := t // a review or an owner wait opened a round (a judgment closes its own)
 	if after.Supervision = v; roundbind.RoundOpened(roundOpens(after)).After(roundbind.RoundOpened(roundOpens(t))) {
@@ -991,7 +991,7 @@ func (s *Service) refreshTodoSupervision(ctx context.Context, id string) {
 			cur.Supervision = next
 			cur.resetReopenedUserCheck(time.Time{})
 		}
-		s.todos.mu.Unlock()
+		s.todos.unlockMutated()
 		s.todosChanged(ctx)
 		return
 	}

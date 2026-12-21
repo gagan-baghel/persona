@@ -55,6 +55,8 @@ type Client struct {
 	maxFrameSet bool
 	onEvent     EventHandler
 	onApproval  ApprovalHandler
+	ctx         context.Context
+	cancel      context.CancelFunc
 
 	nextID atomic.Int64
 
@@ -76,9 +78,12 @@ type callResult struct {
 // NewClient creates a client over tr. The read loop is not started until Run
 // or Initialize.
 func NewClient(tr Transport, opts ...Option) *Client {
+	ctx, cancel := context.WithCancel(context.Background())
 	c := &Client{
 		tr:       tr,
 		maxFrame: defaultMaxFrameBytes,
+		ctx:      ctx,
+		cancel:   cancel,
 		pending:  make(map[string]chan callResult),
 		done:     make(chan struct{}),
 	}
@@ -187,13 +192,23 @@ func (c *Client) handleServerRequest(req *ServerRequest) {
 			// Fail closed: no handler means no implicit approval.
 			err = errors.New("appserver: no approval handler registered")
 		} else {
-			result, err = c.onApproval(context.Background(), req, &params)
+			result, err = c.onApproval(c.ctx, req, &params)
 		}
 		if err != nil {
 			_ = c.sendError(req.ID, CodeInternalError, err.Error())
 			return
 		}
-		_ = c.sendResult(req.ID, result)
+		raw, mErr := json.Marshal(result)
+		if mErr != nil {
+			_ = c.sendError(req.ID, CodeInternalError, fmt.Sprintf("appserver: encode approval result: %v", mErr))
+			return
+		}
+		if sErr := c.sendRawResult(req.ID, raw); sErr != nil {
+			var tooLarge frameTooLargeError
+			if errors.As(sErr, &tooLarge) {
+				_ = c.sendError(req.ID, CodeInternalError, sErr.Error())
+			}
+		}
 	}()
 }
 
@@ -213,6 +228,9 @@ func (c *Client) Call(ctx context.Context, method string, params any, resultOut 
 	if err != nil {
 		return err
 	}
+	if err := c.checkFrameSize(line); err != nil {
+		return err
+	}
 	ch := make(chan callResult, 1)
 	key := id.String()
 
@@ -228,6 +246,10 @@ func (c *Client) Call(ctx context.Context, method string, params any, resultOut 
 		c.mu.Lock()
 		delete(c.pending, key)
 		c.mu.Unlock()
+		var tooLarge frameTooLargeError
+		if errors.As(err, &tooLarge) {
+			return err
+		}
 		c.close(err)
 		return ErrClosed
 	}
@@ -267,12 +289,8 @@ func (c *Client) Notify(method string, params any) error {
 	return c.writeLine(line)
 }
 
-// sendResult writes a response to a server request id.
-func (c *Client) sendResult(id ID, result any) error {
-	raw, err := json.Marshal(result)
-	if err != nil {
-		return err
-	}
+// sendRawResult writes a pre-marshaled JSON response to a server request id.
+func (c *Client) sendRawResult(id ID, raw json.RawMessage) error {
 	resp := Response{JSONRPC: JSONRPCVersion, ID: id, Result: raw}
 	line, err := encodeFrame(resp)
 	if err != nil {
@@ -291,7 +309,17 @@ func (c *Client) sendError(id ID, code int, message string) error {
 	return c.writeLine(line)
 }
 
+func (c *Client) checkFrameSize(line []byte) error {
+	if c.maxFrame > 0 && len(line) > c.maxFrame {
+		return frameTooLargeError{limit: c.maxFrame}
+	}
+	return nil
+}
+
 func (c *Client) writeLine(line []byte) error {
+	if err := c.checkFrameSize(line); err != nil {
+		return err
+	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	c.mu.Lock()
@@ -318,6 +346,7 @@ func (c *Client) close(cause error) {
 	c.pending = make(map[string]chan callResult)
 	c.mu.Unlock()
 
+	c.cancel()
 	_ = c.tr.Close()
 	for _, ch := range pending {
 		select {

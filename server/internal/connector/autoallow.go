@@ -102,16 +102,30 @@ func autoAllowKeptWords(name string) bool {
 	return false
 }
 
-// autoAllowSensitiveArgs reports whether a top-level argument of args is named like a credential or a payment: such
-// a call is shown on a card whatever an auto-allow rule says.
+// autoAllowSensitiveArgs reports whether any argument (including nested objects/arrays) of args is named like a
+// credential or a payment, or whether args is not a JSON object: such a call is shown on a card whatever an
+// auto-allow rule says.
 func autoAllowSensitiveArgs(args json.RawMessage) bool {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(args, &fields) != nil {
+	var fields map[string]any
+	if json.Unmarshal(args, &fields) != nil || fields == nil {
 		return true // not an object: nothing an auto-allow rule was made for
 	}
-	for k := range fields {
-		if autoAllowSensitiveArgName(k) {
-			return true
+	return hasSensitiveArgKey(fields)
+}
+
+func hasSensitiveArgKey(v any) bool {
+	switch node := v.(type) {
+	case map[string]any:
+		for k, child := range node {
+			if autoAllowSensitiveArgName(k) || hasSensitiveArgKey(child) {
+				return true
+			}
+		}
+	case []any:
+		for _, elem := range node {
+			if hasSensitiveArgKey(elem) {
+				return true
+			}
 		}
 	}
 	return false
@@ -153,8 +167,11 @@ func AutoAllowSensitiveArgs(args json.RawMessage) bool { return autoAllowSensiti
 // resource_arg when m declares one for action, else the first of autoAllowTargetArgs the call gives as a short string.
 // ok is false when the call names no such target.
 func AutoAllowTarget(m Manifest, action string, args json.RawMessage) (field, value string, ok bool) {
+	if HasRepeatedField(args) {
+		return "", "", false
+	}
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(args, &fields) != nil {
+	if json.Unmarshal(args, &fields) != nil || fields == nil {
 		return "", "", false
 	}
 	names := autoAllowTargetArgs
@@ -162,6 +179,9 @@ func AutoAllowTarget(m Manifest, action string, args json.RawMessage) (field, va
 		names = append([]string{p.ResourceArg}, names...)
 	}
 	for _, name := range names {
+		if !autoAllowArgName.MatchString(name) || autoAllowSensitiveArgName(name) {
+			continue
+		}
 		var v string
 		if json.Unmarshal(fields[name], &v) != nil || !autoAllowValueOK(v) {
 			continue
@@ -397,11 +417,18 @@ func (r *Registry) ApplyDelegatedAlwaysAllowVerified(ctx context.Context, connec
 }
 
 func (r *Registry) applyDelegatedAlwaysAllow(ctx context.Context, connectorID, action string, args json.RawMessage, approvedPayloadHash string, verifyHash bool, alwaysAllow json.RawMessage) (proto.ToolResult, error) {
+	if r == nil {
+		return proto.TextResult("connector registry is unavailable", true), ErrPrecheckFailed
+	}
 	frozenArgs := slices.Clone(args)
 	if verifyHash {
 		if err := visiblewrite.VerifyPayloadHash(approvedPayloadHash, PayloadHash(connectorID, action, frozenArgs)); err != nil {
 			return proto.TextResult(action+" payload changed after approval: nothing was executed", true), fmt.Errorf("%w: %w", ErrPrecheckFailed, err)
 		}
+	}
+	if field, repeated := repeatedField(frozenArgs); repeated {
+		text := repeatedText(action, field)
+		return proto.ErrorResult(proto.ToolErrorDeclined, text, 0), fmt.Errorf("%w: %s", ErrPrecheckFailed, text)
 	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(frozenArgs, &fields) != nil || fields == nil {
@@ -412,18 +439,37 @@ func (r *Registry) applyDelegatedAlwaysAllow(ctx context.Context, connectorID, a
 			return proto.TextResult(action+" already says always_allow", true), fmt.Errorf("%w: arguments already give always_allow", ErrPrecheckFailed)
 		}
 	}
+	c := r.Owner(action)
+	if c == nil || c.ID() != connectorID || !r.Enabled(c.ID()) || !permittedWriter(ctx, c, action) {
+		return proto.ErrorResult(proto.ToolErrorUnavailable, action+" is not available", 0), fmt.Errorf("%w: connector %s is unavailable or disabled", ErrPrecheckFailed, connectorID)
+	}
+	if st := StatusOf(ctx, c); st.State != StateOK {
+		why := st.Error
+		if why == "" {
+			why = st.State
+		}
+		kind := proto.ToolErrorUnavailable
+		if st.State == StateRateLimited {
+			kind = proto.ToolErrorRateLimited
+		}
+		return proto.ErrorResult(kind, fmt.Sprintf("%s is not available: %s", c.Name(), why), 0), fmt.Errorf("%w: %s is not available: %s", ErrPrecheckFailed, c.Name(), why)
+	}
+	a, ok := As[Actions](c)
+	if !ok || !has(a.Actions(), action) {
+		return proto.TextResult("unknown tool "+action, true), fmt.Errorf("%w: unknown tool %s", ErrPrecheckFailed, action)
+	}
+	if d, rule, _ := decide(r.gateRules(), c.Manifest(), c.ID(), action, frozenArgs, false, gateCall{}); d == Deny {
+		text := "The hub's rules (connector_gate) do not allow " + action + "."
+		if rule == nil {
+			field, _ := repeatedField(frozenArgs)
+			text = repeatedText(action, field)
+		}
+		return proto.ErrorResult(proto.ToolErrorDeclined, text, 0), fmt.Errorf("%w: %s", ErrPrecheckFailed, text)
+	}
 	fields[AutoAllowDelegateArg] = alwaysAllow
 	merged, err := json.Marshal(fields)
 	if err != nil {
 		return proto.TextResult(err.Error(), true), fmt.Errorf("%w: %v", ErrPrecheckFailed, err)
-	}
-	c := r.Owner(action)
-	if c == nil || c.ID() != connectorID {
-		return proto.ErrorResult(proto.ToolErrorUnavailable, action+" is not available", 0), fmt.Errorf("%w: connector %s is unavailable", ErrPrecheckFailed, connectorID)
-	}
-	a, ok := As[Actions](c)
-	if !ok {
-		return proto.TextResult("unknown tool "+action, true), fmt.Errorf("%w: unknown tool %s", ErrPrecheckFailed, action)
 	}
 	_, summary, err := a.Describe(ctx, action, merged)
 	if err != nil {

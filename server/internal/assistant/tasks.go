@@ -26,6 +26,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistant/task/planproposal"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/traytell"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -594,6 +595,8 @@ type tasksState struct {
 	admissionClaimsRecovered atomic.Bool
 	// admissionDispatching tracks admission-queue retries currently in flight in this process (by todo ID), under mu.
 	admissionDispatching map[string]int
+	// planTaskStarting tracks todo IDs whose plan start goroutine is currently running (startPlanTaskAsync), under mu.
+	planTaskStarting map[string]int
 }
 
 func newTasksState() tasksState {
@@ -601,6 +604,7 @@ func newTasksState() tasksState {
 		working: map[string]time.Time{}, receipted: map[string]time.Time{}, retrying: map[string]*taskStart{},
 		outcomes: map[string]time.Time{}, reusing: map[string]bool{}, taking: map[string]*taskStart{}, sendsOut: map[[2]string]*sendsOut{},
 		workspaceDispatching: map[string]bool{},
+		planTaskStarting:     map[string]int{},
 		sendsRetryAfter:      sendsRetryEvery,
 		reachAttempts:        agentReachAttempts,
 		reachBackoff:         agentReachBackoff,
@@ -635,11 +639,18 @@ func (s *Service) savePlan(ctx context.Context, p *TaskPlan) error {
 		s.tasks.mu.Lock()
 		s.tasks.plans[p.ID] = clonePlan(p)
 		s.tasks.mu.Unlock()
+		traytell.Invalidate()
+		s.snapshotStale()
 		return nil
 	}
 	raw := marshalPlanTasks(p.Tasks)
-	return st.CreateTaskPlan(ctx, db.TaskPlanRow{ID: p.ID, Conversation: p.Conversation, Tasks: raw, State: p.State,
+	err := st.CreateTaskPlan(ctx, db.TaskPlanRow{ID: p.ID, Conversation: p.Conversation, Tasks: raw, State: p.State,
 		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt})
+	if err == nil {
+		traytell.Invalidate()
+		s.snapshotStale()
+	}
+	return err
 }
 
 var errPlanNotFound = errors.New("plan not found")
@@ -737,11 +748,20 @@ func (s *Service) movePlan(ctx context.Context, p *TaskPlan, from string) (bool,
 // A retry can replace the contents of a settled plan without changing its state. In that case, fence the write on
 // the version read before checking admission, even across manager processes.
 func (s *Service) movePlanVersion(ctx context.Context, p *TaskPlan, from string, previous *time.Time) (moved bool, err error) {
-	if from == planOpen && p.State != planOpen {
-		// the card is decided (started, not started, withdrawn): its push leaves the phones it went to (planPushOver)
+	defer func() {
+		if moved && err == nil {
+			traytell.Invalidate()
+		}
+	}()
+	if from != p.State {
+		// The card transitioned state (e.g. open -> started/dismissed): clear any open-plan phone push and
+		// invalidate the cached live snapshot so the next assistant turn sees the updated plan state immediately.
 		defer func() {
 			if moved && err == nil {
-				s.planPushOver(p.ID)
+				if from == planOpen && p.State != planOpen {
+					s.planPushOver(p.ID)
+				}
+				s.snapshotStale()
 			}
 		}()
 	}
@@ -779,10 +799,18 @@ func (s *Service) movePlanWithStandingRevision(ctx context.Context, p *TaskPlan,
 	}); ok {
 		p.UpdatedAt = time.Now().UTC()
 		moved, err := writer.UpdateTaskPlanWithSettingRevision(ctx, p.ID, from, p.State, marshalPlanTasks(p.Tasks), p.UpdatedAt, previous, standingAuthorizationsKey, expectedRev)
-		if moved && err == nil && from == planOpen && p.State != planOpen {
-			s.planPushOver(p.ID)
+		if moved && err == nil {
+			if moved && err == nil {
+				traytell.Invalidate()
+				if from == planOpen && p.State != planOpen {
+					s.planPushOver(p.ID)
+				}
+				if from != p.State {
+					s.snapshotStale()
+				}
+			}
+			return moved, err
 		}
-		return moved, err
 	}
 	s.standingMu.Lock()
 	defer s.standingMu.Unlock()
@@ -797,6 +825,7 @@ func (s *Service) movePlanWithStandingRevision(ctx context.Context, p *TaskPlan,
 }
 
 func (s *Service) publishTaskPlan(ctx context.Context, p *TaskPlan) {
+	traytell.Invalidate()
 	s.broadcastEvent(ctx, assistantwire.TaskPlanEvent[*TaskPlan]{Type: assistantwire.TaskPlanChanged, Plan: s.planWithSpace(ctx, p)})
 }
 

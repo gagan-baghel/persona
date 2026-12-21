@@ -687,7 +687,7 @@ export function createKiroRuntime({
     const turn = s.turn
     const call = params?.toolCall
     const options = params?.options
-    if (params?.sessionId !== s.raw || !turn || !call?.toolCallId || !Array.isArray(options)) return cancelled
+    if (params?.sessionId !== s.raw || !turn || turn.abort.signal.aborted || stopped || !call?.toolCallId || !Array.isArray(options)) return cancelled
     // Allow all never grants Kiro's Always: each request is answered once.
     if (!s.assistant) {
       if (s.mode === 'bypassPermissions') return allowOnce(options)
@@ -695,7 +695,6 @@ export function createKiroRuntime({
       const named = call.kind ? call : { ...call, kind: s.content?.activeTools.get(call.toolCallId)?.kind }
       return askPermission(s, turn, named, call, {}, options)
     }
-    if (turn.abort.signal.aborted) return cancelled
     const tracked = s.content?.activeTools.get(call.toolCallId)
     const kind = typeof call.kind === 'string' && call.kind ? call.kind : tracked?.kind
     const named = kind ? { ...call, kind } : call
@@ -707,12 +706,16 @@ export function createKiroRuntime({
     // Persona command gates deny first, in every mode, so a gated Lark command can never
     // be run through the shell. If the tool list is unavailable the command is not
     // auto-approved; it falls through to the phone.
-    if (command && await shellGatesReady()) {
-      const gate = matchShellGate(command, gates.shell)
-      if (gate) {
-        const reason = `Use the Persona tool ${gate.name} for this command instead of the shell.`
-        log(`Kiro assistant denied a gated shell command: ${reason}`)
-        return denyOnce(options, reason)
+    if (command) {
+      const ready = await shellGatesReady()
+      if (turn.abort.signal.aborted || stopped || s.turn !== turn) return cancelled
+      if (ready) {
+        const gate = matchShellGate(command, gates.shell)
+        if (gate) {
+          const reason = `Use the Persona tool ${gate.name} for this command instead of the shell.`
+          log(`Kiro assistant denied a gated shell command: ${reason}`)
+          return denyOnce(options, reason)
+        }
       }
     }
     if (s.mode === 'plan') {

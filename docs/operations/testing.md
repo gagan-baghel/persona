@@ -826,7 +826,7 @@ isolation and child-mode handling; `hostorca_test.go` therefore carries no shard
 shard. The same rule applies to package-level `init()` defaults that must hold in every binary: the no-real-herdr
 `launchHerdr` stub and `herdr.ReportSeq` default (formerly `herdrstart_test.go`) and the no-probe
 `claudeStartAuthOf` unknown-answer stub (formerly `claude_start_signin_test.go`) live in the untagged
-`testkit_node_shard_test.go`, which every shard compiles. W10-1e2 moves two more package-level hooks
+testkit (now `testkit_shard_boot_test.go`), which every shard compiles. W10-1e2 moves two more package-level hooks
 there: the `codex.exe` child-process dispatcher from `modelrun_native_windows_test.go` (a no-op unless
 the test binary is renamed `codex.exe`) and the Windows-only `makePrivateDir = EnsurePrivateDir` wiring
 from `runtimepipe_windows_test.go`, expressed through the cross-platform `prepareNodeSocketDir` helper so
@@ -869,9 +869,15 @@ done
 
 Helpers shared by a cluster and an untagged test (the fake cursor ACP server and its trace/queue/peer helpers;
 the herdr/orca and Claude peer fakes and their closures; the agy clock/scale fixtures; the larkgate policy
-helpers) live in the single untagged `testkit_node_shard_test.go`, which every shard compiles and which must hold
-no Test, Benchmark, Fuzz or Example function. W10-1e2 adds the runtime dial and call helpers and the extgate/gate
-proxy fixtures to the same file: the `fakeRuntime` dial/tap family (`dialRuntime`, `dialRuntimeAt`, `runtimeOn`,
+helpers) live in untagged `testkit_shard_<domain>_test.go` files, which every shard compiles and which must hold
+no Test, Benchmark, Fuzz or Example function. Phase 0 (#33387) split the former 9,276-line
+`testkit_node_shard_test.go` mechanically into domain-owned files (`cursor`, `herdr`, `orca`, `host`, `agy`,
+`claude`, `desktop`, `inbox`, `policy`, `assistant`, `launcher`, `runtime`, `workspace`, `history`, `codex`,
+`codexapp`, `remote`, `node`, `misc`, and `boot` for the process-wide `init` hooks and package variables); the
+largest is 1,006 lines and the old filename is only a pointer comment. New shared helpers belong in the real
+consuming domain's file or a secondary domain's `//persona:layer testkit` subpackage, not in a new catch-all
+monolith. W10-1e2 adds the runtime dial and call helpers and the extgate/gate
+proxy fixtures to their owning domain files: the `fakeRuntime` dial/tap family (`dialRuntime`, `dialRuntimeAt`, `runtimeOn`,
 `dshHello`, `nodeCall`/`nodeCallRaw`/`nodeCallWithoutAttestation`, `listed`) and the test runtime host/listener
 rigs, the `fakeAPI`/`ledgerNode` gate fixtures, the `worktreeFixture`
 repository helpers and the cross-cluster model-run helpers (`runModelWithNode`, `mustAgyWarmRun`,
@@ -887,9 +893,11 @@ not copied, so no symbol is duplicated;
 `TestNodeShardRefs` is the authoritative work list for that move. `TestNodeShardTags` and `TestNodeShardRefs`
 (`server/internal/archguard/node_shard_test.go`, `node_shard_refs_test.go`), with planted self-tests, enforce the
 clause form/cluster list, the helper-only testkit, the source-level cross-shard reference rule and the ban on
-`TestMain`/`init` in shard-tagged files. The root-package
-size ratchet does not count the gofmt-mandated shard header/blank separator or a helper-only `testkit_*` file. The
-tags are temporary, like the assistant ones.
+`TestMain`/`init` in shard-tagged files. The root-package size ratchet does not count the gofmt-mandated shard
+header/blank separator in the historical totals. It also excludes a helper-only `testkit_*_test.go` file from
+`test_files`/`test_lines`, but records those files' raw total independently as `testkit_lines` in
+`node_root.txt` and `hub_root.txt`, so the exemption can no longer hide unbounded fixture growth. The tags are
+temporary, like the assistant ones.
 
 #### Re-exec -test.run child helpers must be untagged
 
@@ -913,6 +921,74 @@ from codex parents in the same universal file, from the launcher `engine_switch_
 reports when an untagged or different-cluster caller points at a shard-tagged entry; `TestNodeShardReexecRunPlanted`
 and the `TestNodeShardTagsPlanted` re-exec cases pin the red (cross-shard/testkit reference) and green (universal
 helper) shapes (Refs #33387).
+
+#### Feedback-time baseline and the migration gate (#33387)
+
+`node_shard` is a transitional facility, not the default direction for every slow node test. Mechanical addition
+of clusters is paused: propose another cluster only when a same-host measurement shows at least a **20%** reduction
+in the target feedback command's wall time (compile or focused test), and prefer extracting a single-domain package
+that compiles without constructing `*Node` first. The measurements below show why. A first shard-variant build
+avoids much of the default test-file compilation, but a warm `go test -c` still spends about eight seconds linking
+each of these binaries, so tagging alone does not shorten the warm edit-test loop.
+
+Conditions: AMD EPYC 9Y24 (32 logical CPUs), 123 GiB RAM, Linux 6.8, Go 1.27.3, `GOMAXPROCS=8`,
+`GOMEMLIMIT=12GiB`, `nice -n 10`, the machine's inherited `GOFLAGS=-p=4`, and GNU `time -v`. This was a shared
+development host with light other activity; the numbers are single-run indications, not controlled benchmarks.
+"First" means a new empty `GOCACHE`: the leaf ran first, then default and the shard variants, so shared
+dependencies were already partly built. "Warm" repeats the same command with that cache. Roots use
+`go test -c -o /dev/null`; the leaf uses `go test -count=1 -run '^$' ./internal/agentexec/codex/codexhistory`.
+Entries are wall seconds and GNU time Maximum RSS in MiB.
+
+| Target | First normal compile s / MiB | Warm normal compile s / MiB | First race build s / MiB | Focused `-race` go test s / MiB |
+| --- | ---: | ---: | ---: | ---: |
+| `codexhistory` leaf | 23.54 / 331 | 0.64 / 301 | 51.75 / 1725 (full package race run) | 1.86 / 335 |
+| node default root | 173.69 / 6689 | 8.36 / 3219 | 261.53 / 6086 | 9.89 / 3034 |
+| node empty shard | 32.46 / 4515 | 7.91 / 3108 | 78.04 / 4212 | 9.12 / 2875 |
+| `node_codex` | 34.60 / 4773 | 8.41 / 3101 | 77.26 / 4445 | 9.48 / 2898 |
+| `node_assistant` | 36.02 / 5019 | 7.88 / 3127 | 74.12 / 4649 | 21.69 / 2905 |
+
+The race column is `go test -race -c -o /dev/null` for the roots; for the leaf it is the first
+`go test -race -count=1 ./internal/agentexec/codex/codexhistory`, including its initial race dependency build and
+all 13 tests. Focused runs use `-race -count=1 -run '^TestOpaqueTranscriptCacheOracleEqualMtimeTieBreak$'` for the
+leaf, `^TestShellFirstWord$` for default and the empty shard, `^TestCodexCatalogLogNamesOnlyThePath$` for
+`node_codex`, and `^TestAssistantBypassShellNames$` for `node_assistant`. Their wall time includes the cached go
+build/link and the test process, not the test body alone.
+
+Every A/B test-migration slice must explicitly list:
+
+1. the original scenario: file, test and user-visible behavior;
+2. the production entry point exercised after the move, never a copied parallel production state machine;
+3. the assertion mapping from old to new, including negative and error paths;
+4. platform coverage: Linux, macOS and Windows where applicable, build constraints, and universal `-test.run`
+   re-exec child entries.
+
+A semantic migration also supplies one directed counterexample or mutation self-proof: temporarily break the
+targeted production condition (or restore the old bug), show that the migrated test fails for that reason, then
+revert the mutation. Function-name totals, tag coverage and root line counts are supporting inventory checks, not
+acceptance by themselves. A pure move uses a stronger and cheaper check: AST declaration bodies and the
+package-wide `Test`/`Benchmark`/`Fuzz`/`Example` multiset (names and body hashes) match the base exactly. This
+Phase 0 split moved all 679 testkit declarations and preserved all 7,218 matching test functions unchanged.
+
+### Node test placement and fixture layering (#33387)
+
+Prefer unit tests beside the domain code they exercise. A test that needs a shared production fixture moves with its
+consumer into a second-level domain package, `server/internal/node/<domain>/<pkg>test`, declaring
+`//persona:layer testkit`, or into `server/internal/testkit/*`. Do not add another first-level `internal/node/*test`
+package containing production Go: `codexapptest` is the only registered historical exception and that list may only
+shrink. `TestNodeTestLayerGuard` and its planted cases enforce this.
+
+A first-level directory containing only `*_test.go` is a black-box test cluster, not a production package. Such
+directories, for example `internal/node/agytranscripttest`, and zero-production
+`internal/node/integration/<cluster>` suites stay outside the package admission inventory and do not consume the 45
+canonical domain-group ceiling. Keep those clusters free of non-test `.go` files; reusable production helpers belong
+in a domain testkit package instead.
+
+The node root's white-box export surface is bounded: `export_test.go` and `export_*_test.go` under
+`server/internal/node` may total at most 150 lines across all such files (`TestNodeExportTestLineLimit`). When a
+cross-package test needs internal diagnostic state, prefer a production read-only snapshot and RPC type in
+`internal/nodeproto` over widening that export surface. The `agytranscripttest` harness is the local lifecycle
+pattern: each fixture gets a throw-away `HOME` and a controlled `PATH`, and cleanup cancels the RPC context, closes both
+pipe ends and waits for the node and manager Serve goroutines before the environment is restored.
 
 ## Go build cache across worktrees
 

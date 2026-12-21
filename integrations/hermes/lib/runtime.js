@@ -347,6 +347,7 @@ export function createHermesRuntime({
     const s = state('', cwd, { updatedAt: now() })
     const acp = worker(cwd, s)
     s.acp = acp
+    let identitySaved = false
     try {
       await acp.initialize()
       const result = await acp.call('session/new', { cwd, mcpServers: [] })
@@ -372,6 +373,7 @@ export function createHermesRuntime({
       nativeSessions.set(s.raw, s)
       sessions.set(s.id, s)
       await saved.save(s.raw, s.id)
+      identitySaved = true
       if (stopped || acp.closed) throw new Error('Hermes ACP disconnected during startup')
       s.content = transcript()
       s.model = result.models?.currentModelId ?? ''
@@ -389,6 +391,7 @@ export function createHermesRuntime({
       keepWorker(s)
       if (sessions.get(s.id) === s) sessions.delete(s.id)
       if (nativeSessions.get(s.raw) === s) nativeSessions.delete(s.raw)
+      if (identitySaved) await saved.remove(s.raw).catch(() => log('Could not remove a rolled-back Hermes session identity'))
       await acp.stop()
       throw error
     }

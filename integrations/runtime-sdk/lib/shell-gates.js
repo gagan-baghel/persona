@@ -252,6 +252,14 @@ function readCommandSub(command, start) {
         i = readCommandSub(command, next + 1).end
         continue
       }
+      if (command[next] === '"') {
+        hasWord = true
+        wordQuoted = true
+        const dq = readDoubleQuoted(command, next + 1, null)
+        word += dq.text
+        i = dq.end
+        continue
+      }
     }
     if (ch === "'") {
       hasWord = true
@@ -264,26 +272,9 @@ function readCommandSub(command, start) {
     if (ch === '"') {
       hasWord = true
       wordQuoted = true
-      i++
-      while (i < n && command[i] !== '"') {
-        if (command[i] === '\\' && i + 1 < n) {
-          word += command[i + 1]
-          i += 2
-        } else if (command[i] === '$') {
-          const next = skipLineCont(command, i + 1)
-          if (command[next] === '(') i = readCommandSub(command, next + 1).end
-          else {
-            word += command[i++]
-          }
-        } else if (command[i] === '`') {
-          i++
-          while (i < n && command[i] !== '`') i += command[i] === '\\' && i + 1 < n ? 2 : 1
-          if (i < n) i++
-        } else {
-          word += command[i++]
-        }
-      }
-      if (i < n) i++
+      const dq = readDoubleQuoted(command, i + 1, null)
+      word += dq.text
+      i = dq.end
       continue
     }
     if (ch === '`') {
@@ -321,6 +312,63 @@ function readBacktick(command, start, inDoubleQuotes) {
   return { body, end: i }
 }
 
+function readParamSub(command, start, embedded) {
+  const n = command.length
+  let i = start
+  let text = '${'
+  while (i < n && command[i] !== '}') {
+    if (command[i] === '\\' && i + 1 < n) {
+      const next = command[i + 1]
+      if (next === '\n') {
+        i += 2
+        continue
+      }
+      text += `\\${next}`
+      i += 2
+      continue
+    }
+    if (command[i] === '"') {
+      const dq = readDoubleQuoted(command, i + 1, embedded)
+      text += `"${dq.text}"`
+      i = dq.end
+      continue
+    }
+    if (command[i] === '$') {
+      const next = skipLineCont(command, i + 1)
+      if (command[next] === '(') {
+        const sub = readCommandSub(command, next + 1)
+        embedded?.push(sub.body)
+        i = sub.end
+        continue
+      }
+      if (command[next] === '{') {
+        const sub = readParamSub(command, next + 1, embedded)
+        text += sub.text
+        i = sub.end
+        continue
+      }
+      if (command[next] === '"') {
+        const dq = readDoubleQuoted(command, next + 1, embedded)
+        text += `$"${dq.text}"`
+        i = dq.end
+        continue
+      }
+    }
+    if (command[i] === '`') {
+      const sub = readBacktick(command, i + 1, true)
+      embedded?.push(sub.body)
+      i = sub.end
+      continue
+    }
+    text += command[i++]
+  }
+  if (i < n) {
+    text += '}'
+    i++
+  }
+  return { text, end: i }
+}
+
 function readDoubleQuoted(command, start, embedded) {
   const n = command.length
   let i = start
@@ -340,14 +388,20 @@ function readDoubleQuoted(command, start, embedded) {
       const next = skipLineCont(command, i + 1)
       if (command[next] === '(') {
         const sub = readCommandSub(command, next + 1)
-        embedded.push(sub.body)
+        embedded?.push(sub.body)
+        i = sub.end
+        continue
+      }
+      if (command[next] === '{') {
+        const sub = readParamSub(command, next + 1, embedded)
+        text += sub.text
         i = sub.end
         continue
       }
     }
     if (command[i] === '`') {
       const sub = readBacktick(command, i + 1, true)
-      embedded.push(sub.body)
+      embedded?.push(sub.body)
       i = sub.end
       continue
     }

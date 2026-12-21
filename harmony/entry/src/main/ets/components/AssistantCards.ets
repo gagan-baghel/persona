@@ -1805,6 +1805,7 @@ export struct AssistantCards {
     this.decisionImagesUnmounted = false;
     this.updateReceiptView();
     this.syncRequests();
+    if (this.dockOnly) this.onDockVisibility(this.visibleDock);
     this.needsTimeNow = Date.now();
     this.needsTickTimer = setInterval(() => { this.needsTimeNow = Date.now(); }, 60000);
   }
@@ -2532,6 +2533,7 @@ export struct AssistantCards {
             } else {
               Column({ space: Tokens.spaceXs }) {
                 Text(tr('perm_reason_unverified').replace('{machine}', this.planTaskMachineText(item, index)))
+                  .id('plan.task.permission.blocked')
                   .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
                   .minFontScale(Tokens.typeMinScale('caption'))
                   .maxFontScale(Tokens.typeMaxScale('caption'))
@@ -2557,6 +2559,7 @@ export struct AssistantCards {
             Text((this.planTaskExecChoice(item, index)!.reason || '').trim() === 'unverified'
               ? tr('perm_reason_unverified').replace('{machine}', this.planTaskMachineText(item, index))
               : tr(permissionBlockedReasonKey(this.planTaskExecChoice(item, index)!.reason)))
+              .id('plan.task.permission.blocked.detail')
               .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
               .minFontScale(Tokens.typeMinScale('caption'))
               .maxFontScale(Tokens.typeMaxScale('caption'))
@@ -4767,7 +4770,7 @@ export struct AssistantCards {
       if (this.shownDecisions.length && this.decisionIds.length > 1) this.decisionNavigation()
       ForEach(this.shownDecisions,(request:Decision) => {
         this.questionCard(request,this.supervised(request),this.trayScope())
-      },(request:Decision) => this.trayScope() + ':' + request.id + ':' + request.revision + ':' + request.status + ':' + fastTextHash(request.raw))
+      },(request:Decision) => this.trayScope() + ':' + request.id + ':' + request.revision + ':' + (request.status === 'resolved' ? 'resolved' : 'active') + ':' + fastTextHash(request.raw))
       Stack({ alignContent: Alignment.End }) {
         Scroll() {
           Row({space:8}) {

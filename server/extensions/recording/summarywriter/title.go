@@ -3,6 +3,7 @@ package summarywriter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sort"
 	"strings"
 	"time"
@@ -97,6 +98,9 @@ func (s *Service) titleRecording(ctx context.Context, did kbdoc.DomainID, m *Met
 	}
 	var text []string
 	for _, sg := range segs {
+		if sg.Echo {
+			continue
+		}
 		if t := strings.Join(strings.Fields(sg.Text), " "); t != "" {
 			text = append(text, t)
 		}
@@ -115,8 +119,11 @@ func (s *Service) titleRecording(ctx context.Context, did kbdoc.DomainID, m *Met
 	owner := swprompt.Owner{Owner: s.ownerNameOrDefault(), Language: languagePromptName(m.Language)}
 	raw, err := s.completeJSON(ctx, PurposeMeetingTitle, swprompt.TitleSystem(owner), swprompt.TitleUser(in), 300)
 	if err != nil {
+		if isModelOutage(err) || ctx.Err() != nil {
+			return false, err
+		}
 		// Even a failed call counts as a live-title attempt for throttling.
-		_ = s.bumpLiveTitleAttempt(ctx, did, now, m.Chars)
+		_ = s.bumpLiveTitleAttempt(ctx, did, now)
 		return true, err
 	}
 	var out struct {
@@ -124,36 +131,69 @@ func (s *Service) titleRecording(ctx context.Context, did kbdoc.DomainID, m *Met
 		Keep  bool   `json:"keep"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
-		_ = s.bumpLiveTitleAttempt(ctx, did, now, m.Chars)
+		_ = s.bumpLiveTitleAttempt(ctx, did, now)
 		return true, err
 	}
 	title := livealgo.TitleLine(out.Title)
-	settled := m.AITitleFrom == "summary" || m.AITitleFrom == "minutes"
-	set := false
-	if !settled && title != "" && !(out.Keep && m.AITitleFrom == "live" && m.AITitle != "") {
-		set = true
-	}
-	_, err = s.commitMeta(ctx, did, func(cur *Meta) {
+	_, err = s.commit(ctx, "", func(attempt int) (kbdoc.Commit, error) {
+		cur, curRev, exists, rerr := s.loadMeta(ctx, did)
+		if rerr != nil {
+			return kbdoc.Commit{}, rerr
+		}
+		if !exists || cur.Trimmed() {
+			return kbdoc.Commit{}, errTitleSkipped
+		}
 		cur.LiveTitles++
 		cur.LiveTitleAt = now.UTC()
 		cur.LiveTitleChars = m.Chars
-		if set {
+		settled := cur.AITitleFrom == "summary" || cur.AITitleFrom == "minutes"
+		named := cur.Title != "" || cur.Renamed != "" || calendarTitle(cur) != ""
+		if !settled && !named && title != "" && !(out.Keep && cur.AITitleFrom == "live" && cur.AITitle != "") {
 			cur.AITitle, cur.AITitleFrom = title, "live"
 			cur.Name = deriveName(cur, s.zoneFor(cur))
 			cur.Updated = now.UTC()
 		}
+		rawMeta, merr := encodeMeta(cur)
+		if merr != nil {
+			return kbdoc.Commit{}, merr
+		}
+		return kbdoc.Commit{
+			DomainID:     did,
+			BaseRevision: curRev,
+			Docs:         []kbdoc.DocPart{{Kind: kbdoc.DocMeta, Content: rawMeta}},
+		}, nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errTitleSkipped) {
 		return true, err
 	}
 	return true, nil
 }
 
-func (s *Service) bumpLiveTitleAttempt(ctx context.Context, did kbdoc.DomainID, now time.Time, chars int) error {
-	_, err := s.commitMeta(ctx, did, func(cur *Meta) {
+var errTitleSkipped = errors.New("live title skipped")
+
+func (s *Service) bumpLiveTitleAttempt(ctx context.Context, did kbdoc.DomainID, now time.Time) error {
+	_, err := s.commit(ctx, "", func(attempt int) (kbdoc.Commit, error) {
+		cur, curRev, exists, rerr := s.loadMeta(ctx, did)
+		if rerr != nil {
+			return kbdoc.Commit{}, rerr
+		}
+		if !exists || cur.Trimmed() {
+			return kbdoc.Commit{}, errTitleSkipped
+		}
 		cur.LiveTitles++
 		cur.LiveTitleAt = now.UTC()
-		cur.LiveTitleChars = chars
+		rawMeta, merr := encodeMeta(cur)
+		if merr != nil {
+			return kbdoc.Commit{}, merr
+		}
+		return kbdoc.Commit{
+			DomainID:     did,
+			BaseRevision: curRev,
+			Docs:         []kbdoc.DocPart{{Kind: kbdoc.DocMeta, Content: rawMeta}},
+		}, nil
 	})
+	if errors.Is(err, errTitleSkipped) {
+		return nil
+	}
 	return err
 }

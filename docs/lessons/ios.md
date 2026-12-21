@@ -3019,6 +3019,19 @@ HTTP failures live in `Shared/APIClient.swift`, not PersonaKit's model-response 
   identity whenever it empties. A group title drew as light with a plain `Button` in place of its `Menu` (0.231 both ways), so a title's
   contrast is no proxy for the edge there. The probe: a run-lock ticket attaches `xcrun lldb -p` to the app while the UI test waits on
   a file and dumps `[[[UIApplication sharedApplication] keyWindow] recursiveDescription]`.
+- Rows left do not save it either (2026-12-21, #36577). From an iPhone on a build with that rebuild: two group titles' Mark All Seen,
+  rows still listed, and the film covered the page from under the search field to a hairline above the toast; the two group
+  titles left (each with its `Menu`) were drawn sharp over it, FYI's own title (a plain button) under it. Read the edge's model,
+  not only its frame: the edge view's `_ivarDescription` names its `elementModel` (`PocketElementModel`), and
+  `expr -l objc -O -- (id)<model>` prints `elementCount`, `elementsByStyle` and `cachedRegion`, its `_ivarDescription` each
+  element's view and screen rect. With a group title stuck the iOS 27.0 simulator registered three floating elements: the
+  title's content and two from inside its `Menu`'s UIKit button (`HostingUIButton`: the words and the chevron). After each batch
+  it dropped them (the window's inset left, the edge back to 156 pt at alpha 0) while the cleared titles stayed in the
+  collection view as hidden header cells still holding those views; the iPhone kept the film, so the device keeps something
+  the simulator drops (inferred: the simulator never draws it). So a list title holds no `Menu` (its choices are the page's dialog: the stuck title then
+  registers its content and its button, both in the header cell), and every batch from the list rebuilds it, as History and
+  back did on the iPhone. Rebuilt, the probe reads a new edge view and model each time. Addresses get reused after a rebuild
+  (the new collection view can take the old one's), so compare the edge view and its model, not the collection view alone.
 
 ## Rolling recording
 

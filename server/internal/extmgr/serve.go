@@ -155,6 +155,7 @@ func (h *Manager) shutdown() {
 		h.DrainExtensions(context.Background(), ExtensionDrainRequest{Reason: "manager_shutdown", TimeoutMS: int(shutdownDrainGrace.Milliseconds())})
 	}
 	h.stopExtensions()
+	h.closeSessionBridge()
 	h.stopCollab() // the group turns in flight (collab_host.go)
 	if h.schedules != nil {
 		h.schedules.waitRuns() // join the schedule loop and all dispatched runs through their fenced finishes

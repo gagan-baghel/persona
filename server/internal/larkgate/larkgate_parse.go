@@ -685,11 +685,23 @@ func ClassifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk Lark
 			v.Other, seg.program = true, true
 			// Inline Python that can start nothing holds lark-cli's name as data (#8148); it may write it to a file.
 			inert := InertPythonCode(words)
+			// In bypass/relaxed mode, an inline Python script whose only subprocess calls are statically proven
+			// read-only lark-cli argv lists is classified as verified read-only calls instead of opaque unknown.
+			var pyReadCalls []LarkCall
+			pyReadOnly := false
+			staticSeg := StaticSelfContainedSegment(s.Text, s.Words, words, stdinPrograms[s.Text])
+			if relax && !inert && staticSeg && !larkgateport.ArgsHaveShellExpansion(s.Text, words) {
+				pyReadCalls, pyReadOnly = ReadOnlyLarkCLIPythonCalls(words, gates, risk, dlOpts)
+			}
 			dynamicName := DynamicCommandName(name)
-			if LarkCLIRe.MatchString(s.Text) && !inert || dynamicName {
+			if LarkCLIRe.MatchString(s.Text) && !inert && !pyReadOnly || dynamicName {
 				v.Unknown = true // an interpreter, wrapper or script may invoke the CLI
 			}
 			v.Dynamic = v.Dynamic || dynamicName
+			if pyReadOnly {
+				v.Calls = append(v.Calls, pyReadCalls...)
+				nonCallSegment = false
+			}
 			if inert && LarkCLIRe.MatchString(s.Text) {
 				if files, ok := PythonWrites(words); ok {
 					seg.notes = append(seg.notes, files...)
@@ -699,12 +711,11 @@ func ClassifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk Lark
 			}
 			// A program whose code the command does not show may run lark-cli; inline code that runs nothing
 			// else is read by its own words above, provided no shell expansion, glob/brace, xargs, or unsafe env can alter it.
-			staticSeg := StaticSelfContainedSegment(s.Text, s.Words, words, stdinPrograms[s.Text])
-			seg.opaque = (IndirectLarkCommand(name) || SortExecutesProgram(words)) && !(staticSeg && (SelfContainedCode(words) || inert))
+			seg.opaque = (IndirectLarkCommand(name) || SortExecutesProgram(words)) && !(staticSeg && (SelfContainedCode(words) || inert || pyReadOnly))
 			// Code the shell fills in at run time ("$CODE", "${CODE}") is not the code InertPythonCode read.
 			// The splitter's Words have quotes removed, so a character scan would also flag '$'/'`' that are
 			// literal inside a single-quoted Python string; inspect the parsed argument words instead.
-			seg.inline = inert && !larkgateport.ArgsHaveShellExpansion(s.Text, words)
+			seg.inline = (inert || pyReadOnly) && !larkgateport.ArgsHaveShellExpansion(s.Text, words)
 			sequential = sequential && name != "trap" // its code runs later
 		}
 		if nonCallSegment && SegmentMentionsGateOrCLI(gates, s.Text, s.Redirect, s.Words) {

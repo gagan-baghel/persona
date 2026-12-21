@@ -256,3 +256,59 @@ func TestComposerUnavailableHistoryDoesNotGrantColdStartBudget(t *testing.T) {
 			res.Composed(), res.Outcome().FallbackReason())
 	}
 }
+
+func TestComposerMintedUndeclaredSlotFailsGuard(t *testing.T) {
+	cases := []struct {
+		name      string
+		draft     string
+		slots     []Slot
+		candidate string
+	}{
+		{
+			name:      "undeclared placeholder added alongside authorized slot",
+			draft:     "Hi ⟦r1⟧ please inspect the report.",
+			slots:     []Slot{{id: "r1", kind: SlotKindMention}},
+			candidate: "Hi ⟦r1⟧ please inspect ⟦r2⟧.",
+		},
+		{
+			name:      "undeclared placeholder minted when no slots declared",
+			draft:     "Hi Alice, please inspect the report.",
+			candidate: "Hi ⟦mention-99⟧, please inspect the report.",
+		},
+		{
+			name:      "unmatched opening delimiter minted",
+			draft:     "Hi Alice, please inspect the report.",
+			candidate: "Hi ⟦r1 please inspect the report.",
+		},
+		{
+			name:      "unmatched closing delimiter minted",
+			draft:     "Hi Alice, please inspect the report.",
+			candidate: "Hi r1⟧ please inspect the report.",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			comp := NewComposer(stubCompleter{fn: func(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
+				return NewCompletionResponse(tc.candidate, "m", 10, 10), nil
+			}})
+			m := externalMessage(tc.draft)
+			m.slots = tc.slots
+			res := comp.Compose(context.Background(), m, ContextPack{})
+			if res.Composed() {
+				t.Fatalf("undeclared slot token in %q must not be accepted", tc.candidate)
+			}
+			if res.Outcome().FallbackReason() != FallbackGuard {
+				t.Fatalf("reason=%s want %s", res.Outcome().FallbackReason(), FallbackGuard)
+			}
+			found := false
+			for _, code := range res.Outcome().GuardCodes() {
+				if code == DiagUnauthorizedSlot.String() {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("guard codes=%v want %q", res.Outcome().GuardCodes(), DiagUnauthorizedSlot.String())
+			}
+		})
+	}
+}

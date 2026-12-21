@@ -573,6 +573,7 @@ data class ExtensionContributes(
     @SerialName("secret_providers") val secretProviders: List<ExtensionSecretProviderItem>? = null,
     @SerialName("lark_token_providers") val larkTokenProviders: List<ExtensionLarkTokenProviderItem>? = null,
     @SerialName("repository_providers") val repositoryProviders: List<ExtensionRepositoryProviderItem>? = null,
+    @SerialName("deployment_verifiers") val deploymentVerifiers: List<ExtensionDeploymentVerifierItem>? = null,
     @SerialName("text_lookup") val textLookup: List<ExtensionTextLookupItem>? = null,
     @SerialName("memory_sources") val memorySources: List<ExtensionMemorySourceItem>? = null,
     @SerialName("disk_offload") val diskOffload: List<ExtensionDiskOffloadItem>? = null,
@@ -628,6 +629,7 @@ private data class ExtensionContributesKnown(
     @SerialName("secret_providers") val secretProviders: List<ExtensionSecretProviderItem>? = null,
     @SerialName("lark_token_providers") val larkTokenProviders: List<ExtensionLarkTokenProviderItem>? = null,
     @SerialName("repository_providers") val repositoryProviders: List<ExtensionRepositoryProviderItem>? = null,
+    @SerialName("deployment_verifiers") val deploymentVerifiers: List<ExtensionDeploymentVerifierItem>? = null,
     @SerialName("text_lookup") val textLookup: List<ExtensionTextLookupItem>? = null,
     @SerialName("memory_sources") val memorySources: List<ExtensionMemorySourceItem>? = null,
     @SerialName("disk_offload") val diskOffload: List<ExtensionDiskOffloadItem>? = null,
@@ -642,7 +644,7 @@ private data class ExtensionContributesKnown(
 
 object ExtensionContributesSerializer : KSerializer<ExtensionContributes> {
     private val known = ExtensionContributesKnown.serializer()
-    private val keys = setOf<String>("connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "lark_token_providers", "repository_providers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "terminal_sessions", "outbound", "messaging")
+    private val keys = setOf<String>("connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "lark_token_providers", "repository_providers", "deployment_verifiers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "terminal_sessions", "outbound", "messaging")
     override val descriptor: SerialDescriptor = known.descriptor
 
     override fun deserialize(decoder: Decoder): ExtensionContributes {
@@ -690,6 +692,7 @@ object ExtensionContributesSerializer : KSerializer<ExtensionContributes> {
             secretProviders = fields.secretProviders,
             larkTokenProviders = fields.larkTokenProviders,
             repositoryProviders = fields.repositoryProviders,
+            deploymentVerifiers = fields.deploymentVerifiers,
             textLookup = fields.textLookup,
             memorySources = fields.memorySources,
             diskOffload = fields.diskOffload,
@@ -746,6 +749,7 @@ object ExtensionContributesSerializer : KSerializer<ExtensionContributes> {
             secretProviders = value.secretProviders,
             larkTokenProviders = value.larkTokenProviders,
             repositoryProviders = value.repositoryProviders,
+            deploymentVerifiers = value.deploymentVerifiers,
             textLookup = value.textLookup,
             memorySources = value.memorySources,
             diskOffload = value.diskOffload,
@@ -1323,6 +1327,44 @@ data class ExtensionRepositoryProviderItem(
      * (repo.pr_status). Without it the manager reads repo.describe's state. Each at most once.
      */
     val capabilities: List<String>? = null,
+)
+
+/**
+ * Identifies one deployment_verifiers contribution within its extension. It encodes as the bare string.
+ */
+@Serializable
+@JvmInline
+value class ExtensionDeploymentVerifierContributionID(val raw: String) {
+    override fun toString(): String = raw
+}
+
+/**
+ * A read-only external deployment verifier for the declared environments and hosts or repositories: the manager asks
+ * the program (deploy.check; deployment.schema.json) and re-checks every answer. Needs the program to speak the
+ * protocol. Reserved environment local_hub is refused, and any (environment, repository) or (environment, host) pair
+ * already claimed by another installed extension or item fails validation.
+ */
+@Serializable
+data class ExtensionDeploymentVerifierItem(
+    val id: ExtensionDeploymentVerifierContributionID = ExtensionDeploymentVerifierContributionID(""),
+    /**
+     * Display name for this deployment verifier (1 to 80 characters, not only spaces, no control characters).
+     */
+    val name: String = "",
+    /**
+     * The deployment environments this verifier checks (1 to 16 distinct identifiers; local_hub is reserved).
+     */
+    val environments: List<String> = emptyList(),
+    /**
+     * Exact lowercase repository host names this verifier covers (1 to 16; not an IP address). At least one of hosts
+     * or repositories is required.
+     */
+    val hosts: List<String>? = null,
+    /**
+     * Exact canonical repositories (<host>/<path>) this verifier covers (1 to 64). At least one of hosts or
+     * repositories is required.
+     */
+    val repositories: List<String>? = null,
 )
 
 /**

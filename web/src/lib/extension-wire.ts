@@ -464,6 +464,7 @@ export interface Contributes {
   secret_providers?: SecretProviderItem[];
   lark_token_providers?: LarkTokenProviderItem[];
   repository_providers?: RepositoryProviderItem[];
+  deployment_verifiers?: DeploymentVerifierItem[];
   text_lookup?: TextLookupItem[];
   memory_sources?: MemorySourceItem[];
   disk_offload?: DiskOffloadItem[];
@@ -875,6 +876,39 @@ export interface RepositoryProviderItem {
    * (repo.pr_status). Without it the manager reads repo.describe's state. Each at most once.
    */
   capabilities?: RepositoryCapability[];
+}
+
+/**
+ * Identifies one deployment_verifiers contribution within its extension.
+ */
+export type DeploymentVerifierContributionID = string & { readonly __brand: "DeploymentVerifierContributionID" };
+/** A DeploymentVerifierContributionID from its raw string. */
+export function deploymentVerifierContributionID(raw: string): DeploymentVerifierContributionID {
+  return raw as DeploymentVerifierContributionID;
+}
+
+/**
+ * A read-only external deployment verifier for the declared environments and hosts or repositories: the manager asks
+ * the program (deploy.check; deployment.schema.json) and re-checks every answer. Needs the program to speak the
+ * protocol. Reserved environment local_hub is refused, and any (environment, repository) or (environment, host) pair
+ * already claimed by another installed extension or item fails validation.
+ */
+export interface DeploymentVerifierItem {
+  id: DeploymentVerifierContributionID;
+  /** Display name for this deployment verifier (1 to 80 characters, not only spaces, no control characters). */
+  name: string;
+  /** The deployment environments this verifier checks (1 to 16 distinct identifiers; local_hub is reserved). */
+  environments: string[];
+  /**
+   * Exact lowercase repository host names this verifier covers (1 to 16; not an IP address). At least one of hosts or
+   * repositories is required.
+   */
+  hosts?: string[];
+  /**
+   * Exact canonical repositories (<host>/<path>) this verifier covers (1 to 64). At least one of hosts or
+   * repositories is required.
+   */
+  repositories?: string[];
 }
 
 /**

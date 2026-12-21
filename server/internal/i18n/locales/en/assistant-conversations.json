@@ -55,7 +55,6 @@
   "relay_wait_owner_turn": "the user is actively running a turn in the target conversation",
   "relay_wait_running": "the target conversation is still running a turn",
   "relay_wait_running_pos": "the target conversation is still running a turn (position {pos} of {total} in queue)",
-  "relay_wait_owner_presence": "held during the post-user quiet window while the user was recently active there",
   "relay_wait_queued_pos": "waiting behind earlier queued messages (position {pos} of {total})",
   "relay_wait_default": "waiting for the target conversation to accept queued delivery",
   "a2a_wait_behind_task": "Waiting behind an earlier active task in the receiving session's queue.",

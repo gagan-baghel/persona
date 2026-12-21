@@ -2,6 +2,7 @@ package openaispeech
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -98,6 +99,90 @@ func TestSpeakStripsWAVHeaderIfServerReturnsWAV(t *testing.T) {
 	}
 	if !bytes.Equal(rec.Body.Bytes(), rawPCM) {
 		t.Fatalf("stripped pcm mismatch: len=%d, want %d", rec.Body.Len(), len(rawPCM))
+	}
+}
+
+func TestSpeakStripsStreamedWAVHeaderLongerThan44Bytes(t *testing.T) {
+	rawPCM := make([]byte, 64)
+	for i := range rawPCM {
+		rawPCM[i] = byte(i + 1)
+	}
+	// Build a WAV with 22050 Hz fmt chunk and a 35-byte (odd-length, padded to 36) LIST chunk
+	// before "data", yielding an 88-byte header streamed in flushed chunks >= 44 bytes.
+	const wavRate = 22050
+	listPayload := bytes.Repeat([]byte("A"), 35)
+	var wav bytes.Buffer
+	wav.WriteString("RIFF")
+	_ = binary.Write(&wav, binary.LittleEndian, uint32(4+24+8+36+8+len(rawPCM)))
+	wav.WriteString("WAVE")
+	wav.WriteString("fmt ")
+	_ = binary.Write(&wav, binary.LittleEndian, uint32(16))
+	_ = binary.Write(&wav, binary.LittleEndian, uint16(1))
+	_ = binary.Write(&wav, binary.LittleEndian, uint16(1))
+	_ = binary.Write(&wav, binary.LittleEndian, uint32(wavRate))
+	_ = binary.Write(&wav, binary.LittleEndian, uint32(wavRate*2))
+	_ = binary.Write(&wav, binary.LittleEndian, uint16(2))
+	_ = binary.Write(&wav, binary.LittleEndian, uint16(16))
+	wav.WriteString("LIST")
+	_ = binary.Write(&wav, binary.LittleEndian, uint32(len(listPayload)))
+	wav.Write(listPayload)
+	wav.WriteByte(0) // RIFF odd-size pad byte
+	wav.WriteString("data")
+	_ = binary.Write(&wav, binary.LittleEndian, uint32(len(rawPCM)))
+	wav.Write(rawPCM)
+	data := wav.Bytes()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "audio/wav")
+		flusher, _ := w.(http.Flusher)
+		// First chunk is 50 bytes (>= 44) and stops inside the LIST chunk before "data".
+		_, _ = w.Write(data[:50])
+		if flusher != nil {
+			flusher.Flush()
+		}
+		_, _ = w.Write(data[50:95])
+		if flusher != nil {
+			flusher.Flush()
+		}
+		_, _ = w.Write(data[95:])
+	}))
+	defer srv.Close()
+
+	pl := newPlugin(settingsForm{TTSURL: srv.URL + "/v1/audio/speech", TTSSampleRate: 24000}, "secret-k", "en", nil)
+	rec := httptest.NewRecorder()
+	pl.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/speech/openai/speak", bytes.NewBufferString(`{"text":"Hi"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get(headerAudioRate) != "22050" {
+		t.Fatalf("rate header=%q, want 22050 from WAV header", rec.Header().Get(headerAudioRate))
+	}
+	if !bytes.Equal(rec.Body.Bytes(), rawPCM) {
+		t.Fatalf("stripped pcm mismatch: got len=%d prefix=%q, want len=%d", rec.Body.Len(), rec.Body.Bytes()[:min(16, rec.Body.Len())], len(rawPCM))
+	}
+}
+
+func TestInspectWAVHeaderRejectsChunksCrossingCap(t *testing.T) {
+	// Place a JUNK chunk so the next chunk header starts at maxWAVHeaderBytes-4,
+	// crossing maxWAVHeaderBytes inside a buffer larger than maxWAVHeaderBytes.
+	junkSize := maxWAVHeaderBytes - 12 - 8 - 4
+	var wav bytes.Buffer
+	wav.WriteString("RIFF")
+	_ = binary.Write(&wav, binary.LittleEndian, uint32(maxWAVHeaderBytes+128))
+	wav.WriteString("WAVE")
+	wav.WriteString("JUNK")
+	_ = binary.Write(&wav, binary.LittleEndian, uint32(junkSize))
+	wav.Write(make([]byte, junkSize))
+	wav.WriteString("LIST")
+	_ = binary.Write(&wav, binary.LittleEndian, uint32(16))
+	wav.Write(make([]byte, 16))
+	wav.WriteString("data")
+	_ = binary.Write(&wav, binary.LittleEndian, uint32(32))
+	wav.Write(make([]byte, 32))
+
+	_, _, status := inspectWAVHeader(wav.Bytes())
+	if status != wavHeaderNotWAV {
+		t.Fatalf("status=%v, want wavHeaderNotWAV when chunk crosses maxWAVHeaderBytes", status)
 	}
 }
 

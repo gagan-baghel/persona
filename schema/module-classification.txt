@@ -53,6 +53,8 @@ module openai-speech
 module deepseek-speech
 module outbound-style
 module proposal-brief
+module deploy-health-check
+module deploy-release-file
 module captures
 # Module roots, standard extensions and portable driver clients.
 go server/extensions/briefing briefing
@@ -68,6 +70,8 @@ go server/extensions/office/... office
 go server/extensions/openai-speech openai-speech
 go server/extensions/outbound-style/... outbound-style
 go server/extensions/proposal-brief/... proposal-brief
+go server/extensions/deploy-health-check/... deploy-health-check
+go server/extensions/deploy-release-file/... deploy-release-file
 go server/extensions/recording/... recording
 go server/extensions/second-opinion second-opinion
 go server/extensions/volc/... volc
@@ -98,6 +102,7 @@ go sdk/go/textfmt core
 go sdk/go/wire core
 go server/cmd/briefing briefing
 go server/cmd/deepseek-speech deepseek-speech
+go server/cmd/focus-lab core
 go server/cmd/openai-speech openai-speech
 go server/cmd/password-wasm core
 go server/cmd/persona-carrier core
@@ -153,6 +158,8 @@ go server/internal/agentexec/codex/codexrewrite core
 go server/internal/agentexec/codex/codexspare core
 go server/internal/agentexec/codex/codexstart core
 go server/internal/agentexec/codex/codextakeover core
+go server/internal/agentexec/codex/focusbox core
+go server/internal/agentexec/codex/focusbox/outboxwire core
 go server/internal/agentexec/codex/traex core
 go server/internal/agentexec/light core
 go server/internal/agentexec/modelpool core
@@ -349,6 +356,7 @@ go server/internal/assistant/fleetstate core
 go server/internal/assistant/fleetview core
 go server/internal/assistant/foldadapt core
 go server/internal/assistant/githubdiag core
+go server/internal/assistant/githubdiag/integration core
 go server/internal/assistant/gitlabhost core
 go server/internal/assistant/idleclose core
 go server/internal/assistant/idleness core
@@ -416,6 +424,7 @@ go server/internal/assistant/limitwait core
 go server/internal/assistant/linkroles core
 go server/internal/assistant/livecalls core
 go server/internal/assistant/livesnapshot core
+go server/internal/assistant/livesnapshot/snapshottest core
 go server/internal/assistant/localimage core
 go server/internal/assistant/localreport core
 go server/internal/assistant/logicalhistory core
@@ -548,6 +557,7 @@ go server/internal/assistant/schedulebackoff core
 go server/internal/assistant/scheduledrun core
 go server/internal/assistant/schedulewatch core
 go server/internal/assistant/screencard core
+go server/internal/assistant/screencard/integration core
 go server/internal/assistant/searchindex core
 go server/internal/assistant/secondopinionadapt core
 go server/internal/assistant/secretfill core
@@ -624,6 +634,7 @@ go server/internal/assistant/task/taskapp/integration core
 go server/internal/assistant/task/taskapp/roundbind core
 go server/internal/assistant/task/taskfiles core
 go server/internal/assistant/task/workspace core
+go server/internal/assistant/taskconversation core
 go server/internal/assistant/threadguard core
 go server/internal/assistant/titleguard core
 go server/internal/assistant/titlelang core
@@ -818,6 +829,7 @@ go server/internal/hub/extterminal/extsocket/extsockettest core
 go server/internal/hub/federation core
 go server/internal/hub/federation/integration core
 go server/internal/hub/httpauth core
+go server/internal/hub/httpauth/healthstatus core
 go server/internal/hub/hubttft core
 go server/internal/hub/inboxdelta core
 go server/internal/hub/inboxdelta/deltatest core

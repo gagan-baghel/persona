@@ -464,6 +464,7 @@ export interface Contributes {
   secret_providers?: SecretProviderItem[];
   lark_token_providers?: LarkTokenProviderItem[];
   repository_providers?: RepositoryProviderItem[];
+  deployment_verifiers?: DeploymentVerifierItem[];
   text_lookup?: TextLookupItem[];
   memory_sources?: MemorySourceItem[];
   disk_offload?: DiskOffloadItem[];
@@ -875,6 +876,39 @@ export interface RepositoryProviderItem {
    * (repo.pr_status). Without it the manager reads repo.describe's state. Each at most once.
    */
   capabilities?: RepositoryCapability[];
+}
+
+/**
+ * Identifies one deployment_verifiers contribution within its extension.
+ */
+export type DeploymentVerifierContributionID = string & { readonly __brand: "DeploymentVerifierContributionID" };
+/** A DeploymentVerifierContributionID from its raw string. */
+export function deploymentVerifierContributionID(raw: string): DeploymentVerifierContributionID {
+  return raw as DeploymentVerifierContributionID;
+}
+
+/**
+ * A read-only external deployment verifier for the declared environments and hosts or repositories: the manager asks
+ * the program (deploy.check; deployment.schema.json) and re-checks every answer. Needs the program to speak the
+ * protocol. Reserved environment local_hub is refused, and any (environment, repository) or (environment, host) pair
+ * already claimed by another installed extension or item fails validation.
+ */
+export interface DeploymentVerifierItem {
+  id: DeploymentVerifierContributionID;
+  /** Display name for this deployment verifier (1 to 80 characters, not only spaces, no control characters). */
+  name: string;
+  /** The deployment environments this verifier checks (1 to 16 distinct identifiers; local_hub is reserved). */
+  environments: string[];
+  /**
+   * Exact lowercase repository host names this verifier covers (1 to 16; not an IP address). At least one of hosts or
+   * repositories is required.
+   */
+  hosts?: string[];
+  /**
+   * Exact canonical repositories (<host>/<path>) this verifier covers (1 to 64). At least one of hosts or
+   * repositories is required.
+   */
+  repositories?: string[];
 }
 
 /**
@@ -13173,6 +13207,74 @@ export interface RepoPRStatusResult {
 }
 
 /**
+ * error.code a verifier answers besides the base ErrorCode: not_found (target environment or deployment not found),
+ * not_signed_in (the user has to sign in to the deployment platform first), refused (the platform refused the read:
+ * say why in message), failed (anything else, say why in message). The manager folds every error into unknown
+ * (fail-closed) and shows the message on one line, clipped.
+ */
+export type DeployErrorCode = "not_found" | "not_signed_in" | "refused" | "failed" | (string & {});
+export const DEPLOY_ERROR_CODES = ["not_found", "not_signed_in", "refused", "failed"] as const;
+
+/**
+ * Deployment verification state: in (environment is running and includes commit), out (environment is healthy and
+ * running a version that does not include commit), unverified (repository has no deployment mapping in this
+ * environment), unknown (unreachable, timed out, auth expired, rolling deploy in progress, or unverifiable;
+ * fail-closed).
+ */
+export type DeployState = "in" | "out" | "unverified" | "unknown";
+export const DEPLOY_STATES: readonly DeployState[] = ["in", "out", "unverified", "unknown"];
+
+/** A DeployState this app does not know, kept as it came. */
+export interface UnknownDeployState {
+  unknown: string;
+}
+
+/** A raw DeployState: one this app knows, or UnknownDeployState with the raw value. */
+export function parseDeployState(raw: string): DeployState | UnknownDeployState {
+  const known = DEPLOY_STATES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownDeployState = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * deploy.check: whether environment is currently running commit for repository. Read-only; commit is a full
+ * 40-character lowercase hex SHA; pr_url is optional and normalized without credentials.
+ */
+export interface DeployCheckParams {
+  /** The deployment_verifiers item's id. */
+  contribution: DeploymentVerifierContributionID;
+  /** The deployment environment identifier (never local_hub). */
+  environment: string;
+  /** Canonical repository identifier (<host>/<path>). */
+  repository: string;
+  /** Full 40-character lowercase hexadecimal commit SHA to verify. */
+  commit: string;
+  /** Optional normalized pull/merge request URL without credentials. */
+  pr_url?: string;
+}
+
+/**
+ * The deployment verification answer. When state is "in", at least one of running_commit or running_version must be
+ * present and valid, otherwise the manager refuses the answer and fails closed to unknown.
+ */
+export interface DeployCheckResult {
+  state: DeployState;
+  /** Full 40-character lowercase hex SHA currently running in the environment. */
+  running_commit?: string;
+  /** Human-readable release or build version currently running in the environment. */
+  running_version?: string;
+  /** RFC 3339 timestamp when the environment was checked. */
+  checked_at?: string;
+  /** Short explanation of the verification result; kept on one line and clipped to 200 characters by the manager. */
+  detail?: string;
+  /** Optional https URL to the deployment dashboard or release record. */
+  target_url?: string;
+}
+
+/**
  * error.code a memory source answers besides the base ErrorCode: not_ready (its entries are not loaded yet; the
  * manager uses none of them this time and asks again at the next assembly), failed (anything else, say why in
  * message).
@@ -16265,6 +16367,7 @@ export const CALLS: Record<string, Call> = {
   "repo.link": { from: "hub", params: "RepoLinkParams", result: "RepoLinkResult" },
   "repo.describe": { from: "hub", params: "RepoDescribeParams", result: "RepoDescribeResult" },
   "repo.pr_status": { from: "hub", params: "RepoPRStatusParams", result: "RepoPRStatusResult" },
+  "deploy.check": { from: "hub", params: "DeployCheckParams", result: "DeployCheckResult" },
   "memory.entries": { from: "hub", params: "MemoryEntriesParams", result: "MemoryEntriesResult" },
   "offload.inventory": { from: "hub", params: "OffloadInventoryParams", result: "OffloadInventory" },
   "offload.run": { from: "hub", params: "OffloadRunParams", result: "OffloadRunResult" },

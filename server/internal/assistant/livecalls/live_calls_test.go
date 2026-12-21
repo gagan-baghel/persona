@@ -43,7 +43,8 @@ func (h *fakeHost) told() []assistantwire.LiveCallsChanged {
 
 // liveTest is the calls on a fake Host; s serves the routes they served, as the assistant's mux does.
 type liveTest struct {
-	s *http.ServeMux
+	s     *http.ServeMux
+	calls *Calls
 }
 
 // newLiveTest is the calls on a fake Host whose hub names device dev_phone "iPhone" (a phone) and knows no other.
@@ -78,7 +79,7 @@ func newLiveTest(t *testing.T) (*liveTest, *fakeHost) {
 		}
 		calls.mu.Unlock()
 	})
-	return &liveTest{s: mux}, h
+	return &liveTest{s: mux, calls: calls}, h
 }
 
 // liveRequest is a request as the hub relays it: headers by name (X-Persona-*).
@@ -309,5 +310,42 @@ func TestLiveCallsOver(t *testing.T) {
 	}
 	if _, _, full := l.put(call("one-more"), now.Add(time.Hour), now); !full {
 		t.Fatal("a full registry took one more")
+	}
+}
+
+func TestLiveCallsD3AdmissionClosedDuringHandover(t *testing.T) {
+	ct, _ := newLiveTest(t)
+	s := ct.s
+
+	// Start an active call before handover freeze.
+	reportVoice(t, s, "voice-active", "dev_phone", "conv", voiceExtension)
+	if got := ct.calls.ActiveCount(time.Now()); got != 1 {
+		t.Fatalf("ActiveCount = %d, want 1", got)
+	}
+
+	// Close D3 admission (handover freeze): heartbeat for EXISTING call MUST still succeed (200),
+	// while a BRAND-NEW call MUST be rejected with 503 + Retry-After: 5.
+	admit := false
+	ct.calls.SetD3Admit(func() bool { return admit })
+
+	reportVoice(t, s, "voice-active", "dev_phone", "conv", voiceExtension)
+
+	body := `{"device_id":"dev_phone","machine_id":"mac","session_id":"conv","started_at":"2026-12-03T09:00:00Z"}`
+	w := liveRequest(s, "PUT", "/api/v1/assistant/live-calls/voice-new-during-freeze", body, voiceExtension)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("new call during D3 freeze = %d %s, want 503", w.Code, w.Body)
+	}
+	if ra := w.Header().Get("Retry-After"); ra != "5" {
+		t.Fatalf("Retry-After = %q, want \"5\"", ra)
+	}
+	if got := ct.calls.ActiveCount(time.Now()); got != 1 {
+		t.Fatalf("ActiveCount after rejected new call = %d, want 1", got)
+	}
+
+	// Re-open D3 admission -> new call succeeds again.
+	admit = true
+	reportVoice(t, s, "voice-new-during-freeze", "dev_phone", "conv", voiceExtension)
+	if got := ct.calls.ActiveCount(time.Now()); got != 2 {
+		t.Fatalf("ActiveCount after reopen = %d, want 2", got)
 	}
 }

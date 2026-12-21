@@ -85,7 +85,7 @@ printf '{"status":"SUCCESS","command":{"name":"usage","data":{"buckets":[{"windo
 	findAgyExecutable = func() string { return bin }
 	t.Cleanup(func() { findAgyExecutable = oldFind })
 	found := map[string]proto.UsageNodeAccount{}
-	updates := n.collectAgyWrapperUsage(t.Context(), nil, nil, found, usageRefreshManual)
+	updates := n.collectAgyWrapperUsage(t.Context(), nil, nil, found, true)
 	if len(updates) != 2 || len(found) != 2 {
 		t.Fatalf("usage probes = %+v, found = %+v", updates, found)
 	}

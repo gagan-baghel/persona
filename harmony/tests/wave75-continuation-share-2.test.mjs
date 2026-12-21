@@ -244,6 +244,7 @@ test('3. Runtime EntryAbility.onContinue and IndexRouteHelpers enforce isolation
             export const Want={}; export const common={}; export const appMemoryOptimizer={};
             export const rpc={}; export class UIAbility { context={}; callee={on(){},off(){}}; }
             export const window={}; export const Strings={bind(){},refresh(){}}; export const tr=(k)=>k;
+            export const parseDebugMockHubLaunch=()=>undefined;
             export const client=globalThis.__w75Client;
             export const ClientModel={registerForgetHook(){},registerStatusHook(){},registerMemoryTrimHook(){},registerModelSyncHook(){}};
             export const TranscriptModel={}; export const DeviceFeatures={}; export const deviceFeatures={};

@@ -367,7 +367,8 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
   ],
   "files.browser-toolbar-and-menu": [
     {
-      ...items("core/files.browser-toolbar", "core/files.tree", "core/files.hidden-files", "core/files.new-folder",
+      ...items("core/files.browser-toolbar", "core/files.tree", "core/files.hidden-files", "core/files.touched-only",
+        "core/files.new-folder",
         "core/files.new-text", "core/files.upload", "core/files.open", "core/files.download", "core/files.rename",
         "core/files.move", "core/files.copy-to", "core/files.copy-path", "core/files.delete"),
       migratedHosts: [
@@ -445,6 +446,10 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
     items("core/media.health-intake-toolbar", "core/media.health-refresh", "core/media.health-edit-items",
       "core/media.health-chat-history", "core/media.health-new-chat"),
     surface("core/media.health-intake-surface"),
+    {
+      ...items("core/media.health-starter", "module/health/starter-prompts", "module/health/starter-retry"),
+      migratedHosts: ["web/src/modules/health/HealthWorkspace.tsx"],
+    },
   ],
   "media.recording-and-voice": [
     items("core/media.voice-and-recording-toolbar",

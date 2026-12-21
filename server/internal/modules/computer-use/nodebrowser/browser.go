@@ -673,7 +673,8 @@ func browserCall(ctx context.Context, params json.RawMessage) (*proto.ComputerRe
 	runErr := cmd.Run()
 	var cleared int
 	var clearErr error
-	if fill != nil { // whatever the script did, the fields it filled are emptied before anything goes back
+	if fill != nil { // stop accepting fills before clearing so no late request can refill a cleared field
+		fill.stop()
 		cleared, clearErr = clearFills(context.WithoutCancel(ctx), bin, p.Session, shotIf(p.Screenshot, shot))
 		browserFillMemory.SetUnclear(p.Session, clearErr != nil)
 	}

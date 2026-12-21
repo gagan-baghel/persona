@@ -46,7 +46,7 @@ func newAudioBridgeHarness(t *testing.T) *audioBridgeHarness {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "audio-bridge.sock")
-	b, err := startAudioBridge(path, st, nil)
+	b, err := startAudioBridge(path, st, nil, "recording")
 	if err != nil {
 		t.Fatalf("startAudioBridge: %v", err)
 	}
@@ -280,7 +280,7 @@ func TestAudioBridgeReadOnlyMapsToNonRetryable(t *testing.T) {
 		t.Fatalf("OpenReadOnly: %v", err)
 	}
 	path := filepath.Join(t.TempDir(), "audio-readonly.sock")
-	b, err := startAudioBridge(path, ro, nil)
+	b, err := startAudioBridge(path, ro, nil, "recording")
 	if err != nil {
 		t.Fatalf("startAudioBridge: %v", err)
 	}
@@ -379,7 +379,7 @@ func TestAudioBridgeErrorMapping(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "audio.sock")
-			b, err := startAudioBridge(path, &fakeAudioBackend{err: tc.err}, nil)
+			b, err := startAudioBridge(path, &fakeAudioBackend{err: tc.err}, nil, "recording")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -475,6 +475,21 @@ func TestAudioBridgeBindObserver(t *testing.T) {
 
 	// Nil bridge is a no-op.
 	(&Manager{}).bindAudioBridge("recording", &host.Spec{})
+}
+
+func TestAudioBridgeConsumersFailClosed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audio.sock")
+	b, err := startAudioBridge(path, &fakeAudioBackend{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.Close)
+
+	spec := &host.Spec{}
+	(&Manager{audioBridge: b}).bindAudioBridge("recording", spec)
+	if spec.StartEnv != nil || spec.Observe != nil {
+		t.Fatal("bridge without allowed consumers granted a token")
+	}
 }
 
 func tokenFromEnv(env []string, key string) string {

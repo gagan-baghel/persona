@@ -4,11 +4,7 @@ import QuickLook
 import SwiftUI
 import WebKit
 import PersonaWire
-#if canImport(UIKit)
 import UIKit
-#elseif canImport(AppKit)
-import AppKit
-#endif
 
 extension APIClient {
     struct AccountsResponse: Decodable { var accounts: [MailAccount] }
@@ -861,12 +857,7 @@ struct MailDetailView: View {
     }
 
     private func copySubject(_ subject: String) {
-        #if canImport(UIKit)
         UIPasteboard.general.string = subject
-        #elseif canImport(AppKit)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(subject, forType: .string)
-        #endif
         copiedSubject = true
         model.toast = Toast(String(localized: "Subject copied"))
     }

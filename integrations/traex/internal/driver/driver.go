@@ -103,8 +103,9 @@ type Driver struct {
 	approverMu sync.RWMutex
 	approver   Approver
 
-	appMu sync.Mutex
-	app   *apprun.Server
+	appMu     sync.Mutex
+	app       *apprun.Server
+	appClosed bool
 
 	mu       sync.Mutex
 	sessions map[string]*sessionState
@@ -279,6 +280,7 @@ func (d *Driver) Close() error {
 	}
 	_ = d.rt.Close()
 	d.appMu.Lock()
+	d.appClosed = true
 	app := d.app
 	d.app = nil
 	d.appMu.Unlock()

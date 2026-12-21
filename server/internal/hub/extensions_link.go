@@ -662,6 +662,13 @@ func (h *Hub) relayTo(w http.ResponseWriter, r *http.Request, admin bool, id str
 	platform := relayedUIPlatform(r)
 	caps := extwire.ParseUICapabilities(r.Header.Values(extwire.HeaderUICapabilities))
 	key := keptAnswerKey(r, id, platform, caps)
+	if _, err := h.bus.handover.Wait(r.Context(), id); err != nil {
+		if keep && h.writeKept(w, key) {
+			return
+		}
+		h.writeHandoverHoldErr(w, r, false, err)
+		return
+	}
 	conn := h.busConnOf(id)
 	if conn == nil && (id != assistantwire.AssistantID || !h.awaitManagerFor(r.Context(), id, linkManagerWait)) {
 		if keep && h.writeKept(w, key) {

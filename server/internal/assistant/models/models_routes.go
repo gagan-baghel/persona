@@ -482,6 +482,12 @@ func (c *Component) ModelConfigRoutes() {
 		}()
 		c.models.Mu.Lock()
 		defer c.models.Mu.Unlock()
+		freshCtx, err := c.withFreshManagedSnapshot(ctx)
+		if err != nil {
+			apierr.Write(w, http.StatusInternalServerError, err)
+			return
+		}
+		ctx = freshCtx
 		providers := c.ModelProviders(ctx)
 		p, err := c.ModelPurpose(ctx, id, providers)
 		if err != nil {

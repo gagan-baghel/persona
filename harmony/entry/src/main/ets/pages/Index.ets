@@ -276,11 +276,11 @@ const forwardRestingDetent = '56.875%';
 @Entry
 @ComponentV2
 struct Index {
-  @Local model: ClientModel = client;
+  @Local model: ClientModel = client.windowModel();
   @Local look: DeviceLook = deviceLook;
   @Local private sessionReviewMenu: SessionReviewMenuState = new SessionReviewMenuState();
   @Local private settingsV2Store: SettingsV2StateStore = settingsV2StateStore;
-  @Local detailModel: ClientModel = client;
+  @Local detailModel: ClientModel = client.windowModel();
   @Local chatReady: boolean = true;
   @Local detailRoute: string = '';
   @Local detailSelection: string = '';
@@ -432,7 +432,7 @@ struct Index {
   @Local newTask: string = '';
   @Local agentTabName: string = '';
   @Local creatingAgent: boolean = false;
-  @Local agentModel: ClientModel = client;
+  @Local agentModel: ClientModel = client.windowModel();
   @Local agentTodo: ResourceRow | undefined = undefined;
   private agentFormRevision: number = 0;
   @Local launcher: string = '';
@@ -6623,7 +6623,7 @@ struct Index {
         this.phoneSearch()
       }.width('100%').height('100%').backgroundColor(Colors.grouped).zIndex(2).id('shell.chat_search')
       if (!this.wide() && (this.phoneMoreShown || this.phoneMoreDragFraction > 0)) {
-        PhoneMoreOverlay({ spaces: this.arrangedSpaces('drawer'), inboxCount: this.placeCount('inbox'), todoCount: this.placeCount('todo'), hubName: this.model.profile.name, interactive: this.phoneMoreShown && this.phoneMoreDragFraction === 0, onSelectSpace: (kind: string): void => { this.phoneMoreShown = false; this.phoneMoreDragFraction = 0; this.openSpace(kind); }, onClose: (): void => { this.phoneMoreShown = false; this.phoneMoreDragFraction = 0; } }).translate({ x: computeMoreOverlayTranslateX(this.phoneMoreDragFraction > 0 ? this.phoneMoreDragFraction : (this.phoneMoreShown ? 1 : 0), this.phoneWidth) }).animation(this.phoneMoreDragFraction === 0 ? Motion.state(this.environment.reduceMotion) : undefined).zIndex(2)
+        PhoneMoreOverlay({ model: this.model, spaces: this.arrangedSpaces('drawer'), inboxCount: this.placeCount('inbox'), todoCount: this.placeCount('todo'), hubName: this.model.profile.name, interactive: this.phoneMoreShown && this.phoneMoreDragFraction === 0, onSelectSpace: (kind: string): void => { this.phoneMoreShown = false; this.phoneMoreDragFraction = 0; this.openSpace(kind); }, onClose: (): void => { this.phoneMoreShown = false; this.phoneMoreDragFraction = 0; } }).translate({ x: computeMoreOverlayTranslateX(this.phoneMoreDragFraction > 0 ? this.phoneMoreDragFraction : (this.phoneMoreShown ? 1 : 0), this.phoneWidth) }).animation(this.phoneMoreDragFraction === 0 ? Motion.state(this.environment.reduceMotion) : undefined).zIndex(2)
       }
       Column().width(0).height(0)
         .bindSheet(this.chatSearchShown && !this.startSearchInAgents, this.allChatsSheet(), {

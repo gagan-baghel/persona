@@ -154,11 +154,10 @@ func (d *Driver) syncDisk(st *sessionState, sid, canonical string) {
 	if err != nil && !partial {
 		return
 	}
-	if partial {
-		// The trailing fragment is incomplete; keep the cursor at the last
-		// complete offset and retry on the next tick.
-		return
-	}
+	// When partial is true, Tail already parked next at the last complete
+	// newline boundary before the trailing fragment. Advance the cursor to
+	// next and emit any complete items preceding it; only the trailing
+	// fragment waits for the next tick.
 
 	d.mu.Lock()
 	if cur := d.sessions[sid]; cur != nil {

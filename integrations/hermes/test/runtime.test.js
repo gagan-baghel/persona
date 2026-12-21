@@ -871,3 +871,57 @@ test('HermesAcp stop() still terminates worker when stdin.end() throws synchrono
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
 })
 
+test('failed initial prompt during session.start rolls back persisted identity for requested session_id', async (t) => {
+  const origCall = HermesAcp.prototype.call
+  let failFirstNew = true
+  let failedNativeId
+  let storageDir
+  t.mock.method(HermesAcp.prototype, 'call', async function (method, params, timeout) {
+    const result = await origCall.call(this, method, params, timeout)
+    if (method === 'session/new' && failFirstNew) {
+      failFirstNew = false
+      failedNativeId = result.sessionId
+      // Persist an unprompted native session whose load fails, and end stdin so begin() fails after saved.save().
+      await writeFile(join(storageDir, `${result.sessionId}.json`), JSON.stringify({
+        info: { sessionId: result.sessionId, cwd: params.cwd, updatedAt: new Date().toISOString() },
+        updates: [],
+        failLoad: true,
+      }))
+      this.child.stdin.end()
+    }
+    return result
+  })
+
+  const { cwd, storage, restart, call } = await setup(t)
+  storageDir = storage
+  const requestedId = 'custom-retry-session'
+
+  await assert.rejects(
+    call('session.start', {
+      cwd, session_id: requestedId, prompt: 'initial prompt', client_msg_id: 'start-custom-retry',
+    }),
+    /Hermes ACP session\/load failed/,
+  )
+
+  // The orphaned identity file must be removed so neither scan nor restart binds requestedId to the failed native session.
+  await assert.rejects(access(join(storage, 'persona-acp', `${failedNativeId}.json`)), { code: 'ENOENT' })
+
+  await restart()
+  const history = await call('sessions.history', { since: new Date(0).toISOString() })
+  assert.equal(
+    history.rows.some((r) => r.session_id === requestedId),
+    false,
+    'failed createSession must not leave requested session_id bound to the unprompted native session',
+  )
+
+  // Retrying session.start with the same requested session_id must succeed and deliver the initial prompt.
+  const retried = await call('session.start', {
+    cwd, session_id: requestedId, prompt: 'initial prompt', client_msg_id: 'start-custom-retry',
+  })
+  assert.equal(retried.session.session_id, requestedId)
+  await until(
+    'retried initial prompt delivered for requested session_id',
+    async () => (await call('session.items', { session_id: requestedId })).items.at(-1)?.text === 'echo: initial prompt',
+  )
+})
+

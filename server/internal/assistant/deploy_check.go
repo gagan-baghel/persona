@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/githubdiag"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/update"
@@ -89,8 +90,9 @@ type deployProbe struct {
 
 	// listPaths are where the deployed-commits file is looked for (nil: deployedFiles; tests set their own), files
 	// the ones read (deployed_commits.go).
-	listPaths []string
-	files     update.DeploymentFiles
+	listPaths  []string
+	files      update.DeploymentFiles
+	authStatus githubdiag.StatusCache
 }
 
 // prSeen is sweepPRs' last look at a to-do's PR: against which hub commit, what it said, when.
@@ -645,9 +647,10 @@ func (s *Service) unwatchDeploy(ctx context.Context, id string, since time.Time)
 // githubForge uses the signed-in connector, else the hub user's authenticated GitHub CLI.
 // Production never falls back to anonymous HTTP. Custom API bases are used by transport tests.
 type githubForge struct {
-	base   string
-	client *http.Client
-	via    func(ctx context.Context, path string, out any) (bool, error)
+	base       string
+	client     *http.Client
+	via        func(ctx context.Context, path string, out any) (bool, error)
+	configPath string
 }
 
 var githubHTTP = &http.Client{Timeout: 15 * time.Second}
@@ -667,7 +670,7 @@ func (s *Service) forge() prForge {
 	if s.deploy.forge != nil {
 		return s.deploy.forge
 	}
-	g := githubForge{base: "https://api.github.com", client: githubHTTP}
+	g := githubForge{base: "https://api.github.com", client: githubHTTP, configPath: s.repositoryConfig}
 	if c, ok := s.ext.(githubGetter); ok {
 		g.via = c.GitHubGet
 	}
@@ -678,91 +681,61 @@ var (
 	errForgeNotFound      = githubdiag.ErrNotFound
 	errForgeUnprocessable = githubdiag.ErrUnprocessable
 	errGitHubUnconfigured = githubdiag.ErrUnconfigured
-	hasGitHubCLI          = githubdiag.HasCLI
 )
 
+func (s *Service) githubExtensionConnected(ctx context.Context, g githubForge) bool {
+	if g.via == nil {
+		return false
+	}
+	if st, ok := s.ext.(githubConnectorStatus); ok {
+		return st.GitHubConnected(ctx)
+	}
+	return true
+}
+
+func (s *Service) githubAuthStatus(ctx context.Context) assistantwire.GitHubAuthStatus {
+	if s.deploy.forge != nil {
+		if g, ok := s.deploy.forge.(githubForge); ok {
+			if g.base != "https://api.github.com" {
+				return s.deploy.authStatus.StaticReady(githubdiag.ReasonCustomBase)
+			}
+			return s.deploy.authStatus.Status(ctx, s.githubExtensionConnected(ctx, g), cmp.Or(g.configPath, s.repositoryConfig))
+		}
+		return s.deploy.authStatus.StaticReady(githubdiag.ReasonForgeOverride)
+	}
+	g, _ := s.forge().(githubForge)
+	return s.deploy.authStatus.Status(ctx, s.githubExtensionConnected(ctx, g), g.configPath)
+}
+
+func (s *Service) githubAuthReady(ctx context.Context) bool {
+	return s.githubAuthStatus(ctx).State == assistantwire.GitHubAuthReady
+}
+
+func (s *Service) resetFailedPRSeenOnAuthRecovery(ctx context.Context) {
+	if !s.deploy.authStatus.CheckRecovered(s.githubAuthStatus(ctx)) {
+		return
+	}
+	s.deploy.mu.Lock()
+	clear(s.deploy.seen)
+	s.deploy.mu.Unlock()
+}
+
 func (g githubForge) get(ctx context.Context, path string, out any) error {
-	return githubdiag.Get(ctx, g.base, g.client, g.via, path, out)
+	return githubdiag.GetWithConfig(ctx, g.base, g.client, g.via, g.configPath, path, out)
 }
 
 func (g githubForge) IsPR(ctx context.Context, repo string, number int) (bool, error) {
-	var issue struct {
-		PR *struct{} `json:"pull_request"`
-	}
-	err := g.get(ctx, fmt.Sprintf("/repos/%s/issues/%d", repo, number), &issue)
-	if errors.Is(err, errForgeNotFound) {
-		// Issue access and PR access can differ. A readable repository alone does not establish PR permissions.
-		var pr struct {
-			Number int `json:"number"`
-		}
-		err := g.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), &pr)
-		if err == nil {
-			if pr.Number != number {
-				return false, fmt.Errorf("PR identity could not be confirmed for %s#%d", repo, number)
-			}
-			return true, nil
-		}
-		if !errors.Is(err, errForgeNotFound) {
-			return false, err
-		}
-		var prs []struct{}
-		if err := g.get(ctx, "/repos/"+repo+"/pulls?state=all&per_page=1", &prs); err != nil {
-			return false, err
-		}
-		if prs == nil {
-			return false, fmt.Errorf("PR access could not be confirmed for %s", repo)
-		}
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return issue.PR != nil, nil
+	return githubdiag.IsPR(ctx, g.get, repo, number)
 }
 
 func (g githubForge) PRMerge(ctx context.Context, repo string, number int) (bool, string, error) {
-	var pr struct {
-		Merged bool   `json:"merged"`
-		SHA    string `json:"merge_commit_sha"`
-	}
-	if err := g.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), &pr); err != nil {
-		return false, "", err
-	}
-	return pr.Merged, pr.SHA, nil
+	return githubdiag.PRMerge(ctx, g.get, repo, number)
 }
 
 func (g githubForge) IssueState(ctx context.Context, repo string, number int) (string, error) {
-	var issue struct {
-		State string `json:"state"`
-	}
-	if err := g.get(ctx, fmt.Sprintf("/repos/%s/issues/%d", repo, number), &issue); err != nil {
-		return "", err
-	}
-	return strings.ToLower(strings.TrimSpace(issue.State)), nil
+	return githubdiag.IssueState(ctx, g.get, repo, number)
 }
 
-// compareEmptyPage is a page number well past page 1; GitHub caps a compare at 10,000 commits.
-const compareEmptyPage = 1000
-
 func (g githubForge) Contains(ctx context.Context, repo, base, head string) (bool, bool, error) {
-	var c struct {
-		Status string `json:"status"`
-	}
-	// Only the status is read. per_page=1 alone still returns the first commit and up to 300 files with their patches
-	// (1.3 MB on a busy main). Files come only on page 1, and status, ahead_by and behind_by repeat on every page, so a
-	// high page number carries the status with no files and at most one commit.
-	err := g.get(ctx, fmt.Sprintf("/repos/%s/compare/%s...%s?per_page=1&page=%d", repo, base, head, compareEmptyPage), &c)
-	if errors.Is(err, errForgeNotFound) || errors.Is(err, errForgeUnprocessable) {
-		return false, false, nil
-	}
-	if err != nil {
-		return false, false, err
-	}
-	switch c.Status {
-	case "ahead", "identical":
-		return true, true, nil
-	case "behind", "diverged":
-		return false, true, nil
-	}
-	return false, false, fmt.Errorf("compare status %q", c.Status)
+	return githubdiag.Contains(ctx, g.get, repo, base, head)
 }

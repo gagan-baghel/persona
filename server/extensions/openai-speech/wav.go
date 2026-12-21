@@ -3,8 +3,17 @@ package openaispeech
 import "encoding/binary"
 
 const (
-	sampleRate  = 16000
-	bytesPerSec = sampleRate * 2 // mono PCM16LE at 16 kHz
+	sampleRate        = 16000
+	bytesPerSec       = sampleRate * 2 // mono PCM16LE at 16 kHz
+	maxWAVHeaderBytes = 64 << 10       // cap buffered RIFF/WAVE header bytes while streaming
+)
+
+type wavHeaderStatus int
+
+const (
+	wavHeaderNotWAV wavHeaderStatus = iota
+	wavHeaderNeedMore
+	wavHeaderReady
 )
 
 func samplesToSec(n int64) float64 { return float64(n) / sampleRate }
@@ -32,30 +41,65 @@ func encodeWAV(pcm []byte) []byte {
 	return out
 }
 
-// parseWAVHeader checks whether buf starts with a RIFF/WAVE header and returns
-// the offset of the raw PCM payload inside the "data" chunk and the sample rate.
-func parseWAVHeader(buf []byte) (dataOffset int, rate int, ok bool) {
-	if len(buf) < 44 || string(buf[0:4]) != "RIFF" || string(buf[8:12]) != "WAVE" {
-		return 0, 0, false
+// inspectWAVHeader examines the prefix of a stream to determine whether it is a
+// RIFF/WAVE header, still needs more bytes to reach the "data" chunk, or is not WAV.
+func inspectWAVHeader(buf []byte) (dataOffset int, rate int, status wavHeaderStatus) {
+	if len(buf) < 4 {
+		if string(buf) != "RIFF"[:len(buf)] {
+			return 0, 0, wavHeaderNotWAV
+		}
+		return 0, 0, wavHeaderNeedMore
 	}
+	if string(buf[0:4]) != "RIFF" {
+		return 0, 0, wavHeaderNotWAV
+	}
+	if len(buf) < 12 {
+		if len(buf) > 8 && string(buf[8:]) != "WAVE"[:len(buf)-8] {
+			return 0, 0, wavHeaderNotWAV
+		}
+		return 0, 0, wavHeaderNeedMore
+	}
+	if string(buf[8:12]) != "WAVE" {
+		return 0, 0, wavHeaderNotWAV
+	}
+
 	pos := 12
-	for pos+8 <= len(buf) {
+	for {
+		if pos+8 > maxWAVHeaderBytes {
+			return 0, 0, wavHeaderNotWAV
+		}
+		if pos+8 > len(buf) {
+			return 0, 0, wavHeaderNeedMore
+		}
 		id := string(buf[pos : pos+4])
-		size := int(binary.LittleEndian.Uint32(buf[pos+4 : pos+8]))
+		size := uint64(binary.LittleEndian.Uint32(buf[pos+4 : pos+8]))
 		pos += 8
-		if id == "fmt " && size >= 16 && pos+16 <= len(buf) {
+		if id == "data" {
+			return pos, rate, wavHeaderReady
+		}
+		if id == "fmt " && size >= 16 {
+			if pos+16 > maxWAVHeaderBytes {
+				return 0, 0, wavHeaderNotWAV
+			}
+			if pos+16 > len(buf) {
+				return 0, 0, wavHeaderNeedMore
+			}
 			rate = int(binary.LittleEndian.Uint32(buf[pos+4 : pos+8]))
 		}
-		if id == "data" {
-			return pos, rate, true
+		step := size + (size & 1) // RIFF chunks are word-aligned
+		if step > uint64(maxWAVHeaderBytes-pos) {
+			return 0, 0, wavHeaderNotWAV
 		}
-		if size < 0 || pos+size > len(buf) {
-			return 0, 0, false
+		if step > uint64(len(buf)-pos) {
+			return 0, 0, wavHeaderNeedMore
 		}
-		pos += size
-		if size%2 == 1 && pos < len(buf) {
-			pos++
-		}
+		pos += int(step)
 	}
-	return 0, 0, false
+}
+
+// parseWAVHeader checks whether buf starts with a complete RIFF/WAVE header and
+// returns the offset of the raw PCM payload inside the "data" chunk and the sample rate.
+func parseWAVHeader(buf []byte) (dataOffset int, rate int, ok bool) {
+	off, r, status := inspectWAVHeader(buf)
+	return off, r, status == wavHeaderReady
 }

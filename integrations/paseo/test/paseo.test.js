@@ -119,3 +119,101 @@ test('request rejects immediately when ws.send returns false and guards duplicat
   )
   assert.equal(client.pending.size, 0)
 })
+
+test('connect recovers and reconnects when dialed websocket is already closed before listeners attach', async (t) => {
+  const home = fakeHome(t)
+  const dead = fakeWs()
+  dead.closed = true
+  dead.code = 1006
+  dead.reason = ''
+  dead.sendResult = false
+  dead.close = () => {} // mirrors WsClient.close() no-op once closed
+
+  const fresh = fakeWs()
+  let attempt = 0
+  const client = new PaseoClient({
+    home,
+    retryMin: 15,
+    retryMax: 30,
+    pingEvery: 60_000,
+    silentFor: 120_000,
+    dial: async () => {
+      attempt++
+      if (attempt === 1) return dead
+      setImmediate(() => {
+        fresh.emit('message', JSON.stringify({
+          type: 'session',
+          message: { type: 'status', payload: { status: 'server_info', serverId: 's-recovered' } },
+        }))
+      })
+      return fresh
+    },
+  })
+  t.after(() => client.stop())
+
+  const connected = new Promise((resolve) => client.once('connected', resolve))
+  client.start()
+
+  let timer
+  const outcome = await Promise.race([
+    connected.then((info) => ({ ok: true, info })),
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ ok: false }), 250)
+      timer.unref?.()
+    }),
+  ])
+  clearTimeout(timer)
+
+  assert.equal(outcome.ok, true, 'PaseoClient should reconnect after dialing an already-closed WebSocket')
+  assert.equal(attempt, 2)
+  assert.equal(outcome.info.serverId, 's-recovered')
+})
+
+test('connect tears down and reconnects immediately when sending hello returns false', async (t) => {
+  const home = fakeHome(t)
+  const broken = fakeWs()
+  broken.closed = false
+  broken.sendResult = false
+  let closeCalls = 0
+  broken.close = () => { closeCalls++ } // simulate half-closed socket where close() does not emit synchronously
+
+  const fresh = fakeWs()
+  let attempt = 0
+  const client = new PaseoClient({
+    home,
+    retryMin: 15,
+    retryMax: 30,
+    pingEvery: 60_000,
+    silentFor: 120_000,
+    dial: async () => {
+      attempt++
+      if (attempt === 1) return broken
+      setImmediate(() => {
+        fresh.emit('message', JSON.stringify({
+          type: 'session',
+          message: { type: 'status', payload: { status: 'server_info', serverId: 's-after-hello-fail' } },
+        }))
+      })
+      return fresh
+    },
+  })
+  t.after(() => client.stop())
+
+  const connected = new Promise((resolve) => client.once('connected', resolve))
+  client.start()
+
+  let timer
+  const outcome = await Promise.race([
+    connected.then((info) => ({ ok: true, info })),
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ ok: false }), 250)
+      timer.unref?.()
+    }),
+  ])
+  clearTimeout(timer)
+
+  assert.equal(outcome.ok, true, 'PaseoClient should reconnect immediately when ws.send(hello) returns false')
+  assert.equal(attempt, 2)
+  assert.equal(closeCalls, 1)
+  assert.equal(outcome.info.serverId, 's-after-hello-fail')
+})

@@ -1,9 +1,12 @@
 package recording
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
 // Which sessions never attend, which cannot take a batch now and which are busy, from the fields every client sees
@@ -59,5 +62,42 @@ func TestAttendeeVerdict(t *testing.T) {
 		if got := attendeeVerdict(c.sess, c.f); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+func TestAttendeeCheckForRefusesUnverifiedOrForeignMeetingRoom(t *testing.T) {
+	r := newRoomFixture(t)
+	sid := r.roomUp(meetingRec, "listener")
+
+	// Verified own room is allowed for its own recording.
+	if _, got := r.s.attendeeCheckFor(context.Background(), recordingwire.SessionRef{MachineID: "server", SessionID: sid}, time.Now(), meetingRec); got != "" {
+		t.Fatalf("own verified room verdict = %q, want empty", got)
+	}
+
+	// Another meeting's room whose guest entry is missing on this machine (e.g., dropped or stored under a
+	// pre-canonical machine id) must still be refused when checking for meetingRec.
+	foreignSID := "room-foreign-session"
+	otherRec := "22222222-2222-4222-8222-222222222222"
+	r.s.originSet(context.Background(), "server", foreignSID, OriginMeeting, otherRec, "")
+	r.f.mu.Lock()
+	r.f.sessions["server"] = append(r.f.sessions["server"], proto.Session{
+		SessionID: foreignSID,
+		Assistant: true,
+		Status:    proto.StatusIdle,
+		State:     proto.StateIdle,
+		Origin:    OriginMeeting,
+	})
+	r.f.mu.Unlock()
+	if _, got := r.s.attendeeCheckFor(context.Background(), recordingwire.SessionRef{MachineID: "server", SessionID: foreignSID}, time.Now(), meetingRec); got != attendeeNotAllowed {
+		t.Fatalf("foreign room without guest entry verdict = %q, want %q", got, attendeeNotAllowed)
+	}
+
+	// Even when the session claims OriginMeeting for meetingRec, dropping its guest entry means guest restrictions
+	// are not verified; attendeeCheckFor must fail closed instead of allowing it.
+	if err := r.s.guestDrop(context.Background(), sid); err != nil {
+		t.Fatal(err)
+	}
+	if _, got := r.s.attendeeCheckFor(context.Background(), recordingwire.SessionRef{MachineID: "server", SessionID: sid}, time.Now(), meetingRec); got != attendeeNotAllowed {
+		t.Fatalf("unverified room after guestDrop verdict = %q, want %q", got, attendeeNotAllowed)
 	}
 }

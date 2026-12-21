@@ -173,7 +173,7 @@ func (s *Service) moveRelay(to string, msg relayMsg) bool {
 		return true
 	}
 	msg.QueuedAt, msg.Depth = time.Now().UTC(), len(q)+1
-	b.st.Queue[to] = append(q, msg)
+	b.st.Queue[to] = supervisequeue.InsertQueued(q, msg, b.draining[to] || len(q) > 0 && isRelayHeadPinned(q[0]), relayQueueTier)
 	if s.saveRelayLocked() != nil {
 		b.st.Queue[to] = q
 		if len(q) == 0 {

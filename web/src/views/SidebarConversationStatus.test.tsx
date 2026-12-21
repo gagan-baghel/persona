@@ -245,6 +245,27 @@ describe("an unread Persona chat's sidebar mark (#13425)", () => {
     expect(emphasized(titleOf("trip"))).toBe(false);
   });
 
+  it("keeps a typed usage-limit stop on the resting dot", async () => {
+    others = [{ ...chat("trip", "Weekend trip"), view: { phase: "error", reason: { kind: "usage_limit" }, rank: 0 } }, chat("notes", "Reading notes")];
+    await show();
+    expect(markOf("trip")).toBeNull();
+    expect(restOf("trip")).not.toBeNull();
+    expect(slotOf("trip").innerHTML).toBe(slotOf("notes").innerHTML);
+  });
+
+  it.each([
+    { name: "pinned model failure", sid: "review", reason: { kind: "model" } },
+    { name: "recent model failure", sid: "trip", reason: { kind: "model" } },
+    { name: "pinned refused start", sid: "review", reason: { kind: "start_refused" } },
+    { name: "recent refused start", sid: "trip", reason: { kind: "start_refused" } },
+  ])("preserves the error mark on a $name with no unread reply or pending card", async ({ sid, reason }) => {
+    Object.assign(current(sid), { view: { phase: "error", reason, rank: 0 } });
+    await show();
+    expect(markOf(sid)?.dataset.state).toBe("error");
+    expect(markOf(sid)?.dataset.shape).toBe("alert");
+    expect(restOf(sid)).toBeNull();
+  });
+
   it("keeps a direction's task decisions separate from its lead's own reply", async () => {
     directionNeedsYou = 1;
     running = ["review"];

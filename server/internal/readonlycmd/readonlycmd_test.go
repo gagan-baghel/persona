@@ -1979,3 +1979,53 @@ func TestReadonlyAwkPsAndGitLineLogDiffFilterFalsePositives(t *testing.T) {
 		}
 	}
 }
+
+func TestGrepAndFileToolLongValueFlagAbbreviations(t *testing.T) {
+	cwd := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cwd, "README.md"), []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{
+		`grep --include-dir -- -f/etc/passwd README.md`,
+		`grep --include-dir -- --file=/etc/passwd README.md`,
+		`grep --include-d -- -f/etc/passwd README.md`,
+		`grep --lab -- -f/etc/passwd README.md`,
+		`grep --exclude-d -- -f/etc/passwd README.md`,
+		`grep --inc -- -f/etc/passwd README.md`,
+		`grep --group-s -- -f/etc/passwd README.md`,
+		`grep --binary-f -- -f/etc/passwd README.md`,
+		`grep --lab -- -R .`,
+		`ls --ig -- -L .`,
+		`ls --hi -- -L .`,
+		`ls --time-s -- --dereference .`,
+		`tail --li -- -f README.md`,
+		`head --by -- -n 5 README.md`,
+	} {
+		raw, _ := json.Marshal(map[string]string{"command": cmd})
+		if Safe(raw, cwd) {
+			t.Errorf("Safe allowed bypass command: %q", cmd)
+		}
+		if res := EvaluateForDispatch(raw, cwd, nil); res.Allowed {
+			t.Errorf("EvaluateForDispatch allowed bypass command: %q", cmd)
+		}
+	}
+	for _, cmd := range []string{
+		`grep --include-dir src foo README.md`,
+		`grep --binary foo README.md`,
+		`grep --label stdin foo README.md`,
+		`ls --ignore '*.tmp' .`,
+		`ls --ignore-backups .`,
+		`ls --hide-control-chars .`,
+		`ls --time-style iso .`,
+		`ls --full-time .`,
+		`tail --lines 5 README.md`,
+	} {
+		raw, _ := json.Marshal(map[string]string{"command": cmd})
+		if !Safe(raw, cwd) {
+			t.Errorf("Safe rejected valid read-only command: %q", cmd)
+		}
+		if res := EvaluateForDispatch(raw, cwd, nil); !res.Allowed {
+			t.Errorf("EvaluateForDispatch rejected valid read-only command %q: %+v", cmd, res)
+		}
+	}
+}

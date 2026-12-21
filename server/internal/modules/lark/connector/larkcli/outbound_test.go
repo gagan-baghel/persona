@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	cli "github.com/nwverse/persona/server/extensions/lark/larkcli"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	adapter "github.com/nwverse/persona/server/internal/modules/lark/larkcli"
@@ -2491,12 +2492,12 @@ printf '%s\n' '{"ok":true,"data":{}}'
 
 	// 10. All 4 official im.chat.members.bots scopes enable the public-group fallback (verified with im:chat:readonly).
 	for _, scope := range []string{"im:chat:readonly", "im:chat", "im:chat.group_info:readonly", "im:chat.members:read"} {
-		if !hasChatMembersReadScope([]string{scope}) {
-			t.Fatalf("hasChatMembersReadScope(%q) = false, want true", scope)
+		if !cli.HasChatMembersReadScope([]string{scope}) {
+			t.Fatalf("cli.HasChatMembersReadScope(%q) = false, want true", scope)
 		}
 	}
-	if hasChatMembersReadScope([]string{"im:chat:read", "im:message:readonly"}) {
-		t.Fatal("hasChatMembersReadScope unexpectedly matched unrelated scopes")
+	if cli.HasChatMembersReadScope([]string{"im:chat:read", "im:message:readonly"}) {
+		t.Fatal("cli.HasChatMembersReadScope unexpectedly matched unrelated scopes")
 	}
 	t.Setenv("LARKCLI_STUB_AUTH_SCOPES", "chat_readonly")
 	rReadonly := adapter.New(adapter.Config{Bin: bin, Profile: "example", Timeout: 5 * time.Second})
@@ -2527,4 +2528,498 @@ printf '%s\n' '{"ok":true,"data":{}}'
 			t.Fatalf("error target %s prepare = %+v, err=%v, want reason %q", tc.target, errPrep, err, tc.wantReason)
 		}
 	}
+}
+
+func TestPrepareAndSendOutboundBotInviteFlow(t *testing.T) {
+	requirePOSIXThreadTest(t)
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "bot-invite.log")
+	joinedFlag := filepath.Join(dir, "joined_ok")
+	revokedFlag := filepath.Join(dir, "revoked_chat")
+	bin := filepath.Join(dir, "fake-lark-bot-invite.sh")
+	script := `#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "` + logPath + `"
+if [ "${1:-}" = "--profile" ]; then
+  shift 2
+fi
+if [ "${1:-}" = "auth" ] && [ "${2:-}" = "status" ]; then
+  case "${LARKCLI_INVITE_AUTH:-write_only}" in
+    write_only)
+      printf '%s\n' '{"appId":"cli_test_app_1","brand":"feishu","identities":{"user":{"status":"ready","openId":"ou_test_owner","userName":"Example Owner","tokenStatus":"valid","scopes":["im:chat:read","im:chat.members:write_only","im:message:send_as_user"]}}}'
+      ;;
+    broad_im_chat)
+      printf '%s\n' '{"appId":"cli_test_app_1","brand":"feishu","identities":{"user":{"status":"ready","openId":"ou_test_owner","userName":"Example Owner","tokenStatus":"valid","scopes":["im:chat"]}}}'
+      ;;
+    no_write_scope)
+      printf '%s\n' '{"appId":"cli_test_app_1","brand":"feishu","identities":{"user":{"status":"ready","openId":"ou_test_owner","userName":"Example Owner","tokenStatus":"valid","scopes":["im:chat:read","im:chat:readonly","im:chat.members:read","im:message:send_as_user"]}}}'
+      ;;
+    expired)
+      printf '%s\n' '{"appId":"cli_test_app_1","brand":"feishu","identities":{"user":{"status":"ready","openId":"ou_test_owner","tokenStatus":"expired","scopes":["im:chat.members:write_only"]}}}'
+      ;;
+  esac
+  exit 0
+fi
+if [ "${1:-}" = "im" ] && [ "${2:-}" = "chats" ] && [ "${3:-}" = "get" ]; then
+  chat=""
+  ident=""
+  prev=""
+  for arg in "$@"; do
+    case "$arg" in
+      --chat-id=*) chat="${arg#--chat-id=}" ;;
+    esac
+    if [ "$prev" = "--chat-id" ]; then chat="$arg"; fi
+    if [ "$prev" = "--as" ]; then ident="$arg"; fi
+    prev="$arg"
+  done
+  if [ "$ident" = "bot" ]; then
+    if [ "$chat" = "oc_inv_group_ok" ] && [ -f "` + joinedFlag + `" ]; then
+      printf '%s\n' '{"ok":true,"data":{"chat_id":"oc_inv_group_ok","name":"Eng Group","chat_mode":"group","chat_type":"private","bot_count":"1","user_count":"4","chat_status":"normal"}}'
+      exit 0
+    fi
+    printf '%s\n' '{"code":230002,"msg":"Bot not in the chat"}' >&2
+    exit 1
+  fi
+  case "$chat" in
+    oc_inv_group_ok|oc_inv_idempotent|oc_inv_pending|oc_inv_rejected|oc_inv_send_fail|oc_inv_excluded)
+      printf '%s\n' '{"ok":true,"data":{"name":"Eng Group","chat_mode":"group","chat_type":"private","chat_status":"normal","external":false,"membership_approval":"no_approval_required","add_member_permission":"all_members"}}'
+      ;;
+    oc_inv_revoked)
+      if [ -f "` + revokedFlag + `" ]; then
+        printf '%s\n' '{"ok":true,"data":{"name":"Eng Group","chat_mode":"group","chat_type":"private","chat_status":"normal","external":true,"membership_approval":"no_approval_required","add_member_permission":"all_members"}}'
+      else
+        printf '%s\n' '{"ok":true,"data":{"name":"Eng Group","chat_mode":"group","chat_type":"private","chat_status":"normal","external":false,"membership_approval":"no_approval_required","add_member_permission":"all_members"}}'
+      fi
+      ;;
+    oc_inv_topic_ok)
+      printf '%s\n' '{"ok":true,"data":{"name":"Topic Forum","chat_mode":"topic","chat_type":"private","chat_status":"normal","external":false,"membership_approval":"no_approval_required","add_member_permission":"all_members"}}'
+      ;;
+    oc_inv_owner_match)
+      printf '%s\n' '{"ok":true,"data":{"name":"Owner Only","chat_mode":"group","chat_type":"private","chat_status":"normal","external":false,"membership_approval":"no_approval_required","add_member_permission":"only_owner","owner_id":"ou_test_owner","owner_id_type":"open_id"}}'
+      ;;
+    oc_inv_owner_mismatch)
+      printf '%s\n' '{"ok":true,"data":{"name":"Other Owner","chat_mode":"group","chat_type":"private","chat_status":"normal","external":false,"membership_approval":"no_approval_required","add_member_permission":"only_owner","owner_id":"ou_other_person","owner_id_type":"open_id"}}'
+      ;;
+    oc_inv_p2p)
+      printf '%s\n' '{"ok":true,"data":{"name":"Direct Chat","chat_mode":"p2p","chat_type":"p2p","chat_status":"normal","external":false,"membership_approval":"no_approval_required","add_member_permission":"all_members"}}'
+      ;;
+    oc_inv_external)
+      printf '%s\n' '{"ok":true,"data":{"name":"Partner Group","chat_mode":"group","chat_type":"private","chat_status":"normal","external":true,"membership_approval":"no_approval_required","add_member_permission":"all_members"}}'
+      ;;
+    oc_inv_missing_external)
+      printf '%s\n' '{"ok":true,"data":{"name":"Ambiguous","chat_mode":"group","chat_type":"private","chat_status":"normal","membership_approval":"no_approval_required","add_member_permission":"all_members"}}'
+      ;;
+    oc_inv_approval_required)
+      printf '%s\n' '{"ok":true,"data":{"name":"Moderated","chat_mode":"group","chat_type":"private","chat_status":"normal","external":false,"membership_approval":"approval_required","add_member_permission":"all_members"}}'
+      ;;
+    oc_inv_missing_approval)
+      printf '%s\n' '{"ok":true,"data":{"name":"Unknown Approval","chat_mode":"group","chat_type":"private","chat_status":"normal","external":false,"add_member_permission":"all_members"}}'
+      ;;
+    oc_inv_unknown_perm)
+      printf '%s\n' '{"ok":true,"data":{"name":"Unknown Perm","chat_mode":"group","chat_type":"private","chat_status":"normal","external":false,"membership_approval":"no_approval_required","add_member_permission":"admins_only"}}'
+      ;;
+    oc_inv_meta_err)
+      printf '%s\n' '{"error":{"type":"permission","subtype":"forbidden"}}' >&2
+      exit 1
+      ;;
+  esac
+  exit 0
+fi
+if [ "${1:-}" = "im" ] && [ "${2:-}" = "+messages-mget" ]; then
+  mid=""
+  prev=""
+  for arg in "$@"; do
+    if [ "$prev" = "--message-ids" ]; then mid="$arg"; fi
+    prev="$arg"
+  done
+  case "$mid" in
+    om_same_chat_1)
+      printf '%s\n' '{"ok":true,"data":{"messages":[{"message_id":"om_same_chat_1","chat_id":"oc_inv_group_ok","msg_type":"text","sender":{"name":"Alice"},"content":{"text":"Please sync"}}]}}'
+      ;;
+    om_other_chat_1)
+      printf '%s\n' '{"ok":true,"data":{"messages":[{"message_id":"om_other_chat_1","chat_id":"oc_different_chat","msg_type":"text","sender":{"name":"Bob"},"content":{"text":"Other chat"}}]}}'
+      ;;
+  esac
+  exit 0
+fi
+if [ "${1:-}" = "im" ] && [ "${2:-}" = "chat.members" ] && [ "${3:-}" = "create" ]; then
+  chat=""
+  for arg in "$@"; do
+    case "$arg" in
+      --chat-id=*) chat="${arg#--chat-id=}" ;;
+    esac
+  done
+  case "$chat" in
+    oc_inv_group_ok)
+      : > "` + joinedFlag + `"
+      printf '%s\n' '{"ok":true,"data":{"invalid_id_list":[],"not_existed_id_list":[],"pending_approval_id_list":[]}}'
+      ;;
+    oc_inv_idempotent|oc_inv_send_fail)
+      printf '%s\n' '{"ok":true,"data":{}}'
+      ;;
+    oc_inv_pending)
+      printf '%s\n' '{"ok":true,"data":{"pending_approval_id_list":["cli_test_app_1"]}}'
+      ;;
+    oc_inv_rejected)
+      printf '%s\n' '{"ok":true,"data":{"invalid_id_list":["cli_test_app_1"]}}'
+      ;;
+  esac
+  exit 0
+fi
+if [ "${1:-}" = "im" ] && [ "${2:-}" = "+messages-send" ]; then
+  chat=""
+  ident=""
+  prev=""
+  for arg in "$@"; do
+    if [ "$prev" = "--chat-id" ]; then chat="$arg"; fi
+    if [ "$prev" = "--as" ]; then ident="$arg"; fi
+    prev="$arg"
+  done
+  if [ "$ident" != "bot" ]; then
+    printf '%s\n' '{"ok":false,"error":{"type":"validation","message":"unexpected user fallback"}}' >&2
+    exit 9
+  fi
+  if [ "$chat" = "oc_inv_send_fail" ]; then
+    printf '%s\n' '{"code":230002,"msg":"Bot not in the chat"}' >&2
+    exit 1
+  fi
+  printf '%s\n' '{"ok":true,"data":{"message_id":"om_bot_sent_1"}}'
+  exit 0
+fi
+exit 11
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	readLog := func() string {
+		b, _ := os.ReadFile(logPath)
+		return string(b)
+	}
+	newConn := func() *Connector {
+		return NewWithRunner(adapter.New(adapter.Config{Bin: bin, Profile: "example", Timeout: 5 * time.Second}))
+	}
+	enCtx := i18n.With(context.Background(), i18n.En)
+
+	findOpt := func(opts []connectorwire.OutboundOption, key string) *connectorwire.OutboundOption {
+		for i := range opts {
+			if opts[i].OptionKey == key {
+				return &opts[i]
+			}
+		}
+		return nil
+	}
+
+	// 1. Eligible cases surface enabled bot_invite alongside disabled bot.
+	for _, tc := range []struct {
+		name     string
+		authMode string
+		target   string
+		wantName string
+	}{
+		{"group_all_members_write_only", "write_only", "oc_inv_group_ok", "Eng Group"},
+		{"topic_broad_im_chat", "broad_im_chat", "oc_inv_topic_ok", "Topic Forum"},
+		{"group_only_owner_matches", "write_only", "oc_inv_owner_match", "Owner Only"},
+	} {
+		t.Run("offer_"+tc.name, func(t *testing.T) {
+			t.Setenv("LARKCLI_INVITE_AUTH", tc.authMode)
+			c := newConn()
+			prep, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+				Channel: "larkcli", Target: tc.target, Text: "Hello team",
+			})
+			if err != nil {
+				t.Fatalf("PrepareOutbound err = %v", err)
+			}
+			botOpt := findOpt(prep.Options, "bot")
+			invOpt := findOpt(prep.Options, "bot_invite")
+			if botOpt == nil || !botOpt.Disabled || botOpt.UnavailableReason != i18n.T(i18n.En, "assistant-outbound.bot_not_in_chat") {
+				t.Fatalf("bot option = %+v, want disabled bot_not_in_chat", botOpt)
+			}
+			if invOpt == nil || invOpt.Disabled || invOpt.Identity != connectorwire.OutboundIdentityBot ||
+				invOpt.ChatScope != connectorwire.OutboundChatScopeGroup ||
+				invOpt.Label != i18n.T(i18n.En, "assistant-outbound.sender_bot_invite_label") ||
+				invOpt.Hint != i18n.T(i18n.En, "assistant-outbound.sender_bot_invite_hint") ||
+				invOpt.ResolvedName != tc.wantName {
+				t.Fatalf("bot_invite option = %+v", invOpt)
+			}
+		})
+	}
+
+	// 2. Denied cases fail closed with zero bot_invite option.
+	for _, tc := range []struct {
+		name     string
+		authMode string
+		target   string
+		exclude  bool
+	}{
+		{"p2p", "write_only", "oc_inv_p2p", false},
+		{"external_true", "write_only", "oc_inv_external", false},
+		{"missing_external", "write_only", "oc_inv_missing_external", false},
+		{"approval_required", "write_only", "oc_inv_approval_required", false},
+		{"missing_approval", "write_only", "oc_inv_missing_approval", false},
+		{"only_owner_mismatch", "write_only", "oc_inv_owner_mismatch", false},
+		{"unknown_perm", "write_only", "oc_inv_unknown_perm", false},
+		{"meta_lookup_err", "write_only", "oc_inv_meta_err", false},
+		{"missing_write_scope", "no_write_scope", "oc_inv_group_ok", false},
+		{"expired_auth", "expired", "oc_inv_group_ok", false},
+		{"excluded_chat", "write_only", "oc_inv_excluded", true},
+	} {
+		t.Run("deny_"+tc.name, func(t *testing.T) {
+			t.Setenv("LARKCLI_INVITE_AUTH", tc.authMode)
+			c := newConn()
+			if tc.exclude {
+				c.SetManagedInboxVisibility([]string{tc.target}, false)
+			}
+			before := readLog()
+			prep, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+				Channel: "larkcli", Target: tc.target, Text: "Hello",
+			})
+			if err != nil {
+				t.Fatalf("PrepareOutbound err = %v", err)
+			}
+			if invOpt := findOpt(prep.Options, "bot_invite"); invOpt != nil {
+				t.Fatalf("unexpected bot_invite option offered for %s: %+v", tc.name, invOpt)
+			}
+			if tc.authMode == "no_write_scope" || tc.authMode == "expired" {
+				if delta := strings.TrimPrefix(readLog(), before); strings.Contains(delta, "--user-id-type=open_id") {
+					t.Fatalf("%s should short-circuit without calling user im chats get: %s", tc.name, delta)
+				}
+			}
+		})
+	}
+
+	// 3. PrepareOutbound ReplyTo verification uses --as user for bot_invite (never --as bot_invite) and preserves hint on cross-channel plain reply.
+	t.Run("prepare_reply_to_and_cross_channel_hint", func(t *testing.T) {
+		t.Setenv("LARKCLI_INVITE_AUTH", "write_only")
+		c := newConn()
+		before := readLog()
+		prepOK, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+			Channel: "larkcli", Target: "oc_inv_group_ok", Text: "Reply", ReplyTo: "om_same_chat_1",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		invOpt := findOpt(prepOK.Options, "bot_invite")
+		if invOpt == nil || invOpt.Disabled || !strings.Contains(prepOK.ReplyPreview, "Please sync") {
+			t.Fatalf("same-chat reply prepare = %+v", prepOK)
+		}
+		if delta := strings.TrimPrefix(readLog(), before); strings.Contains(delta, "--as bot_invite") {
+			t.Fatalf("PrepareOutbound must never invoke --as bot_invite: %s", delta)
+		}
+
+		prepMismatch, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+			Channel: "larkcli", Target: "oc_inv_group_ok", Text: "Reply", ReplyTo: "om_other_chat_1",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		invMismatch := findOpt(prepMismatch.Options, "bot_invite")
+		if invMismatch == nil || !invMismatch.Disabled {
+			t.Fatalf("mismatched reply must disable bot_invite: %+v", invMismatch)
+		}
+
+		prepCross, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+			Channel: "larkcli", Target: "oc_inv_group_ok", Text: "Cross", ReplyTo: "ext_msg_99",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		invCross := findOpt(prepCross.Options, "bot_invite")
+		if invCross == nil || invCross.Disabled ||
+			!strings.Contains(invCross.Hint, i18n.T(i18n.En, "assistant-outbound.sender_bot_invite_hint")) ||
+			!strings.Contains(invCross.Hint, i18n.T(i18n.En, "assistant-outbound.larkcli_cross_channel_reply_as_new")) {
+			t.Fatalf("cross-channel hint lost invite hint: %+v", invCross)
+		}
+	})
+
+	// 4. Approved SendOutbound("bot_invite") invites --as user, invalidates 5s negative cache, sends --as bot, and enables plain bot afterward.
+	t.Run("send_invite_invalidate_cache_and_send_as_bot", func(t *testing.T) {
+		t.Setenv("LARKCLI_INVITE_AUTH", "write_only")
+		_ = os.Remove(joinedFlag)
+		c := newConn()
+		// Warm 5s negative KindBotNotInChat cache.
+		prepBefore, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+			Channel: "larkcli", Target: "oc_inv_group_ok", Text: "Warm cache",
+		})
+		if err != nil || findOpt(prepBefore.Options, "bot_invite") == nil {
+			t.Fatalf("warm prepare = (%+v, %v)", prepBefore, err)
+		}
+		before := readLog()
+		res, err := c.SendOutbound(enCtx, connectorwire.OutboundSend{
+			Channel: "larkcli", OptionKey: "bot_invite", Target: "oc_inv_group_ok",
+			Text: "Bot is here", RequestKey: "req_inv_ok_1",
+		})
+		if err != nil || res.Outcome != connectorwire.OutboundOutcomeSent ||
+			res.MessageRef != "om_bot_sent_1" || res.Target["identity"] != "bot" || res.Target["chat"] != "oc_inv_group_ok" {
+			t.Fatalf("SendOutbound(bot_invite) = (%+v, %v)", res, err)
+		}
+		delta := strings.TrimPrefix(readLog(), before)
+		invIdx := strings.Index(delta, "im chat.members create --chat-id=oc_inv_group_ok --member-id-type=app_id --succeed-type=2")
+		sendIdx := strings.Index(delta, "im +messages-send --chat-id oc_inv_group_ok")
+		if invIdx < 0 || sendIdx < 0 || invIdx >= sendIdx {
+			t.Fatalf("expected invite before bot send, got log:\n%s", delta)
+		}
+		if strings.Contains(delta, "+messages-send") && strings.Contains(delta[sendIdx:], "--as user") {
+			t.Fatalf("SendOutbound(bot_invite) must never send --as user:\n%s", delta)
+		}
+		// Cache was invalidated immediately: next PrepareOutbound sees bot joined and omits bot_invite.
+		prepAfter, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+			Channel: "larkcli", Target: "oc_inv_group_ok", Text: "Follow up",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if botAfter := findOpt(prepAfter.Options, "bot"); botAfter == nil || botAfter.Disabled {
+			t.Fatalf("post-invite PrepareOutbound bot = %+v, want enabled", botAfter)
+		}
+		if invAfter := findOpt(prepAfter.Options, "bot_invite"); invAfter != nil {
+			t.Fatalf("post-invite PrepareOutbound should not offer bot_invite: %+v", invAfter)
+		}
+	})
+
+	// 5. Idempotency: bot already added concurrently succeeds under --succeed-type=2 and sends --as bot.
+	t.Run("send_invite_idempotent_already_joined", func(t *testing.T) {
+		t.Setenv("LARKCLI_INVITE_AUTH", "write_only")
+		c := newConn()
+		res, err := c.SendOutbound(enCtx, connectorwire.OutboundSend{
+			Channel: "larkcli", OptionKey: "bot_invite", Target: "oc_inv_idempotent",
+			Text: "Already joined", RequestKey: "req_inv_idem_1",
+		})
+		if err != nil || res.Outcome != connectorwire.OutboundOutcomeSent || res.Target["identity"] != "bot" {
+			t.Fatalf("idempotent bot_invite send = (%+v, %v)", res, err)
+		}
+	})
+
+	// 6. Pending approval, rejected invite, and post-invite bot send error NEVER fall back to user identity.
+	t.Run("invite_failures_zero_user_fallback", func(t *testing.T) {
+		t.Setenv("LARKCLI_INVITE_AUTH", "write_only")
+		c := newConn()
+		for _, tc := range []struct {
+			name       string
+			target     string
+			wantReason string
+			expectSend bool
+		}{
+			{"pending_approval", "oc_inv_pending", i18n.T(i18n.En, "assistant-outbound.bot_invite_pending_approval"), false},
+			{"rejected_invalid_id", "oc_inv_rejected", i18n.T(i18n.En, "assistant-outbound.bot_invite_failed"), false},
+			{"post_invite_send_fail", "oc_inv_send_fail", i18n.T(i18n.En, "assistant-outbound.bot_not_in_chat"), true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				before := readLog()
+				res, err := c.SendOutbound(enCtx, connectorwire.OutboundSend{
+					Channel: "larkcli", OptionKey: "bot_invite", Target: tc.target,
+					Text: "No fallback", RequestKey: "req_fail_" + tc.name,
+				})
+				if err != nil || res.Outcome != connectorwire.OutboundOutcomeRefused || res.Reason != tc.wantReason {
+					t.Fatalf("%s result = (%+v, %v), want Refused %q", tc.name, res, err, tc.wantReason)
+				}
+				delta := strings.TrimPrefix(readLog(), before)
+				if !tc.expectSend && strings.Contains(delta, "+messages-send") {
+					t.Fatalf("%s must not send any message after failed invite:\n%s", tc.name, delta)
+				}
+				for _, line := range strings.Split(delta, "\n") {
+					if strings.Contains(line, "+messages-send") && strings.Contains(line, "--as user") {
+						t.Fatalf("%s must never fall back to --as user:\n%s", tc.name, delta)
+					}
+				}
+			})
+		}
+	})
+
+	// 7. Excluded chat, mismatched reply_to, and revoked chat eligibility refuse BEFORE mutating group membership.
+	t.Run("pre_invite_guards_block_membership_mutation", func(t *testing.T) {
+		t.Setenv("LARKCLI_INVITE_AUTH", "write_only")
+		// Excluded chat.
+		cExcl := newConn()
+		cExcl.SetManagedInboxVisibility([]string{"oc_inv_excluded"}, false)
+		before := readLog()
+		resExcl, err := cExcl.SendOutbound(enCtx, connectorwire.OutboundSend{
+			Channel: "larkcli", OptionKey: "bot_invite", Target: "oc_inv_excluded",
+			Text: "Blocked", RequestKey: "req_excl",
+		})
+		if err != nil || resExcl.Outcome != connectorwire.OutboundOutcomeRefused {
+			t.Fatalf("excluded bot_invite = (%+v, %v)", resExcl, err)
+		}
+		if delta := strings.TrimPrefix(readLog(), before); strings.Contains(delta, "chat.members create") {
+			t.Fatalf("excluded chat must not invoke chat.members create:\n%s", delta)
+		}
+
+		// Mismatched reply_to.
+		c := newConn()
+		before = readLog()
+		resReply, err := c.SendOutbound(enCtx, connectorwire.OutboundSend{
+			Channel: "larkcli", OptionKey: "bot_invite", Target: "oc_inv_group_ok",
+			ReplyTo: "om_other_chat_1", Text: "Blocked reply", RequestKey: "req_bad_reply",
+		})
+		if err != nil || resReply.Outcome != connectorwire.OutboundOutcomeRefused {
+			t.Fatalf("mismatched reply bot_invite = (%+v, %v)", resReply, err)
+		}
+		if delta := strings.TrimPrefix(readLog(), before); strings.Contains(delta, "chat.members create") {
+			t.Fatalf("mismatched reply must not invoke chat.members create:\n%s", delta)
+		}
+
+		// Revoked eligibility between prepare and approve (chat became external=true).
+		if err := os.WriteFile(revokedFlag, []byte("1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before = readLog()
+		resRevoked, err := c.SendOutbound(enCtx, connectorwire.OutboundSend{
+			Channel: "larkcli", OptionKey: "bot_invite", Target: "oc_inv_revoked",
+			Text: "Blocked revoked", RequestKey: "req_revoked",
+		})
+		if err != nil || resRevoked.Outcome != connectorwire.OutboundOutcomeRefused {
+			t.Fatalf("revoked bot_invite = (%+v, %v)", resRevoked, err)
+		}
+		if delta := strings.TrimPrefix(readLog(), before); strings.Contains(delta, "chat.members create") {
+			t.Fatalf("revoked chat eligibility must block before chat.members create:\n%s", delta)
+		}
+	})
+
+	// 8. FreshAuthStatus at send time catches revoked write scope or expired login within the 30s auth cache TTL.
+	t.Run("fresh_auth_rejects_revoked_scope_or_expiry_within_cache_ttl", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			afterMode   string
+			wantOutcome connectorwire.OutboundOutcome
+			wantReason  string
+		}{
+			{
+				name:        "revoked_write_scope",
+				afterMode:   "no_write_scope",
+				wantOutcome: connectorwire.OutboundOutcomeRefused,
+				wantReason:  i18n.T(i18n.En, "assistant-outbound.larkcli_missing_permission"),
+			},
+			{
+				name:        "expired_login",
+				afterMode:   "expired",
+				wantOutcome: connectorwire.OutboundOutcomeUnavailable,
+				wantReason:  i18n.T(i18n.En, "assistant-outbound.larkcli_not_signed_in"),
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv("LARKCLI_INVITE_AUTH", "write_only")
+				_ = os.Remove(joinedFlag)
+				c := newConn()
+				// Warm the 30s auth status cache via PrepareOutbound.
+				prep, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+					Channel: "larkcli", Target: "oc_inv_group_ok", Text: "Warm auth cache",
+				})
+				if err != nil || findOpt(prep.Options, "bot_invite") == nil {
+					t.Fatalf("warm prepare = (%+v, %v)", prep, err)
+				}
+				// Mutate auth state within TTL without resetting runner cache.
+				t.Setenv("LARKCLI_INVITE_AUTH", tc.afterMode)
+				before := readLog()
+				res, err := c.SendOutbound(enCtx, connectorwire.OutboundSend{
+					Channel: "larkcli", OptionKey: "bot_invite", Target: "oc_inv_group_ok",
+					Text: "Must recheck auth", RequestKey: "req_fresh_auth_" + tc.name,
+				})
+				if err != nil || res.Outcome != tc.wantOutcome || res.Reason != tc.wantReason {
+					t.Fatalf("SendOutbound(%s) = (%+v, %v), want (%v, %q)", tc.name, res, err, tc.wantOutcome, tc.wantReason)
+				}
+				if delta := strings.TrimPrefix(readLog(), before); strings.Contains(delta, "chat.members create") || strings.Contains(delta, "+messages-send") {
+					t.Fatalf("stale auth cache allowed invite/send after %s:\n%s", tc.name, delta)
+				}
+			})
+		}
+	})
 }

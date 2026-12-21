@@ -150,24 +150,37 @@ export function pendingAsks(events, { questionTools, planTools }) {
     if (ev?.type === 'user.custom_tool_result') answered.add(ev.custom_tool_use_id)
     if (TOOL_RESULTS.has(ev?.type)) answered.add(ev.tool_use_id ?? ev.mcp_tool_use_id)
   }
-  // Only what the latest pause names, when it names anything: an older ask the server dropped (an interrupt) is not one.
+  // Only what the latest pause names for asks emitted before it: an older ask the server dropped (an interrupt or
+  // finished turn) is not one, while new asks emitted after that boundary stay visible.
   let blocking
+  let boundaryIndex = -1
   for (let i = events.length - 1; i >= 0; i--) {
     const ev = events[i]
+    if (ev?.type === 'session.status_terminated') return []
     if (ev?.type === 'session.status_idle' || ev?.type === 'session.thread_status_idle') {
-      if (ev.stop_reason?.type === 'requires_action' && Array.isArray(ev.stop_reason.event_ids)) blocking = new Set(ev.stop_reason.event_ids)
-      else if (ev.type === 'session.status_idle') blocking = new Set()
-      break
+      if (ev.stop_reason?.type === 'requires_action' && Array.isArray(ev.stop_reason.event_ids)) {
+        blocking = new Set(ev.stop_reason.event_ids)
+        boundaryIndex = i
+        break
+      }
+      if (ev.type === 'session.status_idle') {
+        blocking = new Set()
+        boundaryIndex = i
+        break
+      }
+      continue
     }
-    if (ev?.type === 'user.interrupt' || ev?.type === 'session.status_terminated') {
+    if (ev?.type === 'user.interrupt') {
       blocking = new Set()
+      boundaryIndex = i
       break
     }
   }
   const out = []
-  for (const ev of events) {
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i]
     if (!TOOL_USES.has(ev?.type) || typeof ev.id !== 'string' || answered.has(ev.id)) continue
-    if (blocking && !blocking.has(ev.id)) continue
+    if (blocking && i < boundaryIndex && !blocking.has(ev.id)) continue
     const name = ev.name ?? ''
     if (ev.type === 'agent.custom_tool_use') {
       if (questionTools.includes(name)) out.push({ kind: 'question', event: ev })

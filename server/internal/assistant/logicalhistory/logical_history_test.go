@@ -410,17 +410,18 @@ func TestProjectSessionsCompletenessCrossMachineAndAlias(t *testing.T) {
 		}},
 	}}
 	// Cross-machine active segment on an incomplete physical machine marks logical projection incomplete.
-	if _, known, complete, source := ld.projectSessions(nil, "mac-canon", rows, nil); !known || complete || !source {
+	segments := make(SegmentGenerations)
+	if _, known, complete, source := ld.projectSessions(nil, "mac-canon", rows, nil, segments); !known || complete || !source || len(segments) != 0 {
 		t.Fatalf("cross-machine incomplete segment: known=%v complete=%v, want true, false", known, complete)
 	}
 	devs.rows["mac-canon"][0].Status = proto.StatusWorking
-	if list, known, complete, source := ld.projectSessions(nil, "mac-canon", rows, nil); !known || complete || !source || len(list) == 0 || list[0].Status != proto.StatusWorking {
+	if list, known, complete, source := ld.projectSessions(nil, "mac-canon", rows, nil, nil); !known || complete || !source || len(list) == 0 || list[0].Status != proto.StatusWorking {
 		t.Fatal("a remote segment suppressed a local change or allowed pruning")
 	}
 	// Alias machine inherits completeness from its canonical machine.
 	devs.complete["box-remote"] = true
 	devs.complete["mac-canon"] = false
-	if _, known, complete, source := ld.projectSessions(nil, "mac-alias", nil, nil); !known || complete || source {
+	if _, known, complete, source := ld.projectSessions(nil, "mac-alias", nil, nil, nil); !known || complete || source {
 		t.Fatalf("alias of incomplete canonical machine: known=%v complete=%v, want true, false", known, complete)
 	}
 	// Losing the root while a different segment remains online does not
@@ -430,12 +431,19 @@ func TestProjectSessionsCompletenessCrossMachineAndAlias(t *testing.T) {
 	if PublicationGeneration(ld, "mac-canon") != root || PublicationGeneration(ld, "mac-alias") != root {
 		t.Fatal("a live segment replaced the physical source of the root list")
 	}
-	if _, known, complete, source := ld.projectSessions(nil, "mac-canon", rows, nil); !known || complete || source {
+	if _, known, complete, source := ld.projectSessions(nil, "mac-canon", rows, nil, segments); !known || complete || source {
 		t.Fatal("offline root adopted the active segment's list completeness")
+	}
+	if len(segments) != 1 || segments["box-remote"] != devs.generations["box-remote"] || !segments.Current(ld) {
+		t.Fatal("lost a live segment when the root was unavailable")
+	}
+	devs.generations["box-remote"] = new(byte)
+	if segments.Current(ld) {
+		t.Fatal("a reconnect spanning decoration kept the old evidence")
 	}
 	// When all contributing machines are complete, projection reports complete=true.
 	devs.complete["mac-canon"] = true
-	if _, known, complete, source := ld.projectSessions(nil, "mac-canon", rows, nil); !known || !complete || !source {
+	if _, known, complete, source := ld.projectSessions(nil, "mac-canon", rows, nil, nil); !known || !complete || !source {
 		t.Fatalf("all complete machines: known=%v complete=%v, want true, true", known, complete)
 	}
 }

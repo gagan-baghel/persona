@@ -190,9 +190,8 @@ func (n *Node) codexSessionIDForRoute(id string, route proto.SessionRouteRef) st
 // The pane on a dialog answer is a constraint, never authority to type. A host
 // scan can omit a slow pane, so confirm a missing binding once before refusing.
 func (n *Node) confirmCodexPane(ctx context.Context, id, pane string, expected proto.SessionRouteRef) bool {
-	if rt, _, _ := n.runtimes.belongs(id); rt != nil {
-		return false
-	}
+	// Runtime membership can coexist with a local pane. AllowsTerminal
+	// already rejects a lease that selects the runtime instead.
 	if _, live := n.agent(id); !live {
 		h, ref, err := n.paneHost(pane)
 		_, known := n.codexSource(id)

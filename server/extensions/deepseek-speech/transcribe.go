@@ -84,7 +84,6 @@ func (pl *Plugin) serveTranscriptionWS(w http.ResponseWriter, r *http.Request) {
 type inMsg struct {
 	text []byte
 	bin  []byte
-	err  error
 }
 
 type refSegment struct {
@@ -170,10 +169,10 @@ func (j *transcriptionJob) readLoop() {
 	for {
 		typ, b, err := j.c.Read(j.ctx)
 		if err != nil {
-			select {
-			case j.in <- inMsg{err: err}:
-			case <-j.ctx.Done():
+			if j.ctx.Err() == nil && !j.fatalSent.Load() {
+				j.logf("the manager closed the job (%s)", closeWhy(err))
 			}
+			j.cancel()
 			return
 		}
 		m := inMsg{text: b}
@@ -205,10 +204,6 @@ func (j *transcriptionJob) run() {
 	for {
 		select {
 		case m := <-j.in:
-			if m.err != nil {
-				j.logf("the manager closed the job (%s)", closeWhy(m.err))
-				return
-			}
 			if m.bin != nil {
 				if j.started && !j.ended {
 					j.onAudio(m.bin)
@@ -523,6 +518,9 @@ func (j *transcriptionJob) worker() {
 			hasRefs := len(item.refs) > 0
 			res, lat, err := j.transcribeWithRetries(item.pcm, item.from, hasRefs)
 			if err != nil {
+				if j.ctx.Err() != nil {
+					return
+				}
 				j.pl.board.set(serviceASR, err, 0, sourceUse)
 				consecFails++
 				code := transcriptionCode(err)

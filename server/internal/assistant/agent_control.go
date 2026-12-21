@@ -1083,13 +1083,13 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	}
 	var a struct {
 		assistantwire.WorkerReportBase
-		ReportID   string                  `json:"report_id"`
-		ReportTask string                  `json:"report_todo_id"`
-		ReportedAt time.Time               `json:"reported_at"`
-		Criteria   []criterionReport       `json:"criteria"`
-		Handoff    *taskHandoffReceipt     `json:"handoff_receipt"`
-		Findings   *[]investigationFinding `json:"findings"`
-		Watch      *agentParkWatchRequest  `json:"watch"`
+		ReportID   string                 `json:"report_id"`
+		ReportTask string                 `json:"report_todo_id"`
+		ReportedAt time.Time              `json:"reported_at"`
+		Criteria   []criterionReport      `json:"criteria"`
+		Handoff    *taskHandoffReceipt    `json:"handoff_receipt"`
+		Findings   *[]json.RawMessage     `json:"findings"`
+		Watch      *agentParkWatchRequest `json:"watch"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
 		return "", supervisequeue.FormatReportArgsError(err)
@@ -1549,6 +1549,13 @@ func (s *Service) reportNowSignal(ctx context.Context, t Todo, machine, session,
 			autoReviewSuffix = codereview.FormatReportDoneSuffix(a.viewInput(t.ID, now.UTC()), fallback)
 		}
 	}
+	// Publish the worker and report time before the wake can reach a supervisor
+	// that immediately checks whether this turn is settled enough to park.
+	progress := TaskProgress{Evidence: append([]string(nil), evidence...), Kind: effectiveKind, Step: step, Steps: steps, Text: clip(oneLine(text), 200), At: now.UTC(), machine: s.canonical(machine), session: session}
+	if text != progress.Text {
+		progress.Detail = text
+	}
+	noted := s.noteProgress(ctx, t.ID, progress)
 	// Suppressing a wake must still allow the report to update the ledger and feed.
 	if !s.deliverReportingReport(ctx, t, g) && s.supervisionAllowed(ctx, g) && !s.reporterStopped(ctx, t.Origin) {
 		if ctx.Value(queuedReportDeliveryKey{}) != nil && g.level() != supervisionInfo {
@@ -1564,11 +1571,6 @@ func (s *Service) reportNowSignal(ctx context.Context, t Todo, machine, session,
 			s.signal(g)
 		}
 	}
-	progress := TaskProgress{Evidence: append([]string(nil), evidence...), Kind: effectiveKind, Step: step, Steps: steps, Text: clip(oneLine(text), 200), At: now.UTC(), machine: s.canonical(machine), session: session}
-	if text != progress.Text {
-		progress.Detail = text
-	}
-	noted := s.noteProgress(ctx, t.ID, progress)
 	if noted {
 		s.goReportLine(t, progress.At, effectiveKind, text) // off the tool call: it answers right away
 	}

@@ -2,10 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  applyPersonaDefault, argvPicksModel, askPersonaProviders, providerConfig, registerPersonaProviders, usePersonaProviders, userPiConfig,
+  applyPersonaDefault, argvPicksModel, askPersonaProviders, piAgentDir, providerConfig, registerPersonaProviders, usePersonaProviders, userPiConfig,
 } from '../lib/providers.js'
 
 const KEY = 'a'.repeat(64)
@@ -195,4 +195,40 @@ test('userPiConfig ignores array providers and askPersonaProviders parses JSON c
   const got = await askPersonaProviders({ socket })
   assert.equal(got?.providers.length, 2)
   assert.equal(got?.default?.provider, 'persona-gw')
+})
+
+test('piAgentDir trims whitespace and expands tilde prefixes', () => {
+  assert.equal(piAgentDir({}), join(homedir(), '.pi', 'agent'))
+  assert.equal(piAgentDir({ PI_CODING_AGENT_DIR: '   ' }), join(homedir(), '.pi', 'agent'))
+  assert.equal(piAgentDir({ PI_CODING_AGENT_DIR: '~' }), homedir())
+  assert.equal(piAgentDir({ PI_CODING_AGENT_DIR: '  ~/.pi/custom  ' }), join(homedir(), '.pi', 'custom'))
+  assert.equal(piAgentDir({ PI_CODING_AGENT_DIR: '~\\nested\\agent' }), join(homedir(), 'nested', 'agent'))
+})
+
+test('registerPersonaProviders skips non-array models, null skipped entries, and isolates throwing registerProvider calls', () => {
+  const registered = new Map()
+  const logs = []
+  const pi = {
+    registerProvider(id, cfg) {
+      if (id === 'persona-throws') throw new Error('provider rejected')
+      registered.set(id, cfg)
+    },
+  }
+  const ids = registerPersonaProviders(
+    pi,
+    {
+      providers: [
+        { id: 'persona-bad-models', name: 'Bad', api_key: SECRET, models: 'not-an-array' },
+        { id: 'persona-throws', name: 'Throws', api_key: SECRET, models: [{ id: 'm0' }] },
+        { id: 'persona-ok', name: 'OK', api_key: SECRET, models: [{ id: 'm1' }] },
+      ],
+      skipped: [null, { launcher: 'gw', error: 'out of scope' }],
+    },
+    noUser,
+    (m) => logs.push(m),
+  )
+  assert.deepEqual(ids, ['persona-ok'])
+  assert.equal(registered.has('persona-ok'), true)
+  assert.ok(logs.some((m) => m.includes('persona-throws') && m.includes('provider rejected')))
+  assert.ok(logs.some((m) => m.includes('gw not offered: out of scope')))
 })

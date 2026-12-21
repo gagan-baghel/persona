@@ -89,8 +89,8 @@ func TestScreenCardWait(t *testing.T) {
 	productionWait(t, &screenCardCodexWait)
 	productionWait(t, &screenCardHookWait)
 	claude, codex := proto.Session{Agent: "claude"}, proto.Session{Agent: "codex"}
-	if screenCardWait(claude, false) != 0 || screenCardWait(claude, true) != 1500*time.Millisecond ||
-		screenCardWait(codex, false) != 3*time.Second {
+	if screencard.ProbeDelay(claude.Agent, false, screenCardCodexWait, screenCardHookWait) != 0 || screencard.ProbeDelay(claude.Agent, true, screenCardCodexWait, screenCardHookWait) != 1500*time.Millisecond ||
+		screencard.ProbeDelay(codex.Agent, false, screenCardCodexWait, screenCardHookWait) != 3*time.Second {
 		t.Fatal("waits")
 	}
 }

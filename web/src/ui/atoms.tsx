@@ -153,6 +153,11 @@ export function IconButton({
   /** A button that turns a mode on and off (Overview's Arrange cards): whether it is on (aria-pressed, drawn as `active`). */
   pressed?: boolean;
   "aria-haspopup"?: React.AriaAttributes["aria-haspopup"];
+  /**
+   * Registered Core UI placement wire ID. Accepted so call sites can attribute the control to its projection entry;
+   * the governance extractor reads it on the <IconButton> JSX node itself, so it is not forwarded to the DOM here.
+   */
+  "data-ui-placement"?: string;
   /** The button itself (not forwarded through `ref`: these buttons are plain, and a named prop keeps the call sites explicit). */
   buttonRef?: React.Ref<HTMLButtonElement>;
   testId?: string;

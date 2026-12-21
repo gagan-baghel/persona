@@ -156,6 +156,66 @@ func TestMinutesModelFailureConvergesFailed(t *testing.T) {
 	}
 }
 
+func TestMinutesModelOutageLeavesRecordPending(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore()
+	model := newFakeModel()
+	model.setError(sw.PurposeMeetingMinutes, sw.ErrModelPaused)
+	model.setError(sw.PurposeMeetingMinutes, sw.ErrModelUnavailable)
+	model.setError(sw.PurposeMeetingMinutes, sw.ErrModelPaused)
+	model.setError(sw.PurposeMeetingMinutes, sw.ErrModelUnavailable)
+	model.setResponse(sw.PurposeMeetingMinutes, validMinutesAnswer)
+	note := &fakeNotifier{}
+	svc := newTestService(t, st, model, note)
+	seedMeeting(t, st, testRecID, nil)
+
+	for i := 0; i < 4; i++ {
+		n, err := svc.WriteMinutes(ctx, 5)
+		if err != nil {
+			t.Fatalf("outage round %d: unexpected error %v", i+1, err)
+		}
+		if n != 0 {
+			t.Fatalf("outage round %d: wrote %d, want 0", i+1, n)
+		}
+	}
+	meta := st.meta(kbdoc.DomainID(testRecID))
+	if fails, _ := meta["minutes_fails"].(float64); fails != 0 {
+		t.Fatalf("minutes_fails = %v after outages, want 0", fails)
+	}
+	if meta["minutes_state"] == "failed" {
+		t.Fatalf("minutes_state = failed after outages, want record to remain pending")
+	}
+	if len(note.minutesFailed) != 0 {
+		t.Fatalf("failed events = %d after outages, want 0", len(note.minutesFailed))
+	}
+
+	// Once the outage clears, the next round generates minutes normally.
+	n, err := svc.WriteMinutes(ctx, 5)
+	if err != nil || n != 1 {
+		t.Fatalf("recovery round: n=%d err=%v, want n=1 err=nil", n, err)
+	}
+	if got := st.meta(kbdoc.DomainID(testRecID))["minutes_state"]; got != "ready" {
+		t.Fatalf("state after recovery = %v, want ready", got)
+	}
+}
+
+func TestMinutesCanceledContextLeavesFailureCountUntouched(t *testing.T) {
+	st := newFakeStore()
+	model := newFakeModel()
+	model.setError(sw.PurposeMeetingMinutes, context.Canceled)
+	svc := newTestService(t, st, model, nil)
+	seedMeeting(t, st, testRecID, nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := svc.AskMinutes(ctx, testRecID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled AskMinutes: want context.Canceled, got %v", err)
+	}
+	if fails, _ := st.meta(kbdoc.DomainID(testRecID))["minutes_fails"].(float64); fails != 0 {
+		t.Fatalf("minutes_fails = %v after cancellation, want 0", fails)
+	}
+}
+
 func TestMinutesTimeoutBackoffSkipsDue(t *testing.T) {
 	ctx := context.Background()
 	st := newFakeStore()

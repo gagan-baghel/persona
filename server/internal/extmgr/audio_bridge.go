@@ -38,12 +38,6 @@ const (
 	audioBridgeTokenEnv  = "PERSONA_AUDIO_BRIDGE_TOKEN"
 )
 
-// audioBridgeConsumerIDs is the allowlist of extension ids permitted to receive
-// an audio grant. Wave C2b approves exactly the recording standard extension.
-var audioBridgeConsumerIDs = map[string]struct{}{
-	"recording": {},
-}
-
 // Bounded frame/body/read sizes, mirroring the kb primitive limits so the
 // socket rejects oversized payloads before they reach disk.
 const (
@@ -66,11 +60,12 @@ type audioRangeBackend interface {
 
 // audioBridge is the host side of the binary audio seam.
 type audioBridge struct {
-	path   string
-	ln     net.Listener
-	srv    *http.Server
-	ranges audioRangeBackend
-	logf   func(string, ...any)
+	path      string
+	ln        net.Listener
+	srv       *http.Server
+	ranges    audioRangeBackend
+	logf      func(string, ...any)
+	consumers bridgeConsumers
 
 	mu       sync.Mutex
 	grants   map[string]*bridgeGrant // token hash -> live grant
@@ -82,14 +77,14 @@ type audioBridge struct {
 // directory) backed by ranges. It is idempotent: a second call returns the
 // running bridge. Composition wiring for the recording cutover arrives in a
 // later Wave C PR; tests and the dual-process harness start it directly.
-func (h *Manager) StartAudioBridge(path string, ranges audioRangeBackend) (*audioBridge, error) {
+func (h *Manager) StartAudioBridge(path string, ranges audioRangeBackend, allowedConsumers ...string) (*audioBridge, error) {
 	if h.audioBridge != nil {
 		return h.audioBridge, nil
 	}
 	if path == "" {
 		path = filepath.Join(h.cfg.dir, "audio-bridge.sock")
 	}
-	b, err := startAudioBridge(path, ranges, h.logf)
+	b, err := startAudioBridge(path, ranges, h.logf, allowedConsumers...)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +93,7 @@ func (h *Manager) StartAudioBridge(path string, ranges audioRangeBackend) (*audi
 }
 
 // startAudioBridge listens and serves without a Manager; used by tests.
-func startAudioBridge(path string, ranges audioRangeBackend, logf func(string, ...any)) (*audioBridge, error) {
+func startAudioBridge(path string, ranges audioRangeBackend, logf func(string, ...any), allowedConsumers ...string) (*audioBridge, error) {
 	if ranges == nil {
 		return nil, errors.New("audio bridge: nil range backend")
 	}
@@ -114,12 +109,13 @@ func startAudioBridge(path string, ranges audioRangeBackend, logf func(string, .
 	}
 	_ = os.Chmod(path, 0o600)
 	b := &audioBridge{
-		path:     path,
-		ln:       ln,
-		ranges:   ranges,
-		logf:     logf,
-		grants:   map[string]*bridgeGrant{},
-		seqByExt: map[string]uint64{},
+		path:      path,
+		ln:        ln,
+		ranges:    ranges,
+		logf:      logf,
+		consumers: newBridgeConsumers(allowedConsumers...),
+		grants:    map[string]*bridgeGrant{},
+		seqByExt:  map[string]uint64{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/audio/append", b.handleAppend)
@@ -233,7 +229,7 @@ func (h *Manager) bindAudioBridge(id string, spec *host.Spec) {
 	if b == nil {
 		return
 	}
-	if _, ok := audioBridgeConsumerIDs[id]; !ok {
+	if !b.consumers.allows(id) {
 		return
 	}
 	prevStart := spec.StartEnv
