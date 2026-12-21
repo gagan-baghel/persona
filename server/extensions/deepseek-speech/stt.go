@@ -95,17 +95,57 @@ func transcribeWAV(ctx context.Context, client *http.Client, endpoint, key strin
 	if len(raw) > sttResponseLimit {
 		return sttResult{}, &failure{service: serviceASR, kind: failFailed, msg: "transcription response exceeded 4 MiB"}
 	}
-	return parseSTTResponse(raw, chunkStart, chunkDur)
+	return parseSTTResponse(raw, resp.StatusCode, chunkStart, chunkDur)
 }
 
-func parseSTTResponse(raw []byte, chunkStart, chunkDur float64) (sttResult, error) {
+func isNonEmptyJSONError(raw json.RawMessage) bool {
+	t := bytes.TrimSpace(raw)
+	return len(t) > 0 &&
+		!bytes.Equal(t, []byte("null")) &&
+		!bytes.Equal(t, []byte("false")) &&
+		!bytes.Equal(t, []byte(`""`)) &&
+		!bytes.Equal(t, []byte("{}"))
+}
+
+func parseSTTResponse(raw []byte, statusCode int, chunkStart, chunkDur float64) (sttResult, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return sttResult{duration: chunkDur}, nil
 	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return sttResult{}, &failure{service: serviceASR, kind: failFailed, status: statusCode, err: fmt.Errorf("decode transcription response: %w", err)}
+	}
+	if obj == nil {
+		return sttResult{}, &failure{service: serviceASR, kind: failFailed, status: statusCode, msg: "unexpected null transcription response"}
+	}
+	if errRaw, hasErr := obj["error"]; hasErr && isNonEmptyJSONError(errRaw) {
+		msg := readErrorMessage(bytes.NewReader(trimmed))
+		if msg == "" {
+			msg = cut(string(bytes.TrimSpace(errRaw)), 200)
+		}
+		return sttResult{}, &failure{
+			service: serviceASR,
+			kind:    classifyHTTP(statusCode, msg),
+			status:  statusCode,
+			msg:     msg,
+		}
+	}
+	if _, hasText := obj["text"]; !hasText {
+		msg := readErrorMessage(bytes.NewReader(trimmed))
+		if msg == "" {
+			msg = "unexpected JSON response without transcription text"
+		}
+		return sttResult{}, &failure{
+			service: serviceASR,
+			kind:    classifyHTTP(statusCode, msg),
+			status:  statusCode,
+			msg:     msg,
+		}
+	}
 	var parsed sttAPIResponse
 	if err := json.Unmarshal(trimmed, &parsed); err != nil {
-		return sttResult{}, &failure{service: serviceASR, kind: failFailed, err: fmt.Errorf("decode transcription response: %w", err)}
+		return sttResult{}, &failure{service: serviceASR, kind: failFailed, status: statusCode, err: fmt.Errorf("decode transcription response: %w", err)}
 	}
 	dur := chunkDur
 	if parsed.DurationMS > 0 {

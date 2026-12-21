@@ -378,3 +378,91 @@ test('agent_config.json conforms strictly to HarmonyOS API 26 agentCard.json sch
   assert.equal(card.capabilities.streaming, true);
   assert.equal(card.appInfo.abilityName, 'PersonaAgentExtensionAbility');
 });
+
+test('classifyA2AIntent and Execute route "on <Machine>:" send_agent tasks to the named computer', async () => {
+  const scoped = classifyA2AIntent('Send to agent: on Studio: run unit tests');
+  assert.equal(scoped.kind, 'send_agent');
+  assert.equal(scoped.machineName, 'Studio');
+  assert.equal(scoped.arg, 'run unit tests');
+
+  const unscoped = classifyA2AIntent('Send to agent: run unit tests');
+  assert.equal(unscoped.kind, 'send_agent');
+  assert.equal(unscoped.machineName || '', '');
+  assert.equal(unscoped.arg, 'run unit tests');
+
+  const bridge = makeBridge();
+  const engine = new XiaoYiA2AEngine(bridge);
+  const sink = makeSink();
+  await engine.handleMethod('Execute', {
+    taskId: 't-agent-scoped',
+    contextId: '',
+    userInput: 'Send to agent: on Studio: run unit tests',
+    parts: [{ text: 'Send to agent: on Studio: run unit tests' }],
+    locale: 'en'
+  }, sink);
+
+  assert.equal(sink.statuses.at(-1).state, A2ATaskState.COMPLETED);
+  const call = bridge.calls.find((c) => c.op === 'sendAgentTask');
+  assert.deepEqual(call, {
+    op: 'sendAgentTask',
+    prompt: 'run unit tests',
+    machineName: 'Studio',
+    sessionName: ''
+  });
+});
+
+test('Execute flushes unstreamed trailing answer text and closes artifact stream with lastChunk:true', async () => {
+  const bridgeWithTail = makeBridge({
+    async askPersona(_q, _c, _m, onProgress) {
+      onProgress('First half ', false);
+      return {
+        answer: 'First half and final tail.',
+        pending: false,
+        machineId: 'm1',
+        sessionId: 'main-1',
+        deepLinkUri: 'persona://open?dest=session&machine=m1&session=main-1',
+        askUserPrompt: ''
+      };
+    }
+  });
+  const engine1 = new XiaoYiA2AEngine(bridgeWithTail);
+  const sink1 = makeSink();
+  await engine1.handleMethod('Execute', {
+    taskId: 't-tail',
+    contextId: '',
+    userInput: 'Summarize',
+    parts: [{ text: 'Summarize' }],
+    locale: 'en'
+  }, sink1);
+
+  assert.equal(sink1.statuses.at(-1).state, A2ATaskState.COMPLETED);
+  assert.equal(sink1.artifacts.map((a) => a.parts[0].text).join(''), 'First half and final tail.');
+  assert.equal(sink1.artifacts.at(-1).append, true);
+  assert.equal(sink1.artifacts.at(-1).lastChunk, true);
+
+  const bridgeNoDoneFlag = makeBridge({
+    async askPersona(_q, _c, _m, onProgress) {
+      onProgress('Already complete', false);
+      return {
+        answer: 'Already complete',
+        pending: false,
+        machineId: 'm1',
+        sessionId: 'main-1',
+        deepLinkUri: 'persona://open?dest=session&machine=m1&session=main-1',
+        askUserPrompt: ''
+      };
+    }
+  });
+  const engine2 = new XiaoYiA2AEngine(bridgeNoDoneFlag);
+  const sink2 = makeSink();
+  await engine2.handleMethod('Execute', {
+    taskId: 't-close',
+    contextId: '',
+    userInput: 'Quick answer',
+    parts: [{ text: 'Quick answer' }],
+    locale: 'en'
+  }, sink2);
+
+  assert.equal(sink2.artifacts.map((a) => a.parts[0].text).join(''), 'Already complete');
+  assert.equal(sink2.artifacts.at(-1).lastChunk, true);
+});

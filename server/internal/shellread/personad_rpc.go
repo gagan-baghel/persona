@@ -764,12 +764,12 @@ func rubyInlineCode(args []string) (string, bool) {
 					scripts = append(scripts, args[i])
 				}
 				j = len(arg)
-			case 'I', 'r', 'C', 'E', 'F':
+			case 'I', 'r', 'C', 'E':
 				if j+1 == len(arg) {
 					i++
 				}
 				j = len(arg)
-			case 'K', 'W', 'T', 'x', '0':
+			case 'F', 'i', 'K', 'W', 'T', 'x', '0':
 				j = len(arg)
 			}
 		}

@@ -124,3 +124,72 @@ func TestReleaseFileVerifierNormalizesLedgerAndFailsClosedWithoutCommits(t *test
 		t.Fatalf("short-sha result must remain valid DeployCheckResult wire JSON: %v (%s)", err, raw)
 	}
 }
+
+func TestReleaseFileVerifierFailsClosedWithoutIncludedCommitsOrValidTargetCommit(t *testing.T) {
+	const shaA = "0123456789abcdef0123456789abcdef01234567"
+	const shaB = "fedcba9876543210fedcba9876543210fedcba98"
+	path := filepath.Join(t.TempDir(), "releases.json")
+	ledger := `{
+  "releases": [
+    {
+      "environment": "prod",
+      "repository": "gitlab.com/acme/head-only",
+      "running_commit": "` + shaA + `",
+      "running_version": "3.0.0"
+    },
+    {
+      "environment": "prod",
+      "repository": "gitlab.com/acme/with-included",
+      "running_commit": "` + shaA + `",
+      "running_version": "3.1.0",
+      "included_commits": ["` + shaA + `"]
+    }
+  ]
+}`
+	if err := os.WriteFile(path, []byte(ledger), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	v := NewVerifier(path)
+
+	headMatch, err := v.Check(context.Background(), wire.DeployCheckParams{
+		Contribution: contributionID,
+		Environment:  "prod",
+		Repository:   "gitlab.com/acme/head-only",
+		Commit:       shaA,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if headMatch.State != wire.DeployStateIn || headMatch.RunningCommit != shaA {
+		t.Fatalf("exact running_commit match should be in: %+v", headMatch)
+	}
+
+	headOnlyMismatch, err := v.Check(context.Background(), wire.DeployCheckParams{
+		Contribution: contributionID,
+		Environment:  "prod",
+		Repository:   "gitlab.com/acme/head-only",
+		Commit:       shaB,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if headOnlyMismatch.State != wire.DeployStateUnknown || headOnlyMismatch.RunningCommit != shaA || headOnlyMismatch.RunningVersion != "3.0.0" {
+		t.Fatalf("entry without included_commits must fail closed to unknown on non-matching commit, not out: %+v", headOnlyMismatch)
+	}
+
+	for _, badCommit := range []string{"", "0123456"} {
+		res, err := v.Check(context.Background(), wire.DeployCheckParams{
+			Contribution: contributionID,
+			Environment:  "prod",
+			Repository:   "gitlab.com/acme/with-included",
+			Commit:       badCommit,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.State != wire.DeployStateUnknown || res.RunningCommit != shaA || res.RunningVersion != "3.1.0" {
+			t.Fatalf("invalid target commit %q must fail closed to unknown, not out: %+v", badCommit, res)
+		}
+	}
+}

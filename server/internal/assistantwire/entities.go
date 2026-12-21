@@ -39,6 +39,10 @@ type ExecutionPoolReserveResult struct {
 // ExecutionPoolReleaseParams is the bus request for MethodExecutionPoolRelease.
 type ExecutionPoolReleaseParams struct {
 	ReservationID ExecutionPoolReservationID `json:"reservation_id"`
+	// MachineID and SessionID name the session the reservation started, when it started one: the pool then counts
+	// that session as its own and no other pool counts it. Older hubs send neither and older managers ignore them.
+	MachineID string `json:"machine_id,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
 }
 
 // ExecutionPoolReleaseResult is the bus response for MethodExecutionPoolRelease.

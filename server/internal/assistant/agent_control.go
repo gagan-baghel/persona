@@ -1482,28 +1482,12 @@ func (s *Service) reportLater(ctx context.Context, t Todo, machine, session, tex
 	return "Queued: the owner sees it in the next morning or evening briefing, under \"Can wait\", and answers it in your chat when they get to it. " + "Nobody is woken and nobody answers right away: go on with other work. " + retry, true
 }
 
-// isSpawnedSubagentWithActivePrimary reports whether (machine, session) is a spawned subagent on t while at least one
+// A spawned worker's completion counts as progress while another primary is active.
 func (s *Service) isSpawnedSubagentWithActivePrimary(t Todo, machine, session string) bool {
-	if machine != "" && s.devs != nil {
-		machine = s.devs.Canonical(machine)
-	}
-	spawned := false
-	hasActivePrimary := false
-	for _, a := range t.Agents {
-		if a.ReleasedAt != nil || a.DismissedAt != nil {
-			continue
-		}
-		if a.MachineID == machine && a.SessionID == session {
-			if a.Source == sourceSpawned {
-				spawned = true
-			}
-			continue
-		}
-		if a.Source != sourceSpawned {
-			hasActivePrimary = true
-		}
-	}
-	return spawned && hasActivePrimary
+	machine = s.canonical(machine)
+	return spawnedCaller(t, machine, session) && slices.ContainsFunc(t.Agents, func(a TodoAgent) bool {
+		return a.active() && a.Source != sourceSpawned && (a.SessionID != session || a.MachineID != machine)
+	})
 }
 
 // reportNow sends a report to the supervisor of task t as a signal, and shows it in its conversation.
@@ -1511,7 +1495,6 @@ func (s *Service) reportNow(ctx context.Context, t Todo, machine, session, kind,
 	return s.reportNowSignal(ctx, t, machine, session, kind, text, text, evidence, step, steps, now, immediate)
 }
 
-// reportNowSignal is reportNow with the supervision signal's own text: signalText may add what only the supervisor
 func (s *Service) reportNowSignal(ctx context.Context, t Todo, machine, session, kind, text, signalText string, evidence []string, step, steps int, now time.Time, immediate bool, associationPR ...string) (string, error) {
 	current, _ := s.todoNow(t.ID)
 	subagentDone := kind == upReportDone && s.isSpawnedSubagentWithActivePrimary(t, machine, session)
@@ -1520,6 +1503,24 @@ func (s *Service) reportNowSignal(ctx context.Context, t Todo, machine, session,
 		effectiveKind = upReportProgress
 	}
 	done := effectiveKind == upReportDone && (current.Phase != assistantwire.TaskPhaseWaiting || current.WaitState == nil)
+	// A goal continuation can retain the previous wait at turn start. Retire it before waking the supervisor.
+	if done && current.Supervision != nil && current.Supervision.Waits != nil {
+		if _, _, err := s.updateSupervisionGuardedAt(ctx, t.ID, taskapp.MaxTime(now, current.Supervision.UpdatedAt), func(cur Todo) bool {
+			return cur.Phase != assistantwire.TaskPhaseWaiting && !taskRepositoryAgentLinkedAt(cur, machine, session).IsZero() &&
+				!spawnedCaller(cur, machine, session) && !s.currentDecisionCardPending(cur) &&
+				!taskapp.PendingOwnerQuestion(cur.ID, s.pendingQuestions())
+		}, func(v *Supervision) bool {
+			w, work := v.Waits, v.ownerSessionWork(machine, session)
+			if w == nil || work == nil || v.UpdatedAt.After(current.Supervision.UpdatedAt) ||
+				!taskapp.DoneSupersedesOwnerWait(v.State, w.InteractionID, w.At, work.AssignedAt, v.FollowedUpAt, now) {
+				return false
+			}
+			v.Waits = nil
+			return true
+		}); err != nil {
+			return "", err
+		}
+	}
 	if done {
 		s.recordBriefCompletion(ctx, t, briefCompletionReport, now)
 	}

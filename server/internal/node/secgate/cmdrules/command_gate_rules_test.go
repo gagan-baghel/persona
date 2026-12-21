@@ -1,4 +1,4 @@
-package node
+package cmdrules
 
 import (
 	"os"
@@ -11,6 +11,8 @@ import (
 )
 
 func TestCommandGateRulesASTAntiBypass(t *testing.T) {
+	t.Parallel()
+
 	t.Run("deny_and_confirm_use_ANY_semantics_across_compound_and_wrapped_commands", func(t *testing.T) {
 		rules := []proto.CommandGateRule{
 			{
@@ -761,6 +763,8 @@ func TestCommandGateRulesASTAntiBypass(t *testing.T) {
 }
 
 func TestCommandGateRulesPathGlobRedirsAndSymlinkSafety(t *testing.T) {
+	t.Parallel()
+
 	base := t.TempDir()
 	allowedDir := filepath.Join(base, "allowed")
 	prodDir := filepath.Join(base, "prod")
@@ -900,6 +904,8 @@ func TestCommandGateRulesPathGlobRedirsAndSymlinkSafety(t *testing.T) {
 }
 
 func TestCommandGateRuleCacheConcurrentRace(t *testing.T) {
+	t.Parallel()
+
 	ruleSets := [][]proto.CommandGateRule{
 		{
 			{Name: "deny-force", Prefix: []string{"git", "push", "--force"}, Action: proto.CommandGateActionDeny},
@@ -942,6 +948,8 @@ func TestCommandGateRulesPathGlobSymlinkedRulePrefix(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX symlink layout test")
 	}
+	t.Parallel()
+
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

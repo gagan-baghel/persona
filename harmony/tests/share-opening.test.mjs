@@ -464,3 +464,25 @@ test('active address and source observe the returned site across both changes wi
   assert.match(siteText,/Text\(tr\(sharingAddressLabel\(this\.site\)\)\)[\s\S]*?\.id\('sharing\.address\.source'\)/);
   assert.match(siteText,/Text\(this\.site\.origin\)[\s\S]*?\.id\('sharing\.address\.active'\)/);
 });
+
+test('sanitizeShareMarkdown downgrades spaced promoted fences, ignores backtick spans as fences, and sanitizes safe link labels', () => {
+  const spacedMermaid = share.sanitizeShareMarkdown('``` mermaid\ngraph TD\n```\n  ```  persona-view foo\n{}\n```');
+  assert.equal(spacedMermaid, '```text\ngraph TD\n```\n  ```text\n{}\n```');
+
+  const inlineCodeAndHtml = share.sanitizeShareMarkdown(
+    '```code``` <img src=x onerror=alert(1)> [bad](javascript:alert(1))\n<script>alert(2)</script>'
+  );
+  assert.equal(inlineCodeAndHtml.includes('<img'), false);
+  assert.equal(inlineCodeAndHtml.includes('javascript:'), false);
+  assert.equal(inlineCodeAndHtml.includes('<script>'), false);
+  assert.equal(inlineCodeAndHtml.includes('```code```'), true);
+
+  const linkedImg = share.sanitizeShareMarkdown('[![badge](https://tracker.example/pixel.png)](https://example.com)');
+  assert.equal(linkedImg.includes('tracker.example'), false);
+  assert.equal(linkedImg.includes('!['), false);
+  assert.equal(linkedImg.includes('https://example.com'), true);
+
+  const htmlInLink = share.sanitizeShareMarkdown('[<script>x()</script>](https://example.com)');
+  assert.equal(htmlInLink.includes('<script>'), false);
+  assert.equal(htmlInLink.includes('&lt;script&gt;'), true);
+});

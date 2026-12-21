@@ -2256,5 +2256,23 @@ class URLTermTests(unittest.TestCase):
         self.assertEqual(pc.url_term("https://[invalid/api"), "")
 
 
+class ExtensionDirectoryRulesTests(unittest.TestCase):
+    def test_extensions_still_reject_private_words_and_dsns(self):
+        dsn = "https://" + "a1b2c3d4" * 4 + "@sentry.example.invalid"
+        vendor = "open" + "-lark"
+        hits = pc.problems(f"secret-word {dsn}/1 {vendor} {PRIVATE_IP} {PUBLIC_ATTRIBUTION_EMAIL}",
+                           ["secret-word"], emails=False, allow_metadata=True,
+                           banned_names=False, private_ips=False)
+        self.assertEqual(hits, ["secret-word", dsn])
+
+    def test_extension_commit_path_matching(self):
+        for p in ("extensions/foo/main.go", "pluginkit/kit.go", "tools/go.mod",
+                  "catalog/l10n.json", "scripts/extensions/ci.sh",
+                  "schema/extension/author.schema.json"):
+            self.assertTrue(pc.is_extension_commit_path(p), p)
+        for p in ("server/main.go", "scripts/privacy_check.py", "schema/wire/ids.schema.json", "web/src/app.tsx"):
+            self.assertFalse(pc.is_extension_commit_path(p), p)
+
+
 if __name__ == "__main__":
     unittest.main()

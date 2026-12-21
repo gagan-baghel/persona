@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 )
 
@@ -88,4 +89,79 @@ func TestNativeSeedQueueReceipts(t *testing.T) {
 	if err := AddSubmission(t.Context(), call, "thread", "wanted", SteerInput("hello")); err == nil {
 		t.Fatal("accepted another message's receipt")
 	}
+}
+
+func TestSubmissionPendingClientIDAndPaginationBounds(t *testing.T) {
+	t.Run("matches snake_case client_id with trimming and case folding", func(t *testing.T) {
+		call := func(_ context.Context, method string, _ any, result any) error {
+			if method != "thread/queue/list" {
+				t.Fatalf("unexpected %s", method)
+			}
+			return json.Unmarshal([]byte(`{"data":[{"id":"q1","client_id":"  ABC-123  "}]}`), result)
+		}
+		found, err := SubmissionPending(t.Context(), call, "thread", "abc-123")
+		if err != nil || !found {
+			t.Fatalf("SubmissionPending = (%v, %v), want (true, nil)", found, err)
+		}
+	})
+
+	t.Run("empty target id probes first page without matching entries lacking client id", func(t *testing.T) {
+		for _, emptyID := range []string{"", "   "} {
+			pages := 0
+			call := func(_ context.Context, method string, _ any, result any) error {
+				if method != "thread/queue/list" {
+					t.Fatalf("unexpected %s", method)
+				}
+				pages++
+				if pages > 2 {
+					return errors.New("unexpected extra page")
+				}
+				return json.Unmarshal([]byte(`{"data":[{"id":"q1","input":[{"type":"text","text":"local"}]}],"nextCursor":"p2"}`), result)
+			}
+			found, err := SubmissionPending(t.Context(), call, "thread", emptyID)
+			if err != nil || found || pages != 1 {
+				t.Fatalf("SubmissionPending(%q) = (%v, %v) after %d pages, want (false, nil) after 1 page", emptyID, found, err, pages)
+			}
+		}
+	})
+
+	t.Run("rejects repeated nextCursor instead of looping indefinitely", func(t *testing.T) {
+		errLoop := errors.New("unbounded pagination loop")
+		pages := 0
+		call := func(_ context.Context, method string, _ any, result any) error {
+			if method != "thread/queue/list" {
+				t.Fatalf("unexpected %s", method)
+			}
+			pages++
+			if pages > 5 {
+				return errLoop
+			}
+			return json.Unmarshal([]byte(`{"data":[],"nextCursor":"stuck"}`), result)
+		}
+		found, err := SubmissionPending(t.Context(), call, "thread", "wanted")
+		if found || err == nil || errors.Is(err, errLoop) || pages != 2 {
+			t.Fatalf("repeated cursor = (%v, %v) after %d pages, want (false, bounded error) after 2 pages", found, err, pages)
+		}
+	})
+
+	t.Run("stops at codexQueueMaxPages instead of paginating unboundedly", func(t *testing.T) {
+		errLoop := errors.New("unbounded pagination loop")
+		pages := 0
+		call := func(_ context.Context, method string, _ any, result any) error {
+			if method != "thread/queue/list" {
+				t.Fatalf("unexpected %s", method)
+			}
+			pages++
+			if pages > codexQueueMaxPages+5 {
+				return errLoop
+			}
+			reply := fmt.Sprintf(`{"data":[],"nextCursor":"cursor-%d"}`, pages)
+			return json.Unmarshal([]byte(reply), result)
+		}
+		found, err := SubmissionPending(t.Context(), call, "thread", "wanted")
+		if found || err == nil || errors.Is(err, errLoop) || pages != codexQueueMaxPages {
+			t.Fatalf("page limit = (%v, %v) after %d pages, want (false, limit error) after %d pages",
+				found, err, pages, codexQueueMaxPages)
+		}
+	})
 }

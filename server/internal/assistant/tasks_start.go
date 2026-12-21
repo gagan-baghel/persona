@@ -2107,10 +2107,10 @@ func (s *Service) planExecutionHistoryHot(ctx context.Context) ([]*TaskPlan, err
 		func(ctx context.Context, since time.Time) ([]*TaskPlan, error) {
 			return s.planExecutionHistory(ctx, since)
 		},
-		func(p *TaskPlan) time.Time { return p.CreatedAt }, func(p *TaskPlan) string { return p.ID })
+		func(p *TaskPlan) time.Time { return todolist.ActivityTime(p.CreatedAt, p.UpdatedAt) }, func(p *TaskPlan) string { return p.ID })
 }
 
-// planHistoryOnce shares one 30-day, newest-5000 read per sweep and across sweeps until a plan write advances the
+// planHistoryOnce shares one 30-day, newest-5000 activity read per sweep and across sweeps until a plan write advances the
 // process generation. Its plans are read only; a failed read is shared by that sweep and retried by the next closure.
 func (s *Service) planHistoryOnce() func(context.Context) ([]*TaskPlan, error) {
 	var (

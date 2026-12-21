@@ -156,15 +156,10 @@ exclusive on swapPipelineRole(todoId, role) {
     if todoId != "" && role != "" {
         swapping = true
         try {
-            let r = await hub.post("/api/v1/tasks/\(seg(todoId))/pipeline/hot-swap", ["role": role])
+            let r = await hub.post("/api/v1/todos/\(seg(todoId))/pipeline/hot-swap", ["role": roleTag(role)])
             emit("loadPipelines")
-        } catch _ {
-            try {
-                let r2 = await hub.post("/api/v1/todos/\(seg(todoId))/pipeline/hot-swap", ["role": role])
-                emit("loadPipelines")
-            } catch err {
-                error = str(err)
-            }
+        } catch err {
+            error = str(err)
         }
         swapping = false
     }

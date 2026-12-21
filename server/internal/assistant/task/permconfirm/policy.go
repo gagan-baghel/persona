@@ -277,10 +277,17 @@ func ValidateTaskPermissionStart(p *assistantwire.TaskPermissionPreview, readonl
 		return nil
 	}
 	if readonly || r.Capability == "readonly" || r.LegacyMode != permission ||
-		!SupportsConfirmedMode(machineEngine, r, fit, permission) && !(ownerConfirmed(*p) && fit.SupportsPermissionMode(permission)) {
+		!SupportsConfirmedMode(machineEngine, r, fit, permission) && !(ownerConfirmed(*p) && fit.SupportsPermissionMode(permission)) ||
+		ownerConfirmed(*p) && overWorkspaceCeiling(permission, capability, r) {
 		return ErrExecutionPermissionChanged
 	}
 	return nil
+}
+
+// overWorkspaceCeiling says mode needs more than a workspace ceiling the task or its resolved launch has: the owner's
+// confirmation of an unverified row never lifts the ceiling, as a verified row leaves such a mode out of its choices.
+func overWorkspaceCeiling(mode, capability string, r assistantwire.ResolvedLaunchWire) bool {
+	return (capability == "workspace" || r.Capability == "workspace") && dispatchcap.ModeRequiredCeiling(mode) == "full"
 }
 
 // MatchesWorkerMode checks a node observation against a confirmed launch.

@@ -155,7 +155,7 @@ export const register: Register = on => {
           ? activeTurn.session
           : await $.session.id().catch(() => '')
       if (session !== '') activeTurn = { session, turnId: e.turnId }
-      if (override !== undefined) {
+      if (override !== undefined && session !== '') {
         const sessionModel = override.model !== undefined ? await $.session.model().catch(() => undefined) : undefined
         const applied = applyStepOverride(e, override, session, sessionModel)
         override = applied.nextOverride
@@ -656,24 +656,26 @@ async function run(
     }
     const receivedAt = await $.clock.now().catch(() => undefined)
     if (!current()) return
-    if (revision === wakeRevision) updatePermissionAuth(sock, session, answer, receivedAt)
+    const fresh = revision === wakeRevision
+    if (fresh) updatePermissionAuth(sock, session, answer, receivedAt)
     const now = answer.kind === 'messages'
-    if (now !== reachable) {
+    if (fresh && now !== reachable) {
       reachable = now
       $.ui.log(now ? 'Persona node reached' : `Persona node not reachable (${answer.kind})`, { to: 'debug' })
     }
     if (answer.kind !== 'messages') {
+      if (!fresh) return
       backoff = answer.kind === 'refused' ? answer.retryMs : nextBackoff(backoff)
       if (waitMs === POLL_WAIT_MS) await sleep($, backoff)
       return
     }
-    backoff = 0
+    if (fresh) backoff = 0
     if (answer.interrupt !== undefined) {
       await applyInterrupt($, sock, session, answer.interrupt, getActiveTurn, clearActiveTurn)
     }
     if (answer.settings !== undefined) await applySettings($, sock, session, answer.settings, onSettings)
     for (const m of answer.messages) await deliver($, sock, session, m)
-    if (waitMs === POLL_WAIT_MS && answer.retryMs > 0) await sleep($, answer.retryMs)
+    if (fresh && waitMs === POLL_WAIT_MS && answer.retryMs > 0) await sleep($, answer.retryMs)
   }
   setWakePoll(() => {
     // A response from the previous hook state can still carry messages, but its authorization is stale.

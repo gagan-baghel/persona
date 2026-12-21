@@ -1477,3 +1477,45 @@ test('session.start forwards image-only initial prompts and permission prompts f
   assert.deepEqual(f.node.asked[0].tool_input, { command: 'ls -la /tmp' })
   await f.done()
 })
+
+test('watch/cursor, item, image, modes, and send discover on-disk conversations lazily without a prior listSessions scan', async (t) => {
+  const logs = []
+  const f = await fixture(t, { log: (m) => logs.push(m) })
+  const { dir } = await nativeSummary(f)
+  const transcript = [
+    { method: 'session/update', params: { update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'hello from disk' } } } },
+    { method: 'session/update', params: { update: { sessionUpdate: 'user_message_chunk', content: { type: 'image', mimeType: 'image/png', data: 'aGVsbG8=' } } } },
+  ].map((line) => JSON.stringify(line)).join('\n') + '\n'
+  await writeFile(join(dir, 'updates.jsonl'), transcript)
+
+  // Each RPC must independently discover the on-disk session when the in-memory map is cold.
+  f.runtime.sessions.clear()
+  await f.node.peer.call('session.watch', { session_id: ID, since_seq: 0 })
+  assert.equal(f.runtime.sessions.has(ID), true, 'session.watch cursor lookup must discover on-disk session')
+  assert.equal(logs.some((m) => m.includes('catch up')), false, `unexpected watch catch-up error: ${logs.join('; ')}`)
+  await f.node.peer.call('session.unwatch', { session_id: ID })
+
+  f.runtime.sessions.clear()
+  const it = await f.node.peer.call('session.item', { session_id: ID, item_id: '1#0' })
+  assert.equal(it.text, 'hello from disk')
+
+  f.runtime.sessions.clear()
+  const img = await f.node.peer.call('session.image', { session_id: ID, item_id: '2#0' })
+  assert.equal(img.mime, 'image/png')
+  assert.equal(img.data, 'aGVsbG8=')
+
+  f.runtime.sessions.clear()
+  await f.node.peer.call('session.modes', { session_id: ID, permission_mode: 'acceptEdits' })
+  assert.equal(f.runtime.sessions.get(ID)?.mode, 'acceptEdits')
+
+  f.runtime.sessions.clear()
+  await f.send('follow up after restart')
+  await until('lazy-discovered send prompt dispatched', () => f.acp.prompts.length === 1)
+  assert.equal(f.acp.prompts[0].params.sessionId, RAW)
+  await f.done()
+
+  await assert.rejects(
+    f.node.peer.call('session.send', { session_id: 'grok-chat-00000000-0000-4000-8000-000000000000', text: 'missing' }),
+    /unavailable|not_found/,
+  )
+})

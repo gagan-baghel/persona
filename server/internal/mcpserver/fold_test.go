@@ -1595,3 +1595,41 @@ func TestFoldSearchUsesCurrentSessionGrants(t *testing.T) {
 		t.Fatalf("permitted tool refused: %+v", route)
 	}
 }
+
+func TestFoldDirectionGet(t *testing.T) {
+	t.Setenv("PERSONA_ASSISTANT", "1")
+	const name = "direction_get"
+	tools := prompts.WireTools([]string{name}, false)
+	for _, scene := range []toolfold.Scene{toolfold.SceneMain, toolfold.SceneLeader} {
+		plan := toolfold.Decide(toolfold.NewInput(scene, []string{name}, toolfold.WithFolding(true)))
+		if !plan.DeferAt(0) {
+			t.Fatalf("%v lists %s eagerly", scene, name)
+		}
+		tools[0].DeferLoading = plan.DeferAt(0)
+	}
+	rec := installFoldRecorder(t, foldReplyBody(t, "r", true, tools), nil)
+	invoke := func(tool string, args any) string {
+		t.Helper()
+		result, err := handle(t.Context(), "test", foldCallRequest(t, tool, args))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, failed := foldResultText(t, result)
+		if failed {
+			t.Fatal(text)
+		}
+		return text
+	}
+	if text := invoke(foldSearchTool, map[string]any{"names": []string{name}}); !strings.Contains(text, name) || !strings.Contains(text, `"id"`) {
+		t.Fatal(text)
+	}
+	invoke(foldCallTool, map[string]any{"name": name, "arguments": map[string]string{"id": "dir-a"}})
+	calls := rec.callRequests()
+	if len(calls) != 1 || calls[0]["name"] != name {
+		t.Fatal(calls)
+	}
+	raw, _ := json.Marshal(calls[0]["args"])
+	if string(raw) != `{"id":"dir-a"}` {
+		t.Fatalf("arguments: %s", raw)
+	}
+}

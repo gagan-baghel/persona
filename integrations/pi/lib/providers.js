@@ -89,6 +89,10 @@ export function piAgentDir(env = process.env) {
   return dir || join(homedir(), '.pi', 'agent')
 }
 
+function settingsNameDefaultModel(s) {
+  return !!(s && typeof s === 'object' && !Array.isArray(s) && (s.defaultProvider || s.defaultModel))
+}
+
 /**
  * What the user configured in pi themselves: the provider ids of their models.json (only the ids are read) and
  * whether their settings (global or the project's) name a default model or provider.
@@ -96,8 +100,7 @@ export function piAgentDir(env = process.env) {
 export function userPiConfig({ agentDir = piAgentDir(), cwd = process.cwd() } = {}) {
   const models = readJSON(join(agentDir, 'models.json'))
   const providers = new Set(models?.providers && typeof models.providers === 'object' && !Array.isArray(models.providers) ? Object.keys(models.providers) : [])
-  const names = (s) => !!(s && typeof s === 'object' && !Array.isArray(s) && (s.defaultProvider || s.defaultModel))
-  const defaultModel = names(readJSON(join(agentDir, 'settings.json'))) || names(readJSON(join(cwd, '.pi', 'settings.json')))
+  const defaultModel = settingsNameDefaultModel(readJSON(join(agentDir, 'settings.json'))) || settingsNameDefaultModel(readJSON(join(cwd, '.pi', 'settings.json')))
   return { providers, defaultModel }
 }
 
@@ -166,20 +169,36 @@ function sessionHasHistory(ctx) {
   }
 }
 
+function sessionProjectHasDefault(ctx) {
+  let cwd = ''
+  try { cwd = ctx?.sessionManager?.getCwd?.() || '' } catch {}
+  if (typeof cwd !== 'string' || !cwd.trim()) return false
+  return settingsNameDefaultModel(readJSON(join(cwd, '.pi', 'settings.json')))
+}
+
 /**
  * At a new session's start: Persona's Agents model when the user picked none (settings, command line) and pi has no
  * usable model of the user's own selected. Returns whether it switched.
  */
 export async function applyPersonaDefault(pi, ctx, answer, registered, { user, argv = process.argv } = {}) {
   const def = answer?.default
-  if (!def || !registered.includes(def.provider) || user.defaultModel || argvPicksModel(argv) || sessionHasHistory(ctx)) return false
+  if (!def || !registered.includes(def.provider) || user.defaultModel || sessionProjectHasDefault(ctx) || argvPicksModel(argv) || sessionHasHistory(ctx)) return false
   const current = ctx.model
   if (current && !String(current.provider || '').startsWith('persona-')) {
     let own = false
     try { own = !!ctx.modelRegistry?.hasConfiguredAuth?.(current) } catch {}
     if (own) return false // the user's own provider, signed in: theirs
   }
-  if (current?.provider === def.provider && current?.id === def.model) return false
+  if (current?.provider === def.provider && current?.id === def.model) {
+    const currentEffort = pi.getThinkingLevel?.() ?? ctx.thinkingLevel
+    if (EFFORTS.includes(def.effort) && currentEffort !== def.effort && typeof pi.setThinkingLevel === 'function') {
+      try {
+        pi.setThinkingLevel(def.effort)
+        return true
+      } catch {}
+    }
+    return false
+  }
   const model = ctx.modelRegistry?.find?.(def.provider, def.model)
   if (!model) return false
   const ok = await pi.setModel(model)

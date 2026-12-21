@@ -497,6 +497,7 @@ function SinglePipelineCard({
   const active = rp.state === "running" || rp.state === "rework";
   const currentStage = rp.stages[rp.current];
   const parallelCurrent = (currentStage?.verify_seats?.length ?? 0) > 1;
+  const hasParallelSeats = (currentStage?.verify_seats?.length ?? 0) > 0;
   const total = rp.total || rp.stages.length;
   const stepNum = Math.min(total, Math.max(1, rp.current + 1));
 
@@ -610,7 +611,7 @@ function SinglePipelineCard({
             tone="secondary"
             size="sm"
             icon="arrowLeftRight"
-            disabled={busy || parallelCurrent}
+            disabled={busy || hasParallelSeats}
             onClick={openSwap}
             testId="pipeline-dock-swap"
           >

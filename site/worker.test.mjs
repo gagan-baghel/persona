@@ -374,6 +374,64 @@ test("/dl/*.gz GET ignores non-HTTP-date If-Unmodified-Since when classifying un
   }
 });
 
+test("/dl/* emits Last-Modified from R2 uploaded timestamp for caching and If-Range round-trips", async () => {
+  const uploadedSubSec = new Date("2026-12-01T12:00:00.789Z");
+  const expected = "Tue, 01 Dec 2026 12:00:00 GMT";
+  const DL = bucket({ "a/x.gz": "0123456789", "release/v1/x.gz": "abcdefghij" }, uploadedSubSec);
+  const env = { ASSETS: dlAssets("a"), DL };
+
+  // GET 200 on both slot and versioned paths emits IMF-fixdate Last-Modified truncated to whole seconds.
+  for (const path of ["/dl/x.gz", "/dl/v1/x.gz"]) {
+    const r = await worker.fetch(new Request(`https://site.example${path}`), env);
+    assert.equal(r.status, 200, path);
+    assert.equal(r.headers.get("last-modified"), expected, path);
+  }
+
+  // Emitted Last-Modified round-trips directly into If-Range (206) and HEAD If-Modified-Since (304).
+  const initial = await worker.fetch(new Request("https://site.example/dl/x.gz"), env);
+  const lastModified = initial.headers.get("last-modified");
+  assert.equal(lastModified, expected);
+
+  const partial = await worker.fetch(new Request("https://site.example/dl/x.gz", {
+    headers: { range: "bytes=4-", "if-range": lastModified },
+  }), env);
+  assert.equal(partial.status, 206);
+  assert.equal(partial.headers.get("last-modified"), expected);
+  assert.equal(await partial.text(), "456789");
+
+  const head200 = await worker.fetch(new Request("https://site.example/dl/x.gz", { method: "HEAD" }), env);
+  assert.equal(head200.status, 200);
+  assert.equal(head200.headers.get("last-modified"), expected);
+
+  const head304 = await worker.fetch(new Request("https://site.example/dl/x.gz", {
+    method: "HEAD",
+    headers: { "if-modified-since": lastModified },
+  }), env);
+  assert.equal(head304.status, 304);
+  assert.equal(head304.headers.get("last-modified"), expected);
+
+  const range416 = await worker.fetch(new Request("https://site.example/dl/x.gz", {
+    headers: { range: "bytes=99-" },
+  }), env);
+  assert.equal(range416.status, 416);
+  assert.equal(range416.headers.get("last-modified"), expected);
+
+  // Conditional GET 304 and 412 responses also carry Last-Modified per RFC 9110 §15.4.5.
+  const exactDL = bucket({ "a/x.gz": "0123456789" }, new Date("2026-12-01T12:00:00Z"));
+  const exactEnv = { ASSETS: dlAssets("a"), DL: exactDL };
+  const get304 = await worker.fetch(new Request("https://site.example/dl/x.gz", {
+    headers: { "if-modified-since": expected },
+  }), exactEnv);
+  assert.equal(get304.status, 304);
+  assert.equal(get304.headers.get("last-modified"), expected);
+
+  const get412 = await worker.fetch(new Request("https://site.example/dl/x.gz", {
+    headers: { "if-unmodified-since": "Mon, 30 Nov 2026 00:00:00 GMT" },
+  }), exactEnv);
+  assert.equal(get412.status, 412);
+  assert.equal(get412.headers.get("last-modified"), expected);
+});
+
 test("/relay/* returns 503 on invalid RELAY_ORIGIN and 502 on upstream fetch failure", async () => {
   for (const origin of ["not a url", "javascript:alert(1)"]) {
     const r = await worker.fetch(new Request("https://site.example/relay/v1/health"), {

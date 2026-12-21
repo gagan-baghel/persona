@@ -34,6 +34,7 @@ async function fixture(t) {
   const current = structuredClone(cursor)
   const terminals = [current]
   const sends = []
+  let onGet = params => terminals.find(terminal => terminal.address === params.terminal)
   let onSend = async () => {}
   let screen = readyScreen
   let canCancel = true
@@ -41,7 +42,7 @@ async function fixture(t) {
     async onRequest(method, params) {
       switch (method) {
       case 'terminal.list': return { terminals }
-      case 'terminal.get': return terminals.find(terminal => terminal.address === params.terminal)
+      case 'terminal.get': return onGet(params)
       case 'terminal.read':
         assert.equal(params.lines, 0)
         return screen
@@ -68,6 +69,7 @@ async function fixture(t) {
   })
   return {
     root, path, current, terminals, sends,
+    setGet: fn => { onGet = fn },
     setSend: fn => { onSend = fn },
     setScreen: value => { screen = value },
     setCanCancel: value => { canCancel = value },
@@ -243,4 +245,39 @@ test('ignores stale unbound terminal labels when another terminal holds the live
   })
   assert.equal((await terminal.available()).size, 0)
   await assert.rejects(terminal.find(id), { code: 'cursor_terminal_ambiguous' })
+})
+
+test('ignores a terminal that vanishes between terminal.list and terminal.get while failing closed on other errors', async t => {
+  const f = await fixture(t)
+  const terminal = cursorHerdrCoreTerminal(f.path)
+  await runHook(f.path, 'sessionStart', id)
+
+  // Place a closing terminal ahead of the live one in terminal.list.
+  f.terminals.unshift({
+    address: 't0', state: 'live', created_ms: 50, pid: 300, keep: false,
+    foreground: { name: 'node', argv: ['/bin/cursor-agent'], pid: 300, cwd: '/work/project' },
+    status: { app: 'cursor', state: 'idle' },
+    labels: { [cursorCoreLabel]: `${id}:50:300` },
+  })
+
+  for (const kind of ['not_found', 'finished']) {
+    f.setGet(params => {
+      if (params.terminal === 't0') throw new RpcError('terminal gone', 'core', { kind })
+      return f.terminals.find(entry => entry.address === params.terminal)
+    })
+    assert.equal((await terminal.available()).get('cursor-cli-' + id), 'native', `available() ignores ${kind} candidate`)
+    assert.deepEqual(
+      await terminal.find(id),
+      { address: 't1', nativeId: id, createdMs: 100, pid: 200 },
+      `find() ignores ${kind} candidate and returns live terminal`,
+    )
+  }
+
+  // Non-gone RPC errors must still fail closed rather than assuming the other terminal is unbound.
+  f.setGet(params => {
+    if (params.terminal === 't0') throw new RpcError('temporary Core failure', 'core', { kind: 'internal' })
+    return f.terminals.find(entry => entry.address === params.terminal)
+  })
+  assert.equal((await terminal.available()).size, 0)
+  await assert.rejects(terminal.find(id), { code: 'cursor_terminal_unavailable' })
 })

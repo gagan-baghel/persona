@@ -470,4 +470,32 @@ process.exit(2)
   }
 })
 
+test('normalizeModels splits colon- and slash-qualified IDs without duplicating providers and populates windows and default matching', () => {
+  const res = normalizeModels([
+    { id: 'openai:gpt-5', name: 'GPT-5', limit: { context: 400000 } },
+    { id: 'anthropic/claude-sonnet-4-6', name: 'Claude Sonnet 4.6', limit: { context: 200000 } },
+    { providerID: 'google', id: 'google:gemini-2.5-pro', name: 'Gemini 2.5 Pro', limit: { context: 1000000 } },
+    { providerID: 'ollama', id: 'llama3:8b', name: 'Llama 3 8B', limit: { context: 8192 } },
+  ], 'claude-sonnet-4-6')
+
+  assert.deepEqual(res.models.map((m) => m.id), [
+    'anthropic/claude-sonnet-4-6',
+    'openai/gpt-5',
+    'google/gemini-2.5-pro',
+    'ollama/llama3:8b',
+  ])
+  assert.equal(res.models[0].default, true)
+  assert.equal(res.defaultModel, 'anthropic/claude-sonnet-4-6')
+  assert.equal(res.explicitDefault, 'anthropic/claude-sonnet-4-6')
+
+  assert.equal(res.windows.get('openai\0gpt-5'), 400000)
+  assert.equal(res.windows.get('openai/gpt-5'), 400000)
+  assert.equal(res.windows.get('gpt-5'), 400000)
+  assert.equal(res.windows.get('anthropic\0claude-sonnet-4-6'), 200000)
+  assert.equal(res.windows.get('claude-sonnet-4-6'), 200000)
+  assert.equal(res.windows.get('google\0gemini-2.5-pro'), 1000000)
+  assert.equal(res.windows.get('ollama\0llama3:8b'), 8192)
+})
+
+
 

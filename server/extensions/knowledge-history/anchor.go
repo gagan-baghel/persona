@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/history"
@@ -1918,14 +1919,15 @@ func (d *historyDriver) unreadableHits(ctx context.Context, e Assets, w historyW
 		if err != nil || !known[p] {
 			continue
 		}
+		m := anchorMessage(a)
+		reacted := w.need.Mine && historyOwnerReacted(m)
 		mine, ok := historyAnchorKind(a, w.need)
-		if !ok {
+		if !ok && !reacted {
 			continue
 		}
-		m := anchorMessage(a)
 		mine = mine || w.need.Mine && m.Mine
 		mention := w.need.Mentions && !(w.chat.Bot && w.need.IgnoreBotSenders) && rules.Mention(m)
-		if m.At.Before(cut) || (!mine && !mention) {
+		if m.At.Before(cut) || (!mine && !mention && !reacted) {
 			continue
 		}
 		key := historyKey(m)
@@ -1951,6 +1953,15 @@ func anchorMessage(a history.HistoryAnchor) history.SourceMessage {
 		m.Mentioned = true
 	}
 	return m
+}
+
+func historyOwnerReacted(m history.SourceMessage) bool {
+	for _, r := range m.Reactions {
+		if r.Mine && strings.TrimSpace(r.Key) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // refreshAnchorHits preserves the legacy search-only path for unreadable chats.
@@ -2019,14 +2030,15 @@ func (d *historyDriver) refreshAnchorHits(ctx context.Context, e Assets, w histo
 		if a.Chat != w.chat.ID || a.Message == nil || !positions[a.Position] || !a.At.IsZero() && a.At.Before(cut) {
 			continue
 		}
+		m := anchorMessage(a)
+		reacted := w.need.Mine && historyOwnerReacted(m)
 		mine, ok := historyAnchorKind(a, w.need)
-		if !ok {
+		if !ok && !reacted {
 			continue
 		}
-		m := anchorMessage(a)
 		mine = mine || w.need.Mine && m.Mine
 		mention := w.need.Mentions && !(w.chat.Bot && w.need.IgnoreBotSenders) && rules.Mention(m)
-		if m.At.Before(cut) || (!mine && !mention) {
+		if m.At.Before(cut) || (!mine && !mention && !reacted) {
 			continue
 		}
 		// Duplicate hits may carry the same message at multiple positions.

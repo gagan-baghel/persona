@@ -207,3 +207,56 @@ test('pendingAsks keeps asks emitted after an earlier pause or interrupt and ign
   assert.deepEqual(pendingAsks(afterThreadIdle, TOOLS), [])
 })
 
+test('logStatus transitions requires_action from waiting to working once all blocking asks are answered', () => {
+  const pausedOne = [
+    { id: 't1', type: 'agent.tool_use', name: 'bash', input: { command: 'ls' }, evaluated_permission: 'ask' },
+    { type: 'session.status_idle', stop_reason: { type: 'requires_action', event_ids: ['t1'] } },
+  ]
+  assert.equal(logStatus(pausedOne), 'waiting')
+  assert.equal(
+    logStatus([...pausedOne, { type: 'user.tool_confirmation', tool_use_id: 't1', result: 'allow' }]),
+    'working',
+    'answering the sole permission ask must clear waiting before session.status_running arrives',
+  )
+  assert.equal(
+    logStatus([...pausedOne, { type: 'user.tool_result', tool_use_id: 't1', content: 'ok' }]),
+    'working',
+    'self-hosted user.tool_result must clear waiting before session.status_running arrives',
+  )
+
+  const pausedCustom = [
+    { id: 'q1', type: 'agent.custom_tool_use', name: 'AskQuestion', input: { question: 'Proceed?' } },
+    { type: 'session.status_idle', stop_reason: { type: 'requires_action', event_ids: ['q1'] } },
+  ]
+  assert.equal(
+    logStatus([...pausedCustom, { type: 'user.custom_tool_result', custom_tool_use_id: 'q1', content: 'yes' }]),
+    'working',
+    'answering the sole custom tool ask must clear waiting before session.status_running arrives',
+  )
+
+  // Multiple blocking event_ids: stay waiting until EVERY blocking ask has an answer.
+  const pausedTwo = [
+    { id: 't1', type: 'agent.tool_use', name: 'bash', input: { command: 'ls' }, evaluated_permission: 'ask' },
+    { id: 'c1', type: 'agent.custom_tool_use', name: 'generate_video', input: {} },
+    { type: 'session.status_idle', stop_reason: { type: 'requires_action', event_ids: ['t1', 'c1'] } },
+  ]
+  assert.equal(
+    logStatus([...pausedTwo, { type: 'user.tool_confirmation', tool_use_id: 't1', result: 'allow' }]),
+    'waiting',
+    'answering only one of two blocking event_ids must stay waiting',
+  )
+  assert.equal(
+    logStatus([
+      ...pausedTwo,
+      { type: 'user.tool_confirmation', tool_use_id: 't1', result: 'allow' },
+      { type: 'user.custom_tool_result', custom_tool_use_id: 'c1', content: 'done' },
+    ]),
+    'working',
+    'answering all blocking event_ids must transition to working',
+  )
+
+  // Interrupt without server end_turn must keep waiting so session.interrupt waits for end_turn.
+  assert.equal(logStatus([...pausedOne, { type: 'user.interrupt' }]), 'waiting')
+})
+
+

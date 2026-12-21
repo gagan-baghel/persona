@@ -696,23 +696,46 @@ func (s *Service) autopullGroupActive(g admissionline.GroupCap, sessionsByMachin
 	if m.Empty() {
 		return 0
 	}
-	var tasks [][]autopull.LinkedAgent
+	type linked struct {
+		id     string
+		agents []TodoAgent
+	}
+	var open []linked
 	s.todos.mu.RLock()
 	for _, t := range s.todos.todos {
 		if t == nil || t.DoneAt != nil || t.Cancelled() || directionIdle(t) {
 			continue
 		}
-		var agents []autopull.LinkedAgent
+		var agents []TodoAgent
 		for _, a := range t.Agents {
 			if a.active() {
-				agents = append(agents, autopull.Link(a.MachineID, a.SessionID))
+				agents = append(agents, a)
 			}
+		}
+		if len(agents) > 0 {
+			open = append(open, linked{t.ID, agents})
+		}
+	}
+	s.todos.mu.RUnlock()
+
+	// As in groupCountLocked, a pool group leaves out work another pool started (pool_owners.go).
+	var tasks [][]autopull.LinkedAgent
+	for _, t := range open {
+		owner := ""
+		if g.Pool() != "" {
+			owner = s.todoPool(t.id)
+		}
+		var agents []autopull.LinkedAgent
+		for _, a := range t.agents {
+			if g.Pool() != "" && !m.AllowsOwner(cmp.Or(owner, s.sessionOwnerPool(s.canonical(a.MachineID), a.SessionID))) {
+				continue
+			}
+			agents = append(agents, autopull.Link(a.MachineID, a.SessionID))
 		}
 		if len(agents) > 0 {
 			tasks = append(tasks, agents)
 		}
 	}
-	s.todos.mu.RUnlock()
 
 	return autopull.GroupActive(tasks, m, sessionsByMachine, sessionReadOK, s.canonical, func(machine, id string) (string, bool) {
 		row := s.fleetPrevious(machine)[id]

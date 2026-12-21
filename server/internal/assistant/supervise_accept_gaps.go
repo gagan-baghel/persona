@@ -184,7 +184,7 @@ func (s *Service) acceptLandingGuards(ctx context.Context, t Todo, a taskReviewA
 		return acceptlanding.NewReviewFacts(t.ID, brief.Goal, brief.CompletionModeNow).Delivery(t.PRURL, a.Link, links, checks).Review(a.Note, a.Reason, a.DeferredScope, a.FollowUpTodoID).Turn(rep, items, code, ciPRURL.MatchString, repository.OtherReviewLink, clip)
 	}
 	if !readonly && on(cfg.AcceptGoalLandingCheck) {
-		if err := acceptlanding.G1Refusal(facts("", nil, false), true); err != nil {
+		if err := acceptlanding.G1Refusal(facts("", nil, false).Code(func() bool { return s.codeDelivery(ctx, t) }), true); err != nil {
 			return err
 		}
 	}

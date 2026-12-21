@@ -84,6 +84,7 @@ export class PaseoClient extends EventEmitter {
   stop() {
     this.stopped = true
     this.epoch++
+    this.lastError = ''
     clearTimeout(this.retryTimer)
     this.clearTimers?.()
     this.clearTimers = undefined
@@ -96,6 +97,7 @@ export class PaseoClient extends EventEmitter {
   async connect() {
     if (this.stopped) return
     const gen = ++this.epoch
+    this.lastError = ''
     const { target, listen, running } = daemonTarget(this.home)
     if (!target) {
       return this.again(running ? `Paseo in ${this.home} is starting (no address in its paseo.pid yet)` : `Paseo is not running (no paseo.pid in ${this.home})`, running)

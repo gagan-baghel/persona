@@ -115,11 +115,19 @@ func TestSharedPlanHistoryChecksExactBindings(t *testing.T) {
 	if !errors.Is(err, errTaskNotInPlan) || plan != nil {
 		t.Fatalf("truncated assignment error = %v; want the exact duplicate check", err)
 	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	recent := db.TaskPlanRow{ID: "recent", Conversation: "previous-owner", State: planStarted, CreatedAt: now.Add(-31 * 24 * time.Hour),
+		UpdatedAt: now, Tasks: marshalPlanTasks([]PlanTask{{TodoID: "recent"}})}
+	store.plans["recent"] = recent
+	todo = Todo{ID: "recent", PlanID: "recent", Origin: "current-owner", CreatedAt: now}
+	plan, index, err = service.currentPlanAssignmentIn(t.Context(), todo, service.planHistoryOnce())
+	if err != nil || index != 0 || plan == nil || plan.ID != "recent" {
+		t.Fatalf("recent assignment at %d (%v); want the recently active old plan", index, err)
+	}
 }
 
 // Plan-less direction pieces use the plan task's exact to-do binding for retries and remedies.
 
-// recoveryStore is a task recovery database for backend "database", no store for "memory".
 func recoveryStore(t *testing.T, backend string) Store {
 	if backend == "database" {
 		return taskRecoveryDatabase(t)
@@ -127,7 +135,6 @@ func recoveryStore(t *testing.T, backend string) Store {
 	return nil
 }
 
-// failedDirectionTodoStart creates a plan-less direction piece whose agent start failed.
 func failedDirectionTodoStart(t *testing.T, e *threadEnv, failure error) (Todo, *TaskPlan) {
 	t.Helper()
 	ctx := context.Background()
@@ -209,7 +216,6 @@ func TestDirectionTodoFailedStartRetriesCurrentAssignment(t *testing.T) {
 						return err == nil && p.Tasks[0].Start != nil && p.Tasks[0].Start.State == remedyStarted && p.Tasks[0].Start.Attempt == 1
 					})
 				}
-				// Retrying an open to-do continues it without starting another agent.
 				if w := e.do(http.MethodPost, "/api/v1/todos/"+piece.ID+"/retry", ""); w.Code != http.StatusOK {
 					t.Fatalf("HTTP retry of an open to-do: %d %s", w.Code, w.Body.String())
 				}
@@ -233,7 +239,6 @@ func TestDirectionTodoWithoutAssignmentStaysNotRetryable(t *testing.T) {
 				return err
 			}
 			piece, plan := failedDirectionTodoStart(t, e, context.DeadlineExceeded)
-			// No started plan currently binds this to-do.
 			if err := e.s.patchPlanTask(ctx, plan.ID, 0, func(task *PlanTask) { task.TodoID = "" }); err != nil {
 				t.Fatal(err)
 			}
@@ -250,7 +255,6 @@ func TestDirectionTodoWithoutAssignmentStaysNotRetryable(t *testing.T) {
 				t.Fatalf("retryTask with no binding: %v", err)
 			}
 
-			// A to-do no conversation opened (the user's own) is nobody's task to start again, even with a binding.
 			if _, err := runJSON(t, e.s, "m1", "todo_create", map[string]any{"title": "Buy milk"}); err != nil {
 				t.Fatal(err)
 			}
@@ -279,7 +283,6 @@ func TestDirectionTodoWithoutAssignmentStaysNotRetryable(t *testing.T) {
 	}
 }
 
-// Two started plans binding one plan-less to-do fail closed rather than guessing an owner.
 func TestDirectionTodoAmbiguousAssignmentStaysNotRetryable(t *testing.T) {
 	shortTaskStartAdopt(t)
 	for _, backend := range []string{"memory", "database"} {
@@ -310,8 +313,6 @@ func TestDirectionTodoAmbiguousAssignmentStaysNotRetryable(t *testing.T) {
 	}
 }
 
-// A piece of a direction whose agent's new tab stopped on a question is remedied, and the supervisor's sweep gives
-// the start up once the computer no longer keeps the tab, as it does any task's.
 func TestDirectionTodoRemedyExpiresWithItsTab(t *testing.T) {
 	for _, backend := range []string{"memory", "database"} {
 		t.Run(backend, func(t *testing.T) {
@@ -345,7 +346,6 @@ func TestRemedyWatchSharesTheSweepsPlanHistoryRead(t *testing.T) {
 		t.Run(backend, func(t *testing.T) {
 			base := recoveryStore(t, backend)
 			s, f := newQuietServiceOn(t, base)
-			// Hold the supervision digests: their messages also resolve plans, which is not what this sweep measures.
 			s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
 			ctx := context.Background()
 			setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead1"} })

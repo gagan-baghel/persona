@@ -157,3 +157,81 @@ func TestPeerCallOversizedFrameKeepsConnectionAlive(t *testing.T) {
 		t.Fatalf("follow-up call after oversized frame failed: res=%+v err=%v", after, err)
 	}
 }
+
+func TestPeerOversizedOrUnencodableHandlerReplySendsRPCErrorAndKeepsConnectionAlive(t *testing.T) {
+	c1, c2 := net.Pipe()
+	t.Cleanup(func() {
+		_ = c1.Close()
+		_ = c2.Close()
+	})
+
+	server := newPeer(c2, "s", 256, func(_ context.Context, method string, params json.RawMessage) (any, error) {
+		switch method {
+		case "oversized_result":
+			return pingResult{Echo: strings.Repeat("x", 512)}, nil
+		case "oversized_error":
+			return nil, NewRPCError(ErrCodeInternal, strings.Repeat("e", 512), nil)
+		case "unencodable_error":
+			return nil, NewRPCError(ErrCodeInternal, "bad data", json.RawMessage("{invalid"))
+		case "echo":
+			var req pingRequest
+			if err := json.Unmarshal(params, &req); err != nil {
+				return nil, err
+			}
+			return pingResult{Echo: req.Value}, nil
+		default:
+			return nil, NewRPCError(ErrCodeUnsupported, "unknown method", nil)
+		}
+	}, nil)
+	server.start()
+	t.Cleanup(func() {
+		server.close(ErrClosed)
+		server.waitHandlers()
+	})
+
+	client := newPeer(c1, "c", 256, nil, nil)
+	client.start()
+	t.Cleanup(func() {
+		client.close(ErrClosed)
+		client.waitHandlers()
+	})
+
+	for _, tc := range []struct {
+		method  string
+		wantSub string
+	}{
+		{method: "oversized_result", wantSub: "exceeds"},
+		{method: "oversized_error", wantSub: "exceeds"},
+		{method: "unencodable_error", wantSub: "invalid character"},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			callCtx, cancel := context.WithTimeout(testCtx(t), 200*time.Millisecond)
+			defer cancel()
+
+			var out pingResult
+			err := client.call(callCtx, tc.method, map[string]any{}, &out)
+			if err == nil {
+				t.Fatalf("%s: expected RPC error, got nil", tc.method)
+			}
+			var rpcErr *RPCError
+			if !errors.As(err, &rpcErr) {
+				t.Fatalf("%s: expected *RPCError, got %T (%v)", tc.method, err, err)
+			}
+			if rpcErr.Code != ErrCodeInternal {
+				t.Fatalf("%s: rpc error code = %q, want %q", tc.method, rpcErr.Code, ErrCodeInternal)
+			}
+			if !strings.Contains(rpcErr.Message, tc.wantSub) {
+				t.Fatalf("%s: rpc error message = %q, want substring %q", tc.method, rpcErr.Message, tc.wantSub)
+			}
+		})
+	}
+
+	if client.isClosed() || server.isClosed() {
+		t.Fatalf("peer closed after oversized/unencodable handler replies (client=%v server=%v)", client.isClosed(), server.isClosed())
+	}
+
+	var after pingResult
+	if err := client.call(testCtx(t), "echo", pingRequest{Value: "alive"}, &after); err != nil || after.Echo != "alive" {
+		t.Fatalf("follow-up echo after failed replies failed: res=%+v err=%v", after, err)
+	}
+}

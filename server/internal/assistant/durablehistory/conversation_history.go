@@ -298,8 +298,8 @@ type historyHandoffAnswer struct {
 }
 
 // backgroundPendingIDs resolves the O(1) active-card set for a background fold from the root-injected fleet
-// enumeration. An explicit set already on the params (e.g. a caller that aggregated the node's live asks) wins; with
-// no injection the fold keeps transcript-intrinsic boundaries only.
+// enumeration. applyBackgroundActiveBoundaries adds it to any caller-supplied set; with no injection the fold keeps
+// transcript-intrinsic boundaries plus the caller's IDs.
 func (s *Component) backgroundPendingIDs(machine, sid string) []string {
 	if s.pendingInteractions == nil {
 		return nil
@@ -314,6 +314,16 @@ func (s *Component) backgroundOpenPlanIDs(ctx context.Context, machine, sid stri
 		return nil
 	}
 	return s.openPlanIDs(ctx, machine, sid)
+}
+
+// applyBackgroundActiveBoundaries unions the manager's authoritative live cards and open plans into the fold params.
+// Both sets use the same additive rule, so a partial caller-supplied pending list cannot hide another active card.
+func (s *Component) applyBackgroundActiveBoundaries(ctx context.Context, machine, sid string, p *Params) {
+	if !p.FoldBackground {
+		return
+	}
+	p.PendingToolUseIDs = append(p.PendingToolUseIDs, s.backgroundPendingIDs(machine, sid)...)
+	p.ActivePlanIDs = append(p.ActivePlanIDs, s.backgroundOpenPlanIDs(ctx, machine, sid)...)
 }
 
 // Answer covers both manager-internal reads and hub-proxied node calls. It
@@ -334,16 +344,8 @@ func (s *Component) Answer(ctx context.Context, machine, method string, raw json
 	if json.Unmarshal(raw, &p) != nil || p.SessionID == "" || p.Strict {
 		return nil, false, nil
 	}
-	if p.FoldBackground && len(p.PendingToolUseIDs) == 0 {
-		// The manager knows the live fleet cards; pass them O(1) into the pure fold so an active approval/decision
-		// round can never be compressed. No extra database scan.
-		p.PendingToolUseIDs = s.backgroundPendingIDs(machine, p.SessionID)
-	}
 	if p.FoldBackground {
-		// Open task plans awaiting the owner's Start stay protected by their plan_id, the same O(1) projection. Always
-		// union the authoritative server set: a caller-supplied list can only add protection, never suppress a real
-		// open plan (the fold's id set deduplicates).
-		p.ActivePlanIDs = append(p.ActivePlanIDs, s.backgroundOpenPlanIDs(ctx, machine, p.SessionID)...)
+		s.applyBackgroundActiveBoundaries(ctx, machine, p.SessionID, &p)
 	}
 	defer func() {
 		if handled && err == nil {
@@ -1277,9 +1279,10 @@ func (c *Component) Remember(ctx context.Context, st PageStore, machine, sid str
 	}
 	tail := (p.Before == nil || *p.Before <= 0) && p.Through == nil && !page.MoreAfter && fullyCommitted
 	items := append([]proto.Item(nil), persistItems...)
-	// A watermark-bounded page with no newly committed sequence has nothing durable to write. The full live page
-	// is still shown by the caller; skip the store rather than writing an invalid empty range. Runtimes without a
-	// watermark keep the historical behavior (an empty equal-range page still confirms the tail).
+	// A watermark-bounded page with an uncommitted tail and no newly committed sequence has nothing durable to
+	// write: skip the store rather than writing an invalid empty range (the full live page is still shown by the
+	// caller). When the page's proven end is fully committed, an empty equal-range page confirms tail_seq and
+	// advances revision just as runtimes without a watermark do.
 	//
 	// A generation replacement is the exception: even with an empty committed prefix it must reach
 	// PutConversationPage so the new history atomically replaces the old generation's coverage/items/navigation
@@ -1287,19 +1290,22 @@ func (c *Component) Remember(ctx context.Context, st PageStore, machine, sid str
 	generationSwitch := previous != nil && page.History != expected
 	if page.CommittedToSeq != nil && (len(items) == 0 || persistThrough <= from) {
 		if !generationSwitch {
-			return nil
-		}
-		probeCtx, cancelProbe := context.WithTimeout(persistCtx, historyUpgradeTimeout)
-		generation, err := c.Generation(probeCtx, machine, sid, persistThrough)
-		cancelProbe()
-		if err != nil {
-			return err
-		}
-		if generation == "" {
-			return ErrGenerationUnavailable
-		}
-		if generation != page.History {
-			return db.ErrConversationHistoryChanged
+			if !fullyCommitted {
+				return nil
+			}
+		} else {
+			probeCtx, cancelProbe := context.WithTimeout(persistCtx, historyUpgradeTimeout)
+			generation, err := c.Generation(probeCtx, machine, sid, persistThrough)
+			cancelProbe()
+			if err != nil {
+				return err
+			}
+			if generation == "" {
+				return ErrGenerationUnavailable
+			}
+			if generation != page.History {
+				return db.ErrConversationHistoryChanged
+			}
 		}
 	}
 	through = persistThrough

@@ -767,3 +767,131 @@ func TestRoomViaCleansUpWaiters(t *testing.T) {
 		}
 	})
 }
+
+func TestMeetingRoomRetryUsesUpdatedAssistantMachine(t *testing.T) {
+	t.Run("machine_offline retry switches to updated online machine", func(t *testing.T) {
+		r := newRoomFixture(t)
+		var prepareMachines []string
+		r.f.mu.Lock()
+		r.f.sessions["backup"] = nil
+		r.f.devices = []Device{
+			{ID: "server", Name: "server", Online: false, Reachable: false},
+			{ID: "backup", Name: "backup", Online: true, Reachable: true},
+		}
+		origPrepare := r.f.nodes[DeviceAssistantGuestPrepare]
+		r.f.nodes[DeviceAssistantGuestPrepare] = func(machine string, params json.RawMessage) (any, error) {
+			prepareMachines = append(prepareMachines, machine)
+			return origPrepare(machine, params)
+		}
+		r.f.mu.Unlock()
+
+		r.upload(meetingRec, 1, map[string]any{"room": map[string]any{"attendance": "listener"}, "title": "Switch host"})
+		r.look(meetingRec)
+		m := r.meeting(meetingRec)
+		if m.Room == nil || m.Room.State != recordingwire.RoomUnavailable || m.Room.Problem != recordingwire.RoomMachineOffline {
+			t.Fatalf("initial offline state = %+v, want unavailable/machine_offline", m.Room)
+		}
+
+		// Owner switches assistant computer in settings to the online backup machine.
+		setSettings(t, r.s, func(s *Settings) { s.MachineID = "backup" })
+		if _, err := writersOf(r.engine()).MeetingUpdate(meetingRec, func(m *recordingwire.Meeting, _ recordingwire.Recording) error {
+			m.Room.RetryAt = time.Now().Add(-time.Second)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		r.look(meetingRec)
+		m = r.meeting(meetingRec)
+		if m.Room.State != recordingwire.RoomReady || m.Room.MachineID != "backup" || m.Room.Pending {
+			t.Fatalf("retried room = %+v, want ready on backup", m.Room)
+		}
+		if len(prepareMachines) != 1 || prepareMachines[0] != "backup" {
+			t.Fatalf("prepare called on %v, want [backup]", prepareMachines)
+		}
+		if rec, ok, err := r.s.roomOf(context.Background(), "backup", m.Room.SessionID); err != nil || !ok || rec != meetingRec {
+			t.Fatalf("roomOf(backup) = %q %v %v, want %q true nil", rec, ok, err, meetingRec)
+		}
+	})
+
+	t.Run("start_failed retry switches to updated online machine", func(t *testing.T) {
+		r := newRoomFixture(t)
+		r.f.mu.Lock()
+		r.f.sessions["backup"] = nil
+		r.f.devices = []Device{
+			{ID: "server", Name: "server", Online: true, Reachable: true},
+			{ID: "backup", Name: "backup", Online: true, Reachable: true},
+		}
+		r.f.nodes[DeviceAssistantSend] = func(machine string, params json.RawMessage) (any, error) {
+			if machine == "server" {
+				return nil, errors.New("server overloaded")
+			}
+			var p map[string]any
+			_ = json.Unmarshal(params, &p)
+			return map[string]any{"session_id": p["new_session_id"], "guest_runtime": true}, nil
+		}
+		r.f.mu.Unlock()
+
+		r.upload(meetingOther, 1, map[string]any{"room": map[string]any{"attendance": "listener"}, "title": "Failover host"})
+		r.look(meetingOther)
+		// Age past roomStartWithin so the server start transitions to RoomStartFailed.
+		if _, err := writersOf(r.engine()).MeetingUpdate(meetingOther, func(m *recordingwire.Meeting, _ recordingwire.Recording) error {
+			m.Room.StartingAt = time.Now().Add(-3 * time.Minute)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		r.look(meetingOther)
+		if m := r.meeting(meetingOther); m.Room.State != recordingwire.RoomUnavailable || m.Room.Problem != recordingwire.RoomStartFailed {
+			t.Fatalf("after timeout = %+v, want unavailable/start_failed", m.Room)
+		}
+
+		// Owner switches settings to backup and the retry window elapses.
+		setSettings(t, r.s, func(s *Settings) { s.MachineID = "backup" })
+		if _, err := writersOf(r.engine()).MeetingUpdate(meetingOther, func(m *recordingwire.Meeting, _ recordingwire.Recording) error {
+			m.Room.RetryAt = time.Now().Add(-time.Second)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		r.look(meetingOther)
+		m := r.meeting(meetingOther)
+		if m.Room.State != recordingwire.RoomReady || m.Room.MachineID != "backup" || m.Room.Pending {
+			t.Fatalf("retried room = %+v, want ready on backup", m.Room)
+		}
+	})
+
+	t.Run("empty initial machine persists newly configured machine while starting", func(t *testing.T) {
+		r := newRoomFixture(t)
+		const emptyRec = "32323232-3232-4232-8232-323232323232"
+		setSettings(t, r.s, func(s *Settings) { s.MachineID = "" })
+		r.f.mu.Lock()
+		r.f.sessions["backup"] = nil
+		r.f.devices = []Device{{ID: "backup", Name: "backup", Online: true, Reachable: true}}
+		r.f.nodes[DeviceAssistantGuestPrepare] = func(machine string, _ json.RawMessage) (any, error) {
+			return nil, errors.New("transient error on " + machine)
+		}
+		r.f.mu.Unlock()
+
+		r.upload(emptyRec, 1, map[string]any{"room": map[string]any{"attendance": "listener"}, "title": "Configured later"})
+		r.look(emptyRec)
+		if m := r.meeting(emptyRec); m.Room.State != recordingwire.RoomUnavailable || m.Room.Problem != recordingwire.RoomMachineOffline {
+			t.Fatalf("initial empty machine = %+v, want unavailable/machine_offline", m.Room)
+		}
+
+		setSettings(t, r.s, func(s *Settings) { s.MachineID = "backup" })
+		if _, err := writersOf(r.engine()).MeetingUpdate(emptyRec, func(m *recordingwire.Meeting, _ recordingwire.Recording) error {
+			m.Room.RetryAt = time.Now().Add(-time.Second)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		r.look(emptyRec)
+		m := r.meeting(emptyRec)
+		if m.Room.State != recordingwire.RoomStarting || !m.Room.Pending || m.Room.MachineID != "backup" {
+			t.Fatalf("starting room = %+v, want starting+pending on backup", m.Room)
+		}
+	})
+}

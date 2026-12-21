@@ -24,25 +24,26 @@ func (d *DB) ConversationOrigins(ctx context.Context) (map[string]ConversationOr
 	return m, nil
 }
 
-// ConversationItemsPresent reports which of items the indexed conversation holds. Item ids, not their text or time,
-// prove whether a copied side chat inherited a line from its parent. An empty input needs no query.
-func (d *DB) ConversationItemsPresent(ctx context.Context, machine, session string, items []string) (map[string]bool, error) {
-	out := map[string]bool{}
+// ConversationItemBodies returns every indexed body of each item the conversation holds. Keeping all versions makes
+// positional-id proof independent of row order: any different historical body leaves the match ambiguous. Empty input
+// needs no query.
+func (d *DB) ConversationItemBodies(ctx context.Context, machine, session string, items []string) (map[string][]string, error) {
+	out := map[string][]string{}
 	if len(items) == 0 {
 		return out, nil
 	}
-	rows, err := d.pool.Query(ctx, `SELECT item_id FROM assistant_search_items
+	rows, err := d.pool.Query(ctx, `SELECT item_id, body FROM assistant_search_items
 		WHERE machine_id = $1 AND session_id = $2 AND item_id = ANY($3)`, machine, session, items)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var item string
-		if err := rows.Scan(&item); err != nil {
+		var item, body string
+		if err := rows.Scan(&item, &body); err != nil {
 			return nil, err
 		}
-		out[item] = true
+		out[item] = append(out[item], body)
 	}
 	return out, rows.Err()
 }

@@ -163,11 +163,16 @@ component RolePipelineDock(
                         if (rp.last_finding ?? "") != "" {
                             Text(rp.last_finding).font(.caption).color(.orange).lineLimit(2)
                         }
+                        let canSwap = (rp.state == "running" || rp.state == "rework" || rp.state == "ready") && count(seats) == 0
+                        let curRoleTag = curRole == "" ? "" : "@\(replace(curRole, "@", ""))"
                         HStack(spacing: 8) {
                             Button(l10n("Pipeline.Details")) { emit("openPipelineDetails", singlePipe.id) }.id("pipeline-details")
-                            for role in slice(filter(swapRoles, r => (r.role ?? "") != curRole), 0, 3) key role.role {
-                                Pill(text: "\(l10n("Pipeline.Swap")) @\(replace(role.role, "@", ""))", tone: "secondary")
-                                    .onTap { if !swapping { emit("swapPipelineRole", singlePipe.id, role.role) } }.id("pipeline-swap-\(role.role)")
+                            if canSwap {
+                                for role in slice(filter(swapRoles, r => (r.role ?? "") != "" && "@\(replace(r.role ?? "", "@", ""))" != curRoleTag), 0, 3) key role.role {
+                                    let targetTag = "@\(replace(role.role ?? "", "@", ""))"
+                                    Pill(text: "\(l10n("Pipeline.Swap")) \(targetTag)", tone: "secondary")
+                                        .onTap { if !swapping { emit("swapPipelineRole", singlePipe.id, targetTag) } }.id("pipeline-swap-\(role.role)")
+                                }
                             }
                         }
                     } else {

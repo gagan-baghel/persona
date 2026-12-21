@@ -192,14 +192,16 @@ async function snapshot(entry, previous, { includeTools = false } = {}) {
             [record.timestamp, record.ts, record.created_at, record.createdAt, record.createdAtMs],
             fileMs,
           )
-          const input = part.input && typeof part.input === 'object' ? clipInput(part.input) : undefined
+          const input = part.input && typeof part.input === 'object' && !Array.isArray(part.input)
+            ? clipInput(part.input) : undefined
           items.push({
             id: `${toSeq}#${partIndex++}`,
             seq: toSeq,
             role: 'assistant',
             kind: 'tool_use',
-            name: appToolName(part.name),
-            ...(input && { input }),
+            ...(typeof part.id === 'string' && part.id ? { tool_use_id: part.id } : {}),
+            tool_name: appToolName(part.name),
+            ...(input && { tool_input: input }),
             ts,
           })
         }
@@ -210,8 +212,8 @@ async function snapshot(entry, previous, { includeTools = false } = {}) {
     // Inode plus the first record identifies a generation after a restart.
     // Within this process the prefix comparison also catches in-place rewrites.
     // A new projection generation makes cached pages reload the normalized prompts and timestamps
-    // (v3: every item now keeps a stable fallback ts instead of omitting it; v4: includes tool_use).
-    const gen = includeTools ? 'prompt-v4' : 'prompt-v3'
+    // (v3: every item now keeps a stable fallback ts instead of omitting it; v5: tool_use uses proto.Item wire fields).
+    const gen = includeTools ? 'prompt-v5' : 'prompt-v3'
     const identity = hash(Buffer.from(`${gen}:${entry.id}:${stat.dev}:${stat.ino}:${hash(first)}`))
     const history = samePrefix ? previous.history
       : `cursor-${identity.slice(0, 24)}${previous ? `-${digest.slice(0, 12)}` : ''}`

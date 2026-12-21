@@ -140,6 +140,11 @@ export function createGrokRuntime(options = {}) {
     return s
   }
 
+  async function findSession(id) {
+    if (!sessions.has(id)) await scan()
+    return requireSession(id)
+  }
+
   // A grok running in a terminal records the conversation it holds in active_sessions.json, with its pid; a session
   // opened through ACP (`grok agent stdio`: Orca's, Paseo's, the companion's own) is never entered there (Grok CLI
   // 1.0.97). One open in a terminal is shown read-only: a second writer through ACP would interleave with its turns.
@@ -158,6 +163,7 @@ export function createGrokRuntime(options = {}) {
   }
   const inTerminal = (s) => terminalHeld.has(s.raw) && s.loaded !== acp.generation
   async function requireWritable(id) {
+    if (!sessions.has(id)) await scan()
     await readTerminalHeld()
     const s = requireSession(id)
     if (inTerminal(s)) throw new RpcError('This Grok conversation is open in a terminal. Continue it there, or exit Grok in that terminal first.', 'terminal_open')
@@ -463,8 +469,8 @@ export function createGrokRuntime(options = {}) {
   const placeholder = (i) => i.image ? { ...i, image: { mime: i.image.mime, data: '', lazy: true, size: Buffer.from(i.image.data, 'base64').length } } : i
   function push(s) { rt.append(s.id, { items: s.items.map(placeholder), fromSeq: 0, toSeq: s.items.length, history: s.history }); rt.sessionsChanged() }
   async function items(params) { await scan(); const s = requireSession(params.session_id); return page(s.items.map(placeholder), params, { history: s.history, toSeq: s.items.length }) }
-  async function cursor(id) { const s = requireSession(id); return { to_seq: s.items.length, history: s.history } }
-  async function item({ session_id, item_id }) { const s = requireSession(session_id); const value = s.items.find((i) => i.id === item_id); if (!value) throw new RpcError('Item not found', 'not_found'); return value }
+  async function cursor(id) { const s = await findSession(id); return { to_seq: s.items.length, history: s.history } }
+  async function item({ session_id, item_id }) { const s = await findSession(session_id); const value = s.items.find((i) => i.id === item_id); if (!value) throw new RpcError('Item not found', 'not_found'); return value }
   async function image(params) { const value = await item(params); if (!value.image) throw new RpcError('Image not found', 'not_found'); return value.image }
 
   function recordFailure(s) {

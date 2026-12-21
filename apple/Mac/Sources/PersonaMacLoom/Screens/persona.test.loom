@@ -132,8 +132,38 @@ test "role pipeline dock collapses by default and expands to stage rail" {
     tap("pipeline-dock-capsule")
     expect(element("pipeline-dock-card").exists)
     expect(element("pipeline-details").exists)
+    // Verify seats present -> hot-swap pills must stay hidden (rules.go:378-380).
+    expect(!element("pipeline-swap-coder").exists)
     tap("pipeline-collapse")
     expect(!element("pipeline-dock-card").exists)
+}
+
+test "role pipeline hot-swap sends single @-prefixed request on /todos without replay" {
+    handle("appear")
+    advance(50)
+    set(
+        collaborationRoles: true,
+        swapRoles: [["role": "reviewer"], ["role": "coder"]],
+        todos: [
+            [
+                "id": "p-swap",
+                "title": "Single stage task",
+                "origin": "main-1",
+                "role_pipeline": [
+                    "state": "running",
+                    "current": 0,
+                    "total": 1,
+                    "stages": [["id": "s1", "kind": "implement", "role": "@coder", "current": true]]
+                ]
+            ]
+        ]
+    )
+    tap("pipeline-dock-capsule")
+    expect(!element("pipeline-swap-coder").exists)
+    expect(element("pipeline-swap-reviewer").exists)
+    tap("pipeline-swap-reviewer")
+    advance(50)
+    expectCall("hub.post", args: ["/api/v1/todos/p-swap/pipeline/hot-swap", ["role": "@reviewer"]], count: 1)
 }
 
 test "role pipeline dock scopes non-main chats and sorts multi pipelines by urgency" {

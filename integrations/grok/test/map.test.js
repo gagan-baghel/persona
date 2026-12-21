@@ -72,3 +72,50 @@ test('tool_call_update preserves prior _meta, replaces non-object rawInput, and 
   assert.ok(state.rev > revAfterCall, 'state.rev must advance when tool_call_update mutates tool_name or tool_input')
   assert.equal(state.tools.get('tc-1')._meta?.['x.ai/tool']?.read_only, true, 'tool_call_update must preserve prior _meta')
 })
+
+test('tool_call_update preserves prior rawInput, title, kind, and nested x.ai/tool metadata', () => {
+  const state = blankItems()
+  updateItems(state, {
+    sessionUpdate: 'tool_call',
+    toolCallId: 'tc-shell',
+    title: 'Run shell',
+    kind: 'execute',
+    rawInput: { command: 'rm -rf /tmp/demo' },
+    _meta: { 'x.ai/tool': { name: 'run_terminal_command', read_only: false } },
+  })
+
+  // Intermediate progress update with empty/null rawInput, omitted title/kind, and partial x.ai/tool metadata.
+  updateItems(state, {
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'tc-shell',
+    status: 'in_progress',
+    title: '',
+    kind: undefined,
+    rawInput: {},
+    _meta: { 'x.ai/tool': { stage: 'running' } },
+  })
+
+  const afterEmpty = state.tools.get('tc-shell')
+  assert.deepEqual(afterEmpty.rawInput, { command: 'rm -rf /tmp/demo' })
+  assert.equal(afterEmpty.title, 'Run shell')
+  assert.equal(afterEmpty.kind, 'execute')
+  assert.deepEqual(afterEmpty._meta?.['x.ai/tool'], {
+    name: 'run_terminal_command',
+    read_only: false,
+    stage: 'running',
+  })
+
+  // Follow-up update with explicit null rawInput and null x.ai/tool must also not wipe prior values.
+  updateItems(state, {
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'tc-shell',
+    status: 'in_progress',
+    rawInput: null,
+    _meta: { 'x.ai/tool': null },
+  })
+
+  const afterNull = state.tools.get('tc-shell')
+  assert.deepEqual(afterNull.rawInput, { command: 'rm -rf /tmp/demo' })
+  assert.equal(afterNull._meta?.['x.ai/tool']?.name, 'run_terminal_command')
+  assert.equal(afterNull._meta?.['x.ai/tool']?.read_only, false)
+})

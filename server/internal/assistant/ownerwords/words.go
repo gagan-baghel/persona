@@ -59,7 +59,7 @@ type Store interface {
 	TaskOwnerUtterances(ctx context.Context, task string) ([]db.OwnerUtteranceRow, error)
 	SeeTaskWordsTask(ctx context.Context, task string, at time.Time) error
 	ConversationOrigins(ctx context.Context) (map[string]db.ConversationOrigin, error)
-	ConversationItemsPresent(ctx context.Context, machine, session string, items []string) (map[string]bool, error)
+	ConversationItemBodies(ctx context.Context, machine, session string, items []string) (map[string][]string, error)
 	GuestConversations(ctx context.Context) (map[string]string, error)
 }
 
@@ -185,13 +185,13 @@ func (w Words) ConversationLines(ctx context.Context, c proto.Session, title fun
 			if err != nil || someoneElses {
 				return
 			}
-			ids := make([]string, 0, len(rows))
+			bodies := make(map[string]string, len(rows))
 			for _, r := range rows {
 				if r.ItemID != "" {
-					ids = append(ids, r.ItemID)
+					bodies[r.ItemID] = r.Body
 				}
 			}
-			copied, err = inheritedSideItems(ctx, origins, c.MachineID, c.SessionID, ids, st.ConversationItemsPresent)
+			copied, err = inheritedSideItems(ctx, origins, c.MachineID, c.SessionID, bodies, st.ConversationItemBodies)
 			if err != nil {
 				// A missing proof never removes an owner's words. The next index read or backfill can try again.
 				w.host.Logf("assistant: owner words on %s: fork history: %v", c.MachineID, err)
@@ -253,30 +253,46 @@ func sideAncestors(origins map[string]db.ConversationOrigin, machine, session st
 	}
 }
 
-// inheritedSideItems finds which of items already belong to an ancestor of session. read gets the whole page's ids in
-// one call per ancestor, not one call per line. Any failed read returns no copy proof, so the caller keeps every line.
-func inheritedSideItems(ctx context.Context, origins map[string]db.ConversationOrigin, machine, session string, items []string,
-	read func(context.Context, string, string, []string) (map[string]bool, error)) (map[string]bool, error) {
+// inheritedSideItems finds which items already belong to an ancestor of session. read gets the whole page in one call
+// per ancestor. A positional id is only a transcript-local fallback, so its indexed body must match too; a native id is
+// enough by itself. Any failed read returns no copy proof, so the caller keeps every line.
+func inheritedSideItems(ctx context.Context, origins map[string]db.ConversationOrigin, machine, session string, items map[string]string,
+	read func(context.Context, string, string, []string) (map[string][]string, error)) (map[string]bool, error) {
 	out := map[string]bool{}
 	if len(items) == 0 {
 		return out, nil
 	}
-	wanted := map[string]bool{}
-	for _, item := range items {
-		wanted[item] = true
+	ids := make([]string, 0, len(items))
+	for item := range items {
+		ids = append(ids, item)
 	}
 	for _, ancestor := range sideAncestors(origins, machine, session) {
-		present, err := read(ctx, ancestor.machine, ancestor.session, items)
+		present, err := read(ctx, ancestor.machine, ancestor.session, ids)
 		if err != nil {
 			return nil, err
 		}
-		for item := range present {
-			if wanted[item] {
+		for item, bodies := range present {
+			wanted, ok := items[item]
+			if ok && (!proto.PositionalItemID(item) || samePositionalBody(bodies, wanted)) {
 				out[item] = true
 			}
 		}
 	}
 	return out, nil
+}
+
+// samePositionalBody is order-independent proof that every stored version of a positional item is the side's line.
+// An empty answer or even one different historical body is no copy proof, so the line stays.
+func samePositionalBody(bodies []string, wanted string) bool {
+	if len(bodies) == 0 {
+		return false
+	}
+	for _, body := range bodies {
+		if body != wanted {
+			return false
+		}
+	}
+	return true
 }
 
 // conversationOfSomeoneElse is conversationBooks's privacy decision on books already read.

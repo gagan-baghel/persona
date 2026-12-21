@@ -153,6 +153,11 @@ type sessionState struct {
 	// rollout backs the session (fake/test app-servers or not-yet-flushed
 	// threads). Disk-backed sessions page from the store instead.
 	log []runtimesdk.SessionItem
+	// logHistory binds log to one rollout source generation (HistoryToken). A
+	// generation change (truncation, in-place rewrite, or atomic replace)
+	// discards pre-rewrite live items instead of merging them into the new
+	// rollout.
+	logHistory string
 	// diskKnown reports that a rollout projection has been seeded for this
 	// state; once true the store is the paging authority.
 	diskKnown bool

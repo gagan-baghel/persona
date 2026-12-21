@@ -340,10 +340,17 @@ export function normalizeModels(rawList, defaultModel = '') {
     const rawItemId = typeof m.id === 'string' ? m.id.trim() : ''
     let providerID = typeof m.providerID === 'string' ? m.providerID.trim() : ''
     let rawId = rawModelId || rawItemId
-    if (!providerID && rawItemId && !rawId.includes('/')) {
-      const split = splitModelId(rawItemId)
-      if (split.providerID) providerID = split.providerID
-    } else if (providerID && rawId.startsWith(`${providerID}/`)) {
+    if (!providerID) {
+      const splitFromModel = splitModelId(rawId)
+      const splitFromItem = splitModelId(rawItemId)
+      if (splitFromModel.providerID && splitFromModel.modelID) {
+        providerID = splitFromModel.providerID
+        rawId = splitFromModel.modelID
+      } else if (splitFromItem.providerID) {
+        providerID = splitFromItem.providerID
+        if (!rawModelId && splitFromItem.modelID) rawId = splitFromItem.modelID
+      }
+    } else if (rawId.startsWith(`${providerID}/`) || rawId.startsWith(`${providerID}:`)) {
       rawId = rawId.slice(providerID.length + 1)
     }
     const qualified = typeof m.qualifiedId === 'string' && m.qualifiedId.trim()

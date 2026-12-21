@@ -34,6 +34,9 @@ const (
 	DefaultHandoverLeaseWindow = 30 * time.Second
 	// DefaultHandoverChildConfirmTimeout is the child Stage-A confirm budget (15s hold < 20s confirm < 2m update).
 	DefaultHandoverChildConfirmTimeout = 20 * time.Second
+	// DefaultHandoverProbationTTL bounds the initial probation lease TTL above DefaultHandoverChildConfirmTimeout
+	// so a prematurely exited probation child's lease never expires and loses its takeback_token before childDeadline.
+	DefaultHandoverProbationTTL = DefaultHandoverChildConfirmTimeout + 5*time.Second
 	// DefaultHandoverTakeBackTimeout bounds automatic TakeBack DB/control operations.
 	DefaultHandoverTakeBackTimeout = 5 * time.Second
 )
@@ -763,9 +766,18 @@ func RunChildStageA(ctx context.Context, generation int64, takeBack bool, cfg *C
 		sess := StartAdoptedWriterLeaseSession(ctx, cfg.store, tbLease, false, cfg.leaseTTL, cfg.releaseTimeout, cfg.onLost, cfg.logf)
 		var restoredGen int64
 		if cfg.restoreSnapshot != nil {
-			if g, rerr := cfg.restoreSnapshot(ctx); rerr == nil {
-				restoredGen = g
+			g, rerr := cfg.restoreSnapshot(ctx)
+			if rerr != nil {
+				cfg.logf("handover takeback snapshot restore failed (generation %d): %v; preserving snapshot for recovery", generation, rerr)
+				sess.StopAndRelease()
+				return nil, fmt.Errorf("child takeback restore snapshot (generation %d): %w", generation, rerr)
 			}
+			if generation > 0 && g != generation {
+				cfg.logf("handover takeback snapshot generation mismatch (got %d, want %d); preserving snapshot for recovery", g, generation)
+				sess.StopAndRelease()
+				return nil, fmt.Errorf("child takeback restore snapshot generation mismatch: got %d, want %d", g, generation)
+			}
+			restoredGen = g
 		}
 		if cfg.markRolledBack != nil && generation > 0 {
 			markHandoverRolledBack(cfg.markRolledBack, generation, cfg.logf)
@@ -827,7 +839,10 @@ func RunChildStageA(ctx context.Context, generation int64, takeBack bool, cfg *C
 			if errors.Is(rerr, db.ErrWriterLeaseProbation) {
 				probationEscapes.Add(1)
 			}
-			return abortProbation(fmt.Errorf("%w: restore snapshot: %v", ErrHandoverStageAVerifyFailed, rerr))
+			return abortProbation(fmt.Errorf("%w: restore snapshot: %w", ErrHandoverStageAVerifyFailed, rerr))
+		}
+		if generation > 0 && restoredGen != generation {
+			return abortProbation(fmt.Errorf("%w: restore snapshot generation mismatch: got %d, want %d", ErrHandoverStageAVerifyFailed, restoredGen, generation))
 		}
 	}
 
@@ -996,7 +1011,8 @@ func StartMainWriterLeaseSession(
 		}
 		return fallback()
 	}
-	probLease, err := store.AdoptManagerWriterLease(db.Control(ctx), holder, succTok, ttl)
+	adoptTTL := max(ttl, DefaultHandoverProbationTTL)
+	probLease, err := store.AdoptManagerWriterLease(db.Control(ctx), holder, succTok, adoptTTL)
 	if errors.Is(err, db.ErrWriterLeaseLost) {
 		if logf != nil {
 			logf("handover adopt (gen %d): handover window expired or lost (%v); falling back to normal writer lease acquire", gen, err)
@@ -1022,6 +1038,101 @@ func FinishTakeBackSnapshot(store writerlease.HandoverStore, gen int64, logf fun
 	markHandoverRolledBack(func(ctx context.Context, g int64) error {
 		return reg.MarkRolledBack(ctx, store, g)
 	}, gen, logf)
+}
+
+// SettleMainHandoverRestore restores Class-C snapshots at manager startup and enforces Stage-A / TakeBack
+// verification invariants before the manager begins serving:
+//   - inProbation: requires restore to succeed and match handoverGen (when handoverGen > 0); on any failure,
+//     disables the probation overlay, fences SideEffectGate, marks sess SkipRelease (preserving the probation
+//     lease row for parent TakeBack), leaves assistant.handover untouched for replay, and returns an error.
+//   - isTakeBack: requires restore to succeed and match handoverGen (when handoverGen > 0); on any failure,
+//     skips FinishTakeBackSnapshot so assistant.handover stays un-rolled-back and replayable, logs clearly,
+//     and returns an error. On success, calls FinishTakeBackSnapshot to mark rolled_back and wipe tokens.
+//   - Normal startup (!inProbation && !isTakeBack): preserves fail-open behavior (logs restore errors without
+//     failing startup; confirms restored generation when non-probation).
+func SettleMainHandoverRestore(
+	ctx context.Context,
+	store HandoverLeaseStore,
+	handoverStore writerlease.HandoverStore,
+	sess *WriterLeaseSession,
+	leaseStart MainLeaseStart,
+	restore func(context.Context) (int64, error),
+	confirm func(context.Context, int64) error,
+	logf func(string, ...any),
+) (int64, error) {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	inProbation := leaseStart.InProbation()
+	isTakeBack := leaseStart.TakeBack()
+	handoverGen := leaseStart.HandoverGen()
+
+	abortProbation := func(cause error) (int64, error) {
+		if store != nil {
+			store.DisableProbationOverlay()
+		}
+		if sess != nil {
+			if g := sess.Gate(); g != nil {
+				g.Fence("probation_restore_failed")
+			}
+			sess.PauseRenewal()
+			sess.SetSkipRelease(true)
+		}
+		return 0, cause
+	}
+
+	var gen int64
+	var rerr error
+	if restore != nil {
+		gen, rerr = restore(ctx)
+	}
+
+	if inProbation {
+		if rerr != nil {
+			logf("handover probation snapshot restore failed (generation %d): %v; aborting Stage A", handoverGen, rerr)
+			return abortProbation(fmt.Errorf("%w: restore snapshot (generation %d): %w", ErrHandoverStageAVerifyFailed, handoverGen, rerr))
+		}
+		if handoverGen > 0 && gen != handoverGen {
+			logf("handover probation snapshot generation mismatch (got %d, want %d); aborting Stage A", gen, handoverGen)
+			return abortProbation(fmt.Errorf("%w: restore snapshot generation mismatch: got %d, want %d", ErrHandoverStageAVerifyFailed, gen, handoverGen))
+		}
+		if gen > 0 {
+			logf("handover snapshot restored (generation %d)", gen)
+		}
+		return gen, nil
+	}
+
+	if isTakeBack {
+		if rerr != nil {
+			logf("handover takeback snapshot restore failed (generation %d): %v; preserving snapshot for recovery", handoverGen, rerr)
+			return 0, fmt.Errorf("handover takeback restore snapshot (generation %d): %w", handoverGen, rerr)
+		}
+		if handoverGen > 0 && gen != handoverGen {
+			logf("handover takeback snapshot generation mismatch (got %d, want %d); preserving snapshot for recovery", gen, handoverGen)
+			return 0, fmt.Errorf("handover takeback restore snapshot generation mismatch: got %d, want %d", gen, handoverGen)
+		}
+		if gen > 0 {
+			logf("handover snapshot restored (generation %d)", gen)
+		}
+		FinishTakeBackSnapshot(handoverStore, handoverGen, logf)
+		return gen, nil
+	}
+
+	if rerr != nil {
+		logf("handover snapshot restore skipped: %v", rerr)
+		return 0, nil
+	}
+	if gen > 0 {
+		logf("handover snapshot restored (generation %d)", gen)
+		if store == nil || store.WriterLease() == nil || !store.WriterLease().Probation {
+			if confirm != nil {
+				if cerr := confirm(ctx, gen); cerr != nil {
+					logf("handover snapshot confirm (generation %d): %v", gen, cerr)
+				}
+			}
+		}
+	}
+	return gen, nil
 }
 
 // NotifyTakeBackAborted notifies Hub and Nodes that a taken-back child manager is active at sess's epoch
@@ -1079,17 +1190,24 @@ func ConfirmMainProbation(
 	if sess == nil || store == nil {
 		return ErrHandoverNoActiveLease
 	}
-	probLease := sess.Handle().Current()
-	if probLease == nil || !probLease.Probation {
-		return nil
-	}
 	abort := func(cause error) error {
 		store.DisableProbationOverlay()
 		if g := sess.Gate(); g != nil {
 			g.Fence("probation_confirm_failed")
 		}
+		sess.PauseRenewal()
 		sess.SetSkipRelease(true)
 		return cause
+	}
+	probLease := sess.Handle().Current()
+	if probLease == nil {
+		return abort(ErrHandoverNoActiveLease)
+	}
+	if !probLease.Probation {
+		return nil
+	}
+	if handoverGen > 0 && restoredGen != handoverGen {
+		return abort(fmt.Errorf("%w: handover snapshot generation %d not restored (got %d)", ErrHandoverStageAVerifyFailed, handoverGen, restoredGen))
 	}
 	if g := sess.Gate(); g != nil && g.BypassCount() > 0 {
 		return abort(fmt.Errorf("%w: observed %d SideEffectGate bypass(es)", ErrHandoverStageAVerifyFailed, g.BypassCount()))

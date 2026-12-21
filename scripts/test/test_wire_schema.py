@@ -610,6 +610,10 @@ def scan_handwritten(schemas, read, tracked):
 
     copies, decoders = set(), set()
     for rel in tracked:
+        # Standalone marketplace extensions under top-level extensions/ are independent Go/TS modules
+        # that cannot import server/internal/* packages and maintain their own generated wire copies.
+        if rel.startswith("extensions/"):
+            continue
         _, dot, suffix = rel.rpartition(".")
         language = LANGUAGE_BY_SUFFIX.get(dot + suffix)
         if rel in generated or language not in declarations:
@@ -796,6 +800,7 @@ class WireSchema(unittest.TestCase):
         schemas = {"ids.schema.json": {"x-out": {"go": "server/internal/wireids/ids_gen.go"}, "$defs": {"InteractionID": {}}}}
         files = {
             "server/internal/archguard/testdata/domainrules/planted/internal/assistantwire/wire.go": "type InteractionID string\n",
+            "extensions/voice/internal/assistantwire/wire_gen.go": "type InteractionID string\n",
             "server/internal/assistantwire/wire.go": "type InteractionID string\n",
         }
         copies, _ = scan_handwritten(schemas, files.__getitem__, sorted(files))

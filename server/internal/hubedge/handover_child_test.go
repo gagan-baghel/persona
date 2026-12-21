@@ -11,6 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -263,5 +266,142 @@ func TestRunChildHandoverSwitchPass2Regressions(t *testing.T) {
 	)
 	if err == nil || gotGen != 9 {
 		t.Fatalf("switch-failure abort: err=%v gotGen=%d, want non-nil err and gen=9", err, gotGen)
+	}
+}
+
+func TestChildProbationTrackerFailFastAndConfirmedRespawn(t *testing.T) {
+	t.Setenv(assistantwire.EnvHotHandover, "on")
+	t.Setenv(assistantwire.EnvManagerHandover, "7")
+
+	// 1. One-shot probation child exits before confirming -> halts respawn, aborts hold, wakes confirm immediately!
+	var tr ChildProbationTracker
+	wakeCh := tr.Wake()
+	var holdAborted bool
+	halted := tr.ShouldHaltRespawn(true, "7", errors.New("exit status 1"), 0, false, func() { holdAborted = true }, nil)
+	if !halted || !holdAborted {
+		t.Fatalf("ShouldHaltRespawn = (%v, holdAborted=%v), want (true, true)", halted, holdAborted)
+	}
+	select {
+	case <-wakeCh:
+	default:
+		t.Fatal("Wake() channel was not closed immediately on MarkFailed")
+	}
+	confirmed, why := tr.EvaluateConfirmStep(time.Now(), 7, time.Now().Add(20*time.Second), true, false, false)
+	if confirmed || why == "" {
+		t.Fatalf("EvaluateConfirmStep after probation exit = (%v, %q), want (false, non-empty rollback reason)", confirmed, why)
+	}
+
+	// 2. Confirmed child later crashing MUST NOT halt respawn (normal supervision restarts it).
+	var trOK ChildProbationTracker
+	confirmed, why = trOK.EvaluateConfirmStep(time.Now(), 7, time.Now().Add(20*time.Second), true, true, false)
+	if !confirmed || why != "" || !trOK.Confirmed() {
+		t.Fatalf("EvaluateConfirmStep(confirmed) = (%v, %q, trOK.Confirmed=%v)", confirmed, why, trOK.Confirmed())
+	}
+	if trOK.ShouldHaltRespawn(true, "7", errors.New("later crash"), 1, false, nil, nil) {
+		t.Fatal("ShouldHaltRespawn halted respawn after child had already confirmed")
+	}
+	if trOK.WakeIf(false) != nil {
+		t.Fatal("WakeIf(false) must return nil channel")
+	}
+
+	// 3. TakeBack spec ("7:takeback") or non-slot mode (canRollback=false) MUST NOT halt respawn.
+	var trTB ChildProbationTracker
+	if trTB.ShouldHaltRespawn(true, "7:takeback", errors.New("exit 1"), 0, false, nil, nil) {
+		t.Fatal("takeback spec must not halt respawn")
+	}
+	if trTB.ShouldHaltRespawn(false, "7", errors.New("exit 1"), 0, false, nil, nil) {
+		t.Fatal("non-slot mode (canRollback=false) must not halt respawn")
+	}
+}
+
+func TestChildProbationTrackerCASMutualExclusion(t *testing.T) {
+	// 1. MarkConfirmed wins first -> ShouldHaltRespawn MUST return false and NEVER call abortHold.
+	var trConf ChildProbationTracker
+	if !trConf.MarkConfirmed() {
+		t.Fatal("MarkConfirmed on pending tracker = false, want true")
+	}
+	var abortCalls atomic.Int32
+	if trConf.ShouldHaltRespawn(true, "7", errors.New("exit 1"), 0, false, func() { abortCalls.Add(1) }, nil) {
+		t.Fatal("ShouldHaltRespawn returned true after MarkConfirmed won")
+	}
+	if abortCalls.Load() != 0 {
+		t.Fatalf("abortHold called %d times after MarkConfirmed won, want 0", abortCalls.Load())
+	}
+	if failed, _ := trConf.Failed(); failed || !trConf.Confirmed() {
+		t.Fatalf("unexpected state after MarkConfirmed won: failed=%v confirmed=%v", failed, trConf.Confirmed())
+	}
+
+	// 2. MarkFailed wins first -> EvaluateConfirmStep MUST return confirmed=false + rollbackReason,
+	// and MarkConfirmed MUST return false.
+	var trFail ChildProbationTracker
+	if !trFail.MarkFailed("restore failed") {
+		t.Fatal("MarkFailed on pending tracker = false, want true")
+	}
+	if trFail.MarkConfirmed() {
+		t.Fatal("MarkConfirmed succeeded after MarkFailed won")
+	}
+	confirmed, why := trFail.EvaluateConfirmStep(time.Now(), 7, time.Now().Add(20*time.Second), true, true, false)
+	if confirmed || !strings.Contains(why, "restore failed") {
+		t.Fatalf("EvaluateConfirmStep after MarkFailed = (%v, %q), want (false, containing %q)", confirmed, why, "restore failed")
+	}
+
+	// 3. Deadline expiration locks failed terminal state -> MarkConfirmed returns false, and subsequent
+	// ShouldHaltRespawn returns true without invoking abortHold again.
+	var trDeadline ChildProbationTracker
+	now := time.Now()
+	confirmed, why = trDeadline.EvaluateConfirmStep(now, 7, now.Add(-time.Second), true, false, true)
+	if confirmed || !strings.Contains(why, "did not confirm within") {
+		t.Fatalf("EvaluateConfirmStep(deadline) = (%v, %q), want (false, timeout reason)", confirmed, why)
+	}
+	if trDeadline.MarkConfirmed() {
+		t.Fatal("MarkConfirmed succeeded after deadline locked failed state")
+	}
+	var deadlineAbortCalls atomic.Int32
+	if !trDeadline.ShouldHaltRespawn(true, "7", errors.New("exit 1"), 0, false, func() { deadlineAbortCalls.Add(1) }, nil) {
+		t.Fatal("ShouldHaltRespawn returned false after deadline already locked failed state")
+	}
+	if deadlineAbortCalls.Load() != 0 {
+		t.Fatalf("ShouldHaltRespawn called abortHold %d times after deadline already failed, want 0", deadlineAbortCalls.Load())
+	}
+
+	// 4. Concurrent -race stress test (200 rounds): ShouldHaltRespawn vs EvaluateConfirmStep MUST be strictly
+	// mutually exclusive (never halt && confirmed, never !halt && !confirmed, abortHold called <= 1 time and only when halt wins).
+	for round := range 200 {
+		var tr ChildProbationTracker
+		var abortCount atomic.Int32
+		start := make(chan struct{})
+		var halt, conf bool
+		var rollbackWhy string
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			halt = tr.ShouldHaltRespawn(true, "7", errors.New("exit 1"), 0, false, func() { abortCount.Add(1) }, nil)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			conf, rollbackWhy = tr.EvaluateConfirmStep(now, 7, now.Add(20*time.Second), true, true, false)
+		}()
+		close(start)
+		wg.Wait()
+
+		if halt == conf {
+			t.Fatalf("round %d violated CAS mutual exclusion: halt=%v confirmed=%v why=%q aborts=%d",
+				round, halt, conf, rollbackWhy, abortCount.Load())
+		}
+		failed, _ := tr.Failed()
+		if conf {
+			if rollbackWhy != "" || abortCount.Load() != 0 || !tr.Confirmed() || failed {
+				t.Fatalf("round %d confirmed inconsistent: why=%q aborts=%d confirmed=%v failed=%v",
+					round, rollbackWhy, abortCount.Load(), tr.Confirmed(), failed)
+			}
+		} else {
+			if rollbackWhy == "" || abortCount.Load() != 1 || tr.Confirmed() || !failed {
+				t.Fatalf("round %d failed inconsistent: why=%q aborts=%d confirmed=%v failed=%v",
+					round, rollbackWhy, abortCount.Load(), tr.Confirmed(), failed)
+			}
+		}
 	}
 }

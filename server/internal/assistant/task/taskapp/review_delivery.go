@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
@@ -67,6 +68,22 @@ func DeliverySnapshotKeys(urls []string, normalize func(string) string) []string
 
 func RequiresDeliveryPR(mode assistantwire.CompletionMode) bool {
 	return mode != "" && mode != assistantwire.CompletionModeInherit
+}
+
+// codeDeliveryWords match a code delivery asked for in a task's title, goal or done_when: a pull or merge request, a
+// merge into a main line, a commit, a branch, Git, a repository or source code, in the owner's or the planner's words.
+var codeDeliveryWords = lazyre.New(`(?i)(?:(?-i:\bPRs?\b|\bMRs?\b)|pull[ -]?requests?|merge[ -]?requests?|\bmerged?[ \t]+(?:in)?to[ \t]+(?:the[ \t]+)?(?:main|master|upstream|trunk)\b|\bcommit(?:s|ted)?\b|\bbranch(?:es)?\b|\bgit\b|\brepo(?:s|sitory|sitories)?\b|source[ \t]+code|code[ \t]+change|codebase|合入|合并(?:到|至|进|入)|代码|仓库|分支|コード|リポジトリ|ブランチ|コミット|マージ|プルリク)`) // i18n-ignore: task text supplied by the owner
+
+// CodeDeliveryAsked reports whether any of texts (a task's title, goal and done_when) asks for a code delivery. It is
+// one of the facts that keep an explicit completion contract's PR requirement (#36757): it can only add that
+// requirement, never waive it, so a word it misses is still caught by the task's repositories, PRs and working tree.
+func CodeDeliveryAsked(texts ...string) bool {
+	for _, text := range texts {
+		if codeDeliveryWords.MatchString(text) {
+			return true
+		}
+	}
+	return false
 }
 
 func CheckPRWithoutDeploymentTarget(taskID, pr, gate string, mode assistantwire.CompletionMode, merged bool) error {

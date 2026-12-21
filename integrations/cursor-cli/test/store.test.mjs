@@ -265,3 +265,44 @@ test('refresh reports changed when meta.json finishes writing or updates without
   assert.equal(await store.refresh(), true, 'updated meta.json cwd must mark catalog changed')
   assert.equal(store.rows()[0]?.cwd, workB)
 })
+
+test('includeIde projects assistant tool_use blocks with proto.Item tool_name, tool_input, and tool_use_id', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'persona-cursor-tools-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const transcripts = join(root, 'projects', 'project', 'agent-transcripts')
+  await mkdir(transcripts, { recursive: true })
+  const records = [
+    { role: 'user', message: { content: [{ type: 'text', text: 'check app.ts' }] } },
+    {
+      role: 'assistant',
+      timestamp: '2026-04-01T12:00:00.000Z',
+      message: {
+        content: [
+          { type: 'tool_use', id: 'toolu_read_1', name: 'read', input: { file_path: '/work/app.ts' } },
+          { type: 'tool_use', name: 'bash', input: ['not-a-plain-object'] },
+          { type: 'text', text: 'looks good' },
+        ],
+      },
+    },
+  ]
+  await writeFile(join(transcripts, editor + '.jsonl'), records.map(r => JSON.stringify(r)).join('\n') + '\n')
+
+  const store = cursorStore(root, { includeIde: true })
+  await store.refresh()
+  const [row] = store.rows()
+  const page = await store.items({ session_id: row.session_id, limit: 20 })
+  const toolItems = page.items.filter(item => item.kind === 'tool_use')
+
+  assert.equal(toolItems.length, 2)
+  assert.equal(toolItems[0].tool_name, 'Read')
+  assert.deepEqual(toolItems[0].tool_input, { file_path: '/work/app.ts' })
+  assert.equal(toolItems[0].tool_use_id, 'toolu_read_1')
+  assert.equal('name' in toolItems[0], false)
+  assert.equal('input' in toolItems[0], false)
+
+  assert.equal(toolItems[1].tool_name, 'Bash')
+  assert.equal(toolItems[1].tool_input, undefined)
+  assert.equal(toolItems[1].tool_use_id, undefined)
+  assert.equal('name' in toolItems[1], false)
+  assert.equal('input' in toolItems[1], false)
+})

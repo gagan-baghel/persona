@@ -238,47 +238,97 @@ func TestDayAppendGuardErrors(t *testing.T) {
 	}
 }
 
-func TestDayAppendTrimmedRejected(t *testing.T) {
-	ctx := context.Background()
-	st, svc := newMemService(t, docwriter.WithZone(shanghai(t)))
-	seedDayCanonical(t, ctx, svc)
+func TestDayAppendTrimmedReturnsStatusExpiredBeforeNotDay(t *testing.T) {
+	t.Run("trimmed day returns expired status with stored revision and next", func(t *testing.T) {
+		ctx := context.Background()
+		st, svc := newMemService(t, docwriter.WithZone(shanghai(t)))
+		seedDayCanonical(t, ctx, svc)
 
-	// Mark the day recording trimmed (as retention expiration does) while
-	// clearing segments.json so the stored segment body is empty.
-	m := metaOf(t, st, dayID)
-	m.TrimmedAt = fixedClock.Add(24 * time.Hour)
-	raw, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.Commit(ctx, kbdoc.Commit{
-		DomainID:     did(dayID),
-		BaseRevision: 1,
-		Docs: []kbdoc.DocPart{
-			{Kind: kbdoc.DocMeta, Content: append(raw, '\n')},
-			{Kind: kbdoc.DocSegments, Content: []byte("[]\n")},
-		},
-	}); err != nil {
-		t.Fatalf("seed trimmed day: %v", err)
-	}
+		// Mark the day recording trimmed (as retention expiration does) while
+		// clearing segments.json so the stored segment body is empty.
+		m := metaOf(t, st, dayID)
+		m.TrimmedAt = fixedClock.Add(24 * time.Hour)
+		raw, err := json.MarshalIndent(m, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Commit(ctx, kbdoc.Commit{
+			DomainID:     did(dayID),
+			BaseRevision: 1,
+			Docs: []kbdoc.DocPart{
+				{Kind: kbdoc.DocMeta, Content: append(raw, '\n')},
+				{Kind: kbdoc.DocSegments, Content: []byte("[]\n")},
+			},
+		}); err != nil {
+			t.Fatalf("seed trimmed day: %v", err)
+		}
 
-	calls := st.commitCalls
-	from := 4
-	_, err = svc.AppendDay(ctx, docwriter.AppendDayRequest{
-		ID: dayID,
-		Append: materialalgo.Append{
-			Base:     1,
-			Revision: 2,
-			From:     &from,
-			Segments: []materialalgo.Segment{{Start: 200, End: 205, Text: "late retry after trim"}},
-		},
+		calls := st.commitCalls
+		from := 4
+		out, err := svc.AppendDay(ctx, docwriter.AppendDayRequest{
+			ID:       dayID,
+			Complete: true,
+			Append: materialalgo.Append{
+				Base:     1,
+				Revision: 2,
+				From:     &from,
+				Segments: []materialalgo.Segment{{Start: 200, End: 205, Text: "late retry after trim"}},
+			},
+		})
+		if err != nil {
+			t.Fatalf("AppendDay on trimmed day returned error %v, want nil with StatusExpired", err)
+		}
+		if out.Status != docwriter.StatusExpired {
+			t.Fatalf("out.Status = %q, want %q", out.Status, docwriter.StatusExpired)
+		}
+		if out.Changed || out.Replayed || out.DayRecapDue {
+			t.Fatalf("out flags = %+v, want Changed=false Replayed=false DayRecapDue=false", out)
+		}
+		if out.Revision != 2 || out.Base != 1 || out.Next != 4 {
+			t.Fatalf("out = %+v, want Revision=2 Base=1 Next=4", out)
+		}
+		if st.commitCalls != calls {
+			t.Fatalf("AppendDay on trimmed day committed: calls %d -> %d", calls, st.commitCalls)
+		}
 	})
-	if !errors.Is(err, docwriter.ErrTranscriptExpired) {
-		t.Fatalf("AppendDay on trimmed day = %v, want ErrTranscriptExpired", err)
-	}
-	if st.commitCalls != calls {
-		t.Fatalf("AppendDay on trimmed day committed: calls %d -> %d", calls, st.commitCalls)
-	}
+
+	t.Run("trimmed non-day returns expired before not_day", func(t *testing.T) {
+		ctx := context.Background()
+		st, svc := newMemService(t, docwriter.WithZone(shanghai(t)))
+		meetingID := "00000000-0000-4000-8000-000000000012"
+		seedMeeting(t, ctx, svc, meetingID)
+
+		m := metaOf(t, st, meetingID)
+		m.TrimmedAt = fixedClock.Add(24 * time.Hour)
+		raw, err := json.MarshalIndent(m, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		commitMetaRaw(t, st, meetingID, 1, append(raw, '\n'))
+
+		calls := st.commitCalls
+		from := 0
+		out, err := svc.AppendDay(ctx, docwriter.AppendDayRequest{
+			ID: docwriter.RecordID(meetingID),
+			Append: materialalgo.Append{
+				Base:     1,
+				Revision: 2,
+				From:     &from,
+			},
+		})
+		if err != nil {
+			t.Fatalf("AppendDay on trimmed non-day returned error %v, want nil with StatusExpired before ErrNotDay", err)
+		}
+		if out.Status != docwriter.StatusExpired {
+			t.Fatalf("out.Status = %q, want %q", out.Status, docwriter.StatusExpired)
+		}
+		if out.Changed || out.Revision != 2 || out.Next != 0 {
+			t.Fatalf("out = %+v, want Changed=false Revision=2 Next=0", out)
+		}
+		if st.commitCalls != calls {
+			t.Fatalf("AppendDay on trimmed non-day committed: calls %d -> %d", calls, st.commitCalls)
+		}
+	})
 }
 
 type dayAppendCASStore struct {

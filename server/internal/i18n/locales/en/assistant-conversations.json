@@ -12,6 +12,7 @@
   "background_supervisor": "Background supervisor",
   "notice_delivery_refused": "This conversation refused an update from Persona about a task or a chat. It was not delivered and will not be sent again.",
   "relay_delivery_failed": "Message could not be delivered",
+  "relay_sign_in_changed": "This conversation was started with a sign-in that Antigravity on this computer no longer uses, so it can't continue and messages to it are not delivered. Continue its work in a new conversation.",
   "supervision_delivery_failed": "This conversation cannot receive task follow-up instructions. Open the task for its latest status and reports. Supported launchers on this computer: {launchers}.",
   "supervision_delivery_refused": "This conversation refused a task follow-up message, and it will not be sent again. Open the task to see its latest status and reports.",
   "supervision_delivery_unconfirmed": "A task follow-up message could not be confirmed in this conversation after repeated checks, so Persona cleared the stuck queue entry to let newer updates through. Open your tasks to check for any missed updates.",

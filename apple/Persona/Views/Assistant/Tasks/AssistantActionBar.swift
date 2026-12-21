@@ -705,7 +705,7 @@ struct AssistantActionBar: View {
     /// Whether the role-pipeline dock card is open in the shared tray slot (mutually exclusive with `open`, `wrapUpOpen`, and `dock`).
     @State private var pipelineOpen = false
     @State private var pipelineSelectedID: String?
-    @State private var pipelineLingerIDs: Set<String> = []
+    @State private var pipelineLingerDeadlines: [String: Date] = [:]
     @State private var pipelineSeenActive: Set<String> = []
     @State private var pipelinePrevStages: [String: (index: Int, kind: RolePipelineStageKind)] = [:]
     @State private var pipelineHandoffFlash: String?
@@ -722,20 +722,28 @@ struct AssistantActionBar: View {
         let rolesOn = model.collaborationRolesEnabled
         let pipelineManager = model.collaborationRolesManager
         let pipelineTodos = rolesOn ? Array(store.todos.values) : []
+        let scopedPipelineTodos = rolesOn
+            ? pipelineTodos.filter { RolePipelineDockLogic.belongsToConversation($0, conversation: conversation, isMain: inMain, manager: pipelineManager) }
+            : []
         let pipelineItems = rolesOn
             ? RolePipelineDockLogic.visiblePipelines(
                 todos: pipelineTodos,
                 conversation: conversation,
                 isMain: inMain,
                 manager: pipelineManager,
-                lingerIDs: pipelineLingerIDs,
+                lingerIDs: Set(pipelineLingerDeadlines.keys),
                 statusOf: { todo in Self.pipelineTaskStatus(todo, store: store) }
             )
             : []
         let pipelineActiveCount = rolesOn
             ? RolePipelineDockLogic.activeCount(todos: pipelineTodos, conversation: conversation, isMain: inMain, manager: pipelineManager)
             : 0
-        let pipelineTrackKey = rolesOn ? pipelineItems.map { "\($0.id):\($0.summary.state.rawValue):\($0.summary.current)" }.joined(separator: "|") : ""
+        let pipelineTrackKey = rolesOn
+            ? scopedPipelineTodos
+                .sorted { $0.id < $1.id }
+                .map { "\($0.id):\($0.rolePipeline?.state.rawValue ?? ""):\($0.rolePipeline?.current ?? -1)" }
+                .joined(separator: "|")
+            : ""
         let dockIDs = dock != nil ? QuestionDock.cards(own: dockOwn, conversation: conversation).map(\.id) : []
         VStack(alignment: .leading, spacing: Theme.Space.s) {
             if let open {
@@ -822,7 +830,7 @@ struct AssistantActionBar: View {
         // No fade of its own: the chat runs on behind the bar and fades out there (`FooterFog`, #3696).
         .onChange(of: conversation) {
             open = nil; wrapUpOpen = false; pipelineOpen = false; pipelineSelectedID = nil
-            pipelineLingerIDs = []; pipelineSeenActive = []; pipelinePrevStages = [:]; pipelineHandoffFlash = nil
+            pipelineLingerDeadlines = [:]; pipelineSeenActive = []; pipelinePrevStages = [:]; pipelineHandoffFlash = nil
             expanded = []; drawn = []; planChoices = [:]
             acceptAllConfirmation = nil
         }
@@ -837,9 +845,26 @@ struct AssistantActionBar: View {
         // The pager steps aside while a tray is open (#12831).
         .onChange(of: open != nil || wrapUpOpen || pipelineOpen, initial: true) { _, tray in dock?.trayOpen = tray }
         .onChange(of: pipelineItems.isEmpty) { _, empty in if empty { pipelineOpen = false; pipelineSelectedID = nil } }
-        .task(id: pipelineTrackKey) {
+        .onChange(of: pipelineTrackKey, initial: true) {
             guard rolesOn else { return }
-            await trackPipelineTransitions(todos: pipelineTodos, conversation: conversation, isMain: inMain, manager: pipelineManager)
+            updatePipelineTransitions(todos: scopedPipelineTodos)
+        }
+        .task(id: pipelineHandoffFlash) {
+            guard let flash = pipelineHandoffFlash else { return }
+            try? await Task.sleep(for: .milliseconds(1500))
+            if !Task.isCancelled, pipelineHandoffFlash == flash {
+                withAnimation(Theme.Motion.state) { pipelineHandoffFlash = nil }
+            }
+        }
+        .task(id: pipelineLingerDeadlines) {
+            guard let earliest = pipelineLingerDeadlines.values.min() else { return }
+            let remaining = earliest.timeIntervalSinceNow
+            if remaining > 0 {
+                try? await Task.sleep(for: .seconds(remaining))
+            }
+            guard !Task.isCancelled else { return }
+            let now = Date()
+            pipelineLingerDeadlines = pipelineLingerDeadlines.filter { $0.value > now }
         }
         // Keeps QuestionDockState synchronized for scroll-collapse and non-occlusion without making ChatView observe TasksStore (#22140).
         .onChange(of: dockIDs, initial: true) { _, ids in dock?.syncCards(ids) }
@@ -1136,23 +1161,14 @@ struct AssistantActionBar: View {
     }
 
     private static func pipelineTaskStatus(_ todo: TodoItem, store: TasksStore) -> AssistantEntries.Status? {
-        switch store.state(todo) {
-        case .failed: return .failed
-        case .followup: return .followUp
-        case .needsYou: return .needsYou
-        case .working: return .working
-        case .waiting: return .waiting
-        case .unread: return .unread
-        case .notStarted: return .notStarted
-        case .done: return .done
-        }
+        let lookup = TodosLogic.makeSessionLookup(store.sessions(todo))
+        return AssistantEntries.status(todo, lookup: lookup, plans: store.plans, view: TodoStore.shared.views[todo.id])
     }
 
-    private func trackPipelineTransitions(todos: [TodoItem], conversation: String, isMain: Bool, manager: String?) async {
-        let scoped = todos.filter { RolePipelineDockLogic.belongsToConversation($0, conversation: conversation, isMain: isMain, manager: manager) }
-        var finishedNow: [String] = []
+    private func updatePipelineTransitions(todos: [TodoItem]) {
         var flashText: String?
-        for todo in scoped {
+        let now = Date()
+        for todo in todos {
             guard let rp = todo.rolePipeline else { continue }
             if RolePipelineDockLogic.isActiveState(rp.state) {
                 pipelineSeenActive.insert(todo.id)
@@ -1161,24 +1177,13 @@ struct AssistantActionBar: View {
                     flashText = String(localized: "\(prev.kind.displayName) → \(currentKind.displayName)")
                 }
                 pipelinePrevStages[todo.id] = (rp.current, currentKind)
-            } else if rp.state == .completed, pipelineSeenActive.contains(todo.id), !pipelineLingerIDs.contains(todo.id) {
+            } else if rp.state == .completed, pipelineSeenActive.contains(todo.id), pipelineLingerDeadlines[todo.id] == nil {
                 pipelineSeenActive.remove(todo.id)
-                finishedNow.append(todo.id)
+                pipelineLingerDeadlines[todo.id] = now.addingTimeInterval(3)
             }
         }
         if let flashText {
             withAnimation(Theme.Motion.state) { pipelineHandoffFlash = flashText }
-            try? await Task.sleep(for: .milliseconds(1500))
-            if !Task.isCancelled, pipelineHandoffFlash == flashText {
-                withAnimation(Theme.Motion.state) { pipelineHandoffFlash = nil }
-            }
-        }
-        if !finishedNow.isEmpty {
-            pipelineLingerIDs.formUnion(finishedNow)
-            try? await Task.sleep(for: .seconds(3))
-            if !Task.isCancelled {
-                pipelineLingerIDs.subtract(finishedNow)
-            }
         }
     }
 

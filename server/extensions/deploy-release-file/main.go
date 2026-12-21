@@ -142,7 +142,17 @@ func (v *Verifier) Check(_ context.Context, p wire.DeployCheckParams) (wire.Depl
 				inIncluded = true
 			}
 		}
-		if targetCommit != "" && ((runningCommit != "" && runningCommit == targetCommit) || inIncluded) {
+		if !isFullCommitSHA(targetCommit) {
+			return wire.DeployCheckResult{
+				State:          wire.DeployStateUnknown,
+				RunningCommit:  runningCommit,
+				RunningVersion: runningVersion,
+				CheckedAt:      v.now().UTC(),
+				Detail:         "target commit is not a full 40-character sha",
+				TargetURL:      targetURL,
+			}, nil
+		}
+		if (runningCommit != "" && runningCommit == targetCommit) || inIncluded {
 			return wire.DeployCheckResult{
 				State:          wire.DeployStateIn,
 				RunningCommit:  runningCommit,
@@ -152,12 +162,17 @@ func (v *Verifier) Check(_ context.Context, p wire.DeployCheckParams) (wire.Depl
 				TargetURL:      targetURL,
 			}, nil
 		}
-		if runningCommit == "" && !hasValidIncluded {
+		if !hasValidIncluded {
+			detail := "release entry omits included_commits; exclusion not proven"
+			if runningCommit == "" {
+				detail = "release entry has no full 40-character commit sha to verify inclusion"
+			}
 			return wire.DeployCheckResult{
 				State:          wire.DeployStateUnknown,
+				RunningCommit:  runningCommit,
 				RunningVersion: runningVersion,
 				CheckedAt:      v.now().UTC(),
-				Detail:         "release entry has no full 40-character commit sha to verify inclusion",
+				Detail:         detail,
 				TargetURL:      targetURL,
 			}, nil
 		}

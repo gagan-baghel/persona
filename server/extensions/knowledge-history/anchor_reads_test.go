@@ -579,3 +579,93 @@ func TestUnreadableRefreshAnchorGuardsAndImplicitMine(t *testing.T) {
 		}
 	})
 }
+
+func TestUnreadableAnchorHitsPreserveOwnerReacted(t *testing.T) {
+	for _, cached := range []bool{false, true} {
+		name := "refresh"
+		if cached {
+			name = "cached"
+		}
+		t.Run(name, func(t *testing.T) {
+			msgs := historyConv("g", 20, recentStart(20, time.Minute), time.Minute)
+			// Excluded bot-sender mention with valid owner reaction: must be kept when need.Mine is on.
+			msgs[10].Mentioned = true
+			msgs[10].SenderType = "bot"
+			msgs[10].Reactions = []history.SourceReaction{{Key: "thumbsup", Mine: true}}
+			// Excluded @all-only mention with valid owner reaction: must be kept when need.Mine is on.
+			msgs[11].MentionedAll = true
+			msgs[11].Reactions = []history.SourceReaction{{Key: "heart", Mine: true}}
+			// Excluded @all-only mention with blank owner reaction and non-owner reaction: must be dropped.
+			msgs[12].MentionedAll = true
+			msgs[12].Reactions = []history.SourceReaction{{Key: "   ", Mine: true}, {Key: "heart", Mine: false}}
+			// Excluded bot-sender mention with no reactions: must be dropped.
+			msgs[13].Mentioned = true
+			msgs[13].SenderType = "bot"
+
+			src := positionalSource("g", msgs)
+			src.hook = func(_ int, _ history.HistoryQuery) (history.HistoryPage, error, bool) {
+				return history.HistoryPage{Unreadable: true, CachedAnchorsAllowed: cached}, nil, true
+			}
+			hits := []history.HistoryAnchor{
+				{Chat: "g", Position: msgs[10].Position, At: msgs[10].At, Mention: true, Message: &msgs[10]},
+				{Chat: "g", Position: msgs[11].Position, At: msgs[11].At, Mention: true, Message: &msgs[11]},
+				{Chat: "g", Position: msgs[12].Position, At: msgs[12].At, Mention: true, Message: &msgs[12]},
+				{Chat: "g", Position: msgs[13].Position, At: msgs[13].At, Mention: true, Message: &msgs[13]},
+			}
+			if !cached {
+				src.anchorHook = func(q history.HistoryAnchorsQuery) (history.HistoryAnchors, error, bool) {
+					if q.Chat != "g" {
+						return history.HistoryAnchors{}, nil, false
+					}
+					return history.HistoryAnchors{Anchors: hits}, nil, true
+				}
+			}
+			ht := newHistoryTest(t, src)
+			ht.selection(func(s *testSelection) {
+				mr := historyMessages(t, intPtr(50), intPtr(0), false)
+				r := mr.Rules["mentions"]
+				r.IgnoreBotSenders = boolPtr(true)
+				r.IncludeAll = boolPtr(false)
+				mr.Rules["mentions"] = r
+				s.History[testSource] = testHistorySelection{Messages: mr}
+			})
+			resumeAnchorSearch(t, ht, hits...)
+			if got := ht.kept("g"); !slices.Equal(got, []int{10, 11}) {
+				t.Fatalf("%s kept %v, want [10 11]", name, got)
+			}
+			if counts := windowCounts(t, ht, "g"); counts["mine"] != 0 {
+				t.Fatalf("%s reaction-only hits must not mark nearMine, got counts=%v", name, counts)
+			}
+		})
+	}
+
+	t.Run("mentions_only_does_not_keep_owner_reacted_without_mine", func(t *testing.T) {
+		msgs := historyConv("g", 20, recentStart(20, time.Minute), time.Minute)
+		msgs[10].MentionedAll = true
+		msgs[10].Reactions = []history.SourceReaction{{Key: "thumbsup", Mine: true}}
+		src := positionalSource("g", msgs)
+		src.hook = func(_ int, _ history.HistoryQuery) (history.HistoryPage, error, bool) {
+			return history.HistoryPage{Unreadable: true}, nil, true
+		}
+		hit := history.HistoryAnchor{Chat: "g", Position: msgs[10].Position, At: msgs[10].At, Mention: true, Message: &msgs[10]}
+		src.anchorHook = func(q history.HistoryAnchorsQuery) (history.HistoryAnchors, error, bool) {
+			if q.Chat != "g" {
+				return history.HistoryAnchors{}, nil, false
+			}
+			return history.HistoryAnchors{Anchors: []history.HistoryAnchor{hit}}, nil, true
+		}
+		ht := newHistoryTest(t, src)
+		ht.selection(func(s *testSelection) {
+			mr := historyMessages(t, nil, intPtr(0), false)
+			mr.Rules["mine"] = testMessageRule{On: false}
+			r := mr.Rules["mentions"]
+			r.IncludeAll = boolPtr(false)
+			mr.Rules["mentions"] = r
+			s.History[testSource] = testHistorySelection{Messages: mr}
+		})
+		resumeAnchorSearch(t, ht, hit)
+		if got := ht.kept("g"); len(got) != 0 {
+			t.Fatalf("mentions-only kept %v, want none", got)
+		}
+	})
+}

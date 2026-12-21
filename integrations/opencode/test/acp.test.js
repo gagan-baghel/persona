@@ -451,6 +451,20 @@ test('opencodeCliMajorOf reads a binary once and again after it changes', async 
   assert.equal(runs, 4, 'a binary that cannot be found is not cached')
 })
 
+test('opencodeCliMajorOf does not cache transient --version failures as major 0', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'oc-cli-retry-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const bin = join(dir, 'opencode')
+  writeFileSync(bin, 'v2 binary')
+  const outputs = ['', 'opencode v2.5.1\n']
+  let runs = 0
+  const run = async () => outputs[Math.min(runs++, outputs.length - 1)]
+  assert.equal(await opencodeCliMajorOf(bin, {}, run), 0)
+  assert.equal(await opencodeCliMajorOf(bin, {}, run), 2, 'must re-probe after transient failure')
+  assert.equal(await opencodeCliMajorOf(bin, {}, run), 2, 'detected positive major version is cached')
+  assert.equal(runs, 2)
+})
+
 test('OpencodeAcpClient.stopChild settles promptly on failed spawn and when child.kill returns false', async () => {
   // Case 1: failed spawn (pid === undefined): must neither call child.kill (which can signal pid 0) nor hang.
   const noPidChild = makeFakeChild()

@@ -346,7 +346,7 @@ export function createKiroRuntime({
     return {
       raw, cwd, title: info.title || basename(cwd) || LABEL,
       updated: timestamp(info.updatedAt), status: 'idle', history: randomUUID(), rev: 0,
-      seen: new Set(), failures: [], startedHere: false, persisted: false, model: '',
+      seen: new Set(), failures: [], startedHere: false, persisted: false, stale: false, model: '',
       mode: 'default', effort: '', available: new Set(), wantedModel: '',
       assistant: false, memoryDir: '', pendingPermissions: 0,
     }
@@ -423,7 +423,11 @@ export function createKiroRuntime({
         if (!s.turn) {
           s.title = info.title || s.title
           const updated = timestamp(info.updatedAt)
-          if (updated && (!s.updated || updated > s.updated)) s.updated = updated
+          if (updated && (!s.updated || updated > s.updated)) {
+            s.updated = updated
+            if (s.loading || (s.content && !s.acp?.writable)) s.stale = true
+            if (!s.acp?.writable) restoreContextUsage(s, await savedContextUsage(s.raw))
+          }
           scheduleIdle(s)
         }
       }
@@ -501,9 +505,12 @@ export function createKiroRuntime({
 
   function loaded(s) {
     if (s.loading) return s.loading
-    if (s.acp?.writable) return Promise.resolve(s.acp)
+    if (s.acp?.writable && !s.stale) return Promise.resolve(s.acp)
     keepWorker(s)
     if (s.acp) discardWorker(s, s.acp)
+    const wasStale = s.stale
+    const loadUpdated = s.updated
+    s.stale = false
     s.loading = (async () => {
       if (stopped) throw new Error('Kiro runtime has stopped')
       if (!s.persisted) await scan()
@@ -556,9 +563,11 @@ export function createKiroRuntime({
           log('Kiro could not restore the selected model')
         }
         if (stopped) throw new Error('Kiro runtime has stopped')
+        if (!acp.writable || s.acp !== acp) throw new Error('Kiro ACP disconnected')
         s.effort = effectiveEffort(s.model, s.effort)
         return acp
       } catch (error) {
+        if (wasStale || (s.updated && (!loadUpdated || s.updated > loadUpdated))) s.stale = true
         discardWorker(s, acp)
         throw error
       } finally {
@@ -572,8 +581,10 @@ export function createKiroRuntime({
   }
 
   async function content(s) {
-    if (s.loading) await s.loading
-    if (!s.content) await loaded(s)
+    while (s.loading || !s.content || (s.stale && !s.turn && !s.modeChange)) {
+      if (s.loading) await s.loading
+      else await loaded(s)
+    }
     return s.content.items
   }
 
@@ -805,6 +816,7 @@ export function createKiroRuntime({
         if (await applyModel(s, acp, wanted)) s.wantedModel = wanted
         else log('Kiro does not offer the requested model; using its default')
       }
+      if (stopped || !acp.writable || s.acp !== acp) throw new Error('Kiro ACP disconnected during startup')
       // A model that cannot switch leaves the session on Kiro's default, whose
       // efforts may differ from the requested model's.
       if (s.effort && !effortsFor(s.wantedModel || s.model)?.includes(s.effort)) s.effort = ''
@@ -824,9 +836,12 @@ export function createKiroRuntime({
       return { session: row(s) }
     } catch (error) {
       keepWorker(s)
-      if (sessions.get(s.id) === s) sessions.delete(s.id)
+      const hadSession = sessions.get(s.id) === s
+      const wasPublished = hadSession && !s.starting
+      if (hadSession) sessions.delete(s.id)
       if (nativeSessions.get(s.raw) === s) nativeSessions.delete(s.raw)
       if (s.assistant && s.id) rt.assistantPid(s.id, 0)
+      if (wasPublished && !stopped) rt.sessionsChanged()
       await acp.stop()
       throw error
     }
@@ -991,8 +1006,10 @@ export function createKiroRuntime({
         await Promise.race([s.modeChange, interrupted])
         if (signal.aborted || stopped) throw notDelivered()
       }
-      turn.acp = await Promise.race([loaded(s), interrupted])
-      if (signal.aborted || !turn.acp.writable || stopped) throw notDelivered()
+      do {
+        turn.acp = await Promise.race([loaded(s), interrupted])
+        if (signal.aborted || !turn.acp.writable || stopped) throw notDelivered()
+      } while (s.stale)
       // Loading may have restored the ID from a previously failed turn.
       if (seen(s, key)) return release()
       // Read the session's earlier credits before this turn lands in the file, so the

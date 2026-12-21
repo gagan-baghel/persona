@@ -86,6 +86,7 @@ import persona.core.domain.tasks.assistantEntries
 import persona.core.domain.tasks.finishedSummary
 import persona.core.domain.tasks.showsJustFinished
 import persona.core.domain.tasks.triage
+import persona.core.domain.tasks.triageStatus
 import persona.core.domain.tasks.withTrayRunning
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -363,34 +364,39 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
     val rolesOn = host.collaborationRolesEnabled
     var pipelineOpen by remember(host.conversation) { mutableStateOf(false) }
     var pipelineSelectedId by remember(host.conversation) { mutableStateOf<String?>(null) }
-    val pipelineLingerIds = remember(host.conversation) { mutableStateListOf<String>() }
+    val pipelineLingerDeadlines = remember(host.conversation) { mutableStateMapOf<String, Long>() }
+    val pipelineLingerIds = pipelineLingerDeadlines.keys.toSet()
     val pipelineSeenActive = remember(host.conversation) { mutableSetOf<String>() }
     val pipelinePrevStages = remember(host.conversation) { mutableMapOf<String, Pair<Int, persona.core.contracts.generated.RolePipelineStageKind>>() }
     var pipelineHandoffFlash by remember(host.conversation) { mutableStateOf<String?>(null) }
-    val pipelineManager = if (rolesOn) todos.firstOrNull { it.rolePipeline != null }?.manager else null
-    val pipelineItems = remember(rolesOn, todos, host.conversation, everyTodo, pipelineManager, pipelineLingerIds.toSet()) {
+    val pipelineManager = host.manager?.takeIf(String::isNotBlank)
+    val pipelineItems = remember(rolesOn, todos, bySession, host.conversation, everyTodo, pipelineManager, pipelineLingerIds) {
         if (!rolesOn) emptyList()
         else MainPipelineDockLogic.visiblePipelines(
             todos = todos,
             conversation = host.conversation,
             isMain = everyTodo,
             manager = pipelineManager,
-            lingerIds = pipelineLingerIds.toSet(),
+            lingerIds = pipelineLingerIds,
+            statusOf = { todo -> todo.triageStatus({ bySession[it] }) },
         )
     }
     val pipelineActiveCount = remember(rolesOn, todos, host.conversation, everyTodo, pipelineManager) {
         if (!rolesOn) 0
         else MainPipelineDockLogic.activeCount(todos, host.conversation, everyTodo, pipelineManager)
     }
-    val pipelineTrackKey = if (rolesOn) {
-        pipelineItems.joinToString("|") { "${it.todo.id}:${it.summary.state.raw}:${it.summary.current}" }
-    } else ""
-    LaunchedEffect(rolesOn, pipelineTrackKey) {
+    val scopedPipelineTodos = remember(rolesOn, todos, host.conversation, everyTodo, pipelineManager) {
+        if (!rolesOn) emptyList()
+        else todos.filter { MainPipelineDockLogic.belongsToConversation(it, host.conversation, everyTodo, pipelineManager) }
+    }
+    val pipelineTrackKey = scopedPipelineTodos.joinToString("|") {
+        "${it.id}:${it.rolePipeline?.state?.raw}:${it.rolePipeline?.current}"
+    }
+    LaunchedEffect(rolesOn, host.conversation, pipelineTrackKey) {
         if (!rolesOn) return@LaunchedEffect
-        val finishedNow = mutableListOf<String>()
+        val now = System.currentTimeMillis()
         var flashText: String? = null
-        val scoped = todos.filter { MainPipelineDockLogic.belongsToConversation(it, host.conversation, everyTodo, pipelineManager) }
-        for (todo in scoped) {
+        for (todo in scopedPipelineTodos) {
             val rp = todo.rolePipeline ?: continue
             if (MainPipelineDockLogic.isActiveState(rp.state)) {
                 pipelineSeenActive.add(todo.id)
@@ -404,21 +410,28 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                 pipelinePrevStages[todo.id] = rp.current to kind
             } else if (rp.state == persona.core.contracts.generated.RolePipelineState.Completed &&
                 pipelineSeenActive.remove(todo.id) &&
-                todo.id !in pipelineLingerIds
+                todo.id !in pipelineLingerDeadlines
             ) {
-                finishedNow.add(todo.id)
+                pipelineLingerDeadlines[todo.id] = now + 3_000L
             }
         }
         if (flashText != null) {
             pipelineHandoffFlash = flashText
-            delay(1_500)
-            if (pipelineHandoffFlash == flashText) pipelineHandoffFlash = null
         }
-        if (finishedNow.isNotEmpty()) {
-            pipelineLingerIds.addAll(finishedNow)
-            delay(3_000)
-            pipelineLingerIds.removeAll(finishedNow.toSet())
-        }
+    }
+    LaunchedEffect(pipelineHandoffFlash) {
+        if (pipelineHandoffFlash == null) return@LaunchedEffect
+        delay(1_500)
+        pipelineHandoffFlash = null
+    }
+    LaunchedEffect(pipelineLingerDeadlines.toMap()) {
+        if (pipelineLingerDeadlines.isEmpty()) return@LaunchedEffect
+        val earliest = pipelineLingerDeadlines.values.minOrNull() ?: return@LaunchedEffect
+        val waitMs = (earliest - System.currentTimeMillis()).coerceAtLeast(0L)
+        if (waitMs > 0L) delay(waitMs)
+        val now = System.currentTimeMillis()
+        val expired = pipelineLingerDeadlines.entries.filter { it.value <= now }.map { it.key }
+        for (id in expired) pipelineLingerDeadlines.remove(id)
     }
     LaunchedEffect(pipelineItems.isEmpty()) {
         if (pipelineItems.isEmpty()) {
@@ -875,6 +888,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.runningTrayItems(
                         supervisorHandling = entry.supervisorHandling,
                         undispatched = entry.todo.isUndispatchedRunningTodo(entry.status) && !hasActiveSubtask,
                         showPipelineRail = host.collaborationRolesEnabled,
+                        pipelineStopped = entry.todo.rolePipeline?.let { MainPipelineDockLogic.stoppedState(it.state, entry.status) },
                         rowSteps = rowSteps,
                         expanded = entry.todo.id in runningTrayState.expandedIds,
                         onToggleExpand = { runningTrayState.toggleRow(entry.todo.id) },
@@ -927,6 +941,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.runningTrayItems(
                 queued = true,
                 waitingOnTitles = queuedTask.waitingOnTitles,
                 showPipelineRail = host.collaborationRolesEnabled,
+                pipelineStopped = entry.todo.rolePipeline?.let { MainPipelineDockLogic.stoppedState(it.state, entry.status) },
                 rowSteps = queuedSteps,
                 expanded = entry.todo.id in runningTrayState.expandedIds,
                 onToggleExpand = if (queuedSteps != null) ({ runningTrayState.toggleRow(entry.todo.id) }) else null,
@@ -1548,6 +1563,7 @@ private fun TrayProgressRow(
     waitingOnTitles: List<String> = emptyList(),
     undispatched: Boolean = false,
     showPipelineRail: Boolean = false,
+    pipelineStopped: RolePipelineStop? = null,
     rowSteps: RowSteps? = null,
     expanded: Boolean = false,
     onToggleExpand: (() -> Unit)? = null,
@@ -1694,7 +1710,7 @@ private fun TrayProgressRow(
                 }
                 val rowPipeline = row.todo?.rolePipeline?.takeIf { showPipelineRail }
                 if (rowPipeline != null) {
-                    RolePipelineMiniRail(rowPipeline)
+                    RolePipelineMiniRail(rowPipeline, pipelineStopped)
                 }
                 row.pr?.let { reference ->
                     val number = trayPullRequestNumber(reference)

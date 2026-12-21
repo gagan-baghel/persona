@@ -129,5 +129,42 @@ class MainPipelineDockTest {
         assertFalse(MainPipelineDockLogic.isActiveState(RolePipelineState.Completed))
         assertFalse(MainPipelineDockLogic.isActiveState(RolePipelineState.Cancelled))
         assertNull(MainPipelineDockLogic.stoppedState(RolePipelineState.PendingReview, TriageStatus.Failed))
+        assertEquals(RolePipelineStop.UsageLimit, MainPipelineDockLogic.stoppedState(RolePipelineState.Running, TriageStatus.UsageLimit))
+        assertEquals(RolePipelineStop.Failed, MainPipelineDockLogic.stoppedState(RolePipelineState.Ready, TriageStatus.Failed))
+    }
+
+    @Test fun hotSwapEligibilityAndRoleHandleNormalizationMatchServerRules() {
+        val singleStage = listOf(
+            RolePipelineSummaryStage(RolePipelineStageID("s1"), RolePipelineStageKind.Implement, CollaborationRoleSlug("@coder"), current = true),
+        )
+        val parallelStage = listOf(
+            RolePipelineSummaryStage(
+                RolePipelineStageID("s1"),
+                RolePipelineStageKind.Verify,
+                CollaborationRoleSlug("@verifier"),
+                current = true,
+                verifySeats = listOf(RolePipelineSummarySeat(CollaborationRoleSlug("@sec"), RolePipelineSeatState.Running)),
+            ),
+        )
+        val base = summary(RolePipelineState.Running, current = 0)
+        assertTrue(MainPipelineDockLogic.canHotSwap(base.copy(stages = singleStage, state = RolePipelineState.Running)))
+        assertTrue(MainPipelineDockLogic.canHotSwap(base.copy(stages = singleStage, state = RolePipelineState.Rework)))
+        assertTrue(MainPipelineDockLogic.canHotSwap(base.copy(stages = singleStage, state = RolePipelineState.Ready)))
+        assertFalse(MainPipelineDockLogic.canHotSwap(base.copy(stages = singleStage, state = RolePipelineState.NeedsUser)))
+        assertFalse(MainPipelineDockLogic.canHotSwap(base.copy(stages = singleStage, state = RolePipelineState.PendingReview)))
+        assertFalse(MainPipelineDockLogic.canHotSwap(base.copy(stages = singleStage, state = RolePipelineState.Completed)))
+        assertFalse(MainPipelineDockLogic.canHotSwap(base.copy(stages = parallelStage, state = RolePipelineState.Running)))
+
+        assertEquals("@review", MainPipelineDockLogic.roleTag("review"))
+        assertEquals("@review", MainPipelineDockLogic.roleTag("@review"))
+        assertTrue(MainPipelineDockLogic.roleTag("coder").equals(MainPipelineDockLogic.roleTag("@Coder"), ignoreCase = true))
+    }
+
+    @Test fun managerScopingIsolatesMultipleAssistants() {
+        val m1Pipe = Todo(id = "m1-p", title = "Assistant A", origin = "main-a", manager = "mgr-a", rolePipeline = summary())
+        val m2Pipe = Todo(id = "m2-p", title = "Assistant B", origin = "main-b", manager = "mgr-b", rolePipeline = summary())
+        val list = listOf(m1Pipe, m2Pipe)
+        assertEquals(listOf("m2-p"), MainPipelineDockLogic.visiblePipelines(list, "main-b", isMain = true, manager = "mgr-b").map { it.todo.id })
+        assertEquals(listOf("m1-p"), MainPipelineDockLogic.visiblePipelines(list, "main-a", isMain = true, manager = "mgr-a").map { it.todo.id })
     }
 }
