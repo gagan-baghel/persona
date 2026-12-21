@@ -289,15 +289,15 @@ func TestHistoryTokenIncludesProjectionRevision(t *testing.T) {
 	}
 
 	tok := HistoryToken(path)
-	if !strings.HasPrefix(tok, "traex-hist-p2-") {
-		t.Fatalf("HistoryToken = %q, want projection-versioned prefix %q so pre-upgrade cursors reset", tok, "traex-hist-p2-")
+	if !strings.HasPrefix(tok, "traex-hist-p3-") {
+		t.Fatalf("HistoryToken = %q, want projection-versioned prefix %q so pre-upgrade cursors reset", tok, "traex-hist-p3-")
 	}
 	if !strings.HasSuffix(tok, ".r0") {
 		t.Fatalf("HistoryToken = %q, want .r0 suffix preserved", tok)
 	}
 
 	missing := HistoryToken(filepath.Join(dir, "missing.jsonl"))
-	if !strings.HasPrefix(missing, "traex-hist-p2-") {
-		t.Fatalf("missing path HistoryToken = %q, want projection-versioned prefix %q", missing, "traex-hist-p2-")
+	if !strings.HasPrefix(missing, "traex-hist-p3-") {
+		t.Fatalf("missing path HistoryToken = %q, want projection-versioned prefix %q", missing, "traex-hist-p3-")
 	}
 }

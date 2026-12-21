@@ -373,7 +373,7 @@ var historyTokens = &historyTokenRegistry{seens: map[string]*historyGeneration{}
 // Bump this whenever projection changes add, remove, or re-render items for an
 // unchanged rollout file so HistoryToken invalidates stale client since_seq /
 // after_seq cursors and cached transcript pages across plugin upgrades.
-const ProjectionVersion = 2
+const ProjectionVersion = 3
 
 func (r *historyTokenRegistry) token(path string) string {
 	base := fnv.New64a()
