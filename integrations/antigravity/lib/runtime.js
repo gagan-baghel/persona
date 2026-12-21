@@ -5169,15 +5169,24 @@ async function sendTurn(params, preserveLatest = false, policyFollowUpCount = 0)
     }
     const ready = release && !waiting && promiseForEntry(entry);
     if (!ready) entry.input = acceptedInput(rawId, entry);
+    const autoDrain = !runner && waiting?.parkedBeforeWrite && !waiting.recovered && !awaitingEcho(pid) && !hasLiveWork(pid) && !isNativeBusy(rawId);
     replaceQueue(pid, [...queue, entry]);
-    runner?.nativePrompt?.wake();
-    rt.sessionsChanged(0);
+    if (autoDrain) {
+      const first = shiftQueue(pid, waiting);
+      first.fromQueue = true;
+      first.continuation = undefined;
+      first.steerFailed = false;
+      startQueue(rawId, pid, first, true);
+    } else {
+      runner?.nativePrompt?.wake();
+      rt.sessionsChanged(0);
+    }
     return ready || queuedReceipt();
   }
   return startQueue(rawId, pid, entry);
 }
-function startQueue(rawId, pid, entry) {
-  const ready = promiseForEntry(entry), started = {};
+function startQueue(rawId, pid, entry, detach = false) {
+  const ready = detach ? undefined : promiseForEntry(entry), started = {};
   activeTurns.set(pid, started);
   started.promise = runQueue(rawId, pid, started, entry);
   rt.sessionsChanged(0);
@@ -5193,6 +5202,14 @@ function promiseForEntry(entry) {
 }
 function queuedPromptBusy(reason = "background_tasks") { // #32474: background work holds the request open, no room
   return new RpcError("Antigravity session is busy", "busy", { delivered: "none", reason, retryable: true });
+}
+function hasActiveBackgroundWork(rawId, acp) {
+  if (!acp?.proc || !acp.isSessionLoaded(rawId)) return false;
+  if (permissionAsks.get(rawId)?.size || autonomousTurns.has(toPersonaId(rawId))) return true;
+  if (profileIdOf(acp.channelSpec.id) ? profileSummaryFailures.has(acp.channelSpec.id) : summaryReadFailure.count > 0) return true;
+  const states = readConversationStates();
+  const bg = backgroundTasks(rawId, exportedTranscriptOf(rawId).steps);
+  return work.protectsWorker(acp, rawId, states, bg, false);
 }
 function markUndeliveredHead(pid, entry) { // Not a failed turn. The hub keeps a refused Persona message (as for Claude)
   if (entry.isAsst && entry.reject) shiftQueue(pid, entry);
@@ -5226,7 +5243,10 @@ async function runQueue(rawId, pid, runner, entry) {
           !archived.has(rawId) && queuedInputs.contains(rawId, entry.input)) {
         const rest = queuedTurns.get(pid) ?? [];
         queuedTurns.set(pid, [entry, ...rest]);
-        if (!refused) break;
+        if (!refused) {
+          entry.parkedBeforeWrite = sendable(entry);
+          break;
+        }
         // Refused for good before anything reached Antigravity (#36759): holding it would stall the queue behind it
         // and could deliver it later behind the hub's back. It leaves; its row shows why (promptFailures).
         replaceQueue(pid, rest);
@@ -5265,7 +5285,15 @@ async function runQueue(rawId, pid, runner, entry) {
         ready: () => !runner.finishPending || released(done) || done.cancelled || !runner.acp.proc,
         compatible: head => handoffEligible(rawId, runner, head),
         timeoutMs: interruptSettleMs,
-        expired: head => markUndeliveredHead(pid, head),
+        expired: head => {
+          if (runner.waiting && native?.open && !head.reject && !handoffEligible(rawId, runner, head) &&
+              !hasActiveBackgroundWork(rawId, runner.acp)) {
+            runner.acp?.cancel(rawId, "idle_prompt_close").catch(() => {});
+            native.settle(false);
+            return;
+          }
+          markUndeliveredHead(pid, head);
+        },
       };
       for (;;) {
         runner.waiting = !!native?.open;

@@ -130,9 +130,10 @@ func (s *Service) PutRecording(ctx context.Context, req PutRecordingRequest) (*W
 // buildUploadMeta maps a cleaned upload onto the current meta, replacing the
 // fields the upload owns and carrying every other field forward.
 func buildUploadMeta(cur *Meta, exists bool, did kbdoc.DomainID, u materialalgo.Upload, req PutRecordingRequest, endedAt time.Time, now time.Time) *Meta {
-	m := cur
-	if !exists || m == nil {
-		m = &Meta{ID: RecordID(did)}
+	m := &Meta{ID: RecordID(did)}
+	if exists && cur != nil {
+		cp := *cur
+		m = &cp
 	}
 	m.ID = RecordID(did)
 	m.Revision = u.Revision

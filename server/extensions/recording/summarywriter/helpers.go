@@ -3,6 +3,7 @@ package summarywriter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sort"
 	"time"
 
@@ -378,6 +379,8 @@ func algoParts(collected []collectedPart) []minutesalgo.Part {
 	return out
 }
 
+var errMinutesTodosNoop = errors.New("minutes todos unchanged")
+
 // SetMinutesTodos records confirmed to-do ids against minutes version. When
 // version matches the stored minutes the action ids are used directly;
 // otherwise byTask maps "who\x00what" keys for a newer minutes generation.
@@ -386,44 +389,7 @@ func (s *Service) SetMinutesTodos(ctx context.Context, id string, version int, t
 	if err != nil {
 		return nil, err
 	}
-	raw, err := s.loadPart(ctx, did, kbdoc.DocMinutes)
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) == 0 {
-		return nil, ErrNotFound
-	}
-	var doc minutesDoc
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, err
-	}
-	changed := false
-	switch {
-	case doc.Version == version:
-		for i := range doc.Actions {
-			if t := todos[doc.Actions[i].ID]; t != "" && doc.Actions[i].TodoID != t {
-				doc.Actions[i].TodoID, changed = t, true
-			}
-		}
-	case byTask != nil:
-		for i := range doc.Actions {
-			key := minutesalgo.TodoKey(doc.Actions[i].Who, doc.Actions[i].What)
-			if t := byTask[key]; t != "" && doc.Actions[i].TodoID == "" {
-				doc.Actions[i].TodoID, changed = t, true
-			}
-		}
-	default:
-		return nil, ErrMinutesStale
-	}
-	if !changed {
-		return &doc, nil
-	}
-	// Re-render is not needed for todo ids; commit the updated minutes doc
-	// against the current record revision.
-	docRaw, err := encodeDoc(&doc)
-	if err != nil {
-		return nil, err
-	}
+	var updated minutesDoc
 	_, err = s.commit(ctx, "", func(attempt int) (kbdoc.Commit, error) {
 		_, curRev, exists, rerr := s.loadMeta(ctx, did)
 		if rerr != nil {
@@ -432,14 +398,53 @@ func (s *Service) SetMinutesTodos(ctx context.Context, id string, version int, t
 		if !exists {
 			return kbdoc.Commit{}, ErrNotFound
 		}
+		raw, rerr := s.loadPart(ctx, did, kbdoc.DocMinutes)
+		if rerr != nil {
+			return kbdoc.Commit{}, rerr
+		}
+		if len(raw) == 0 {
+			return kbdoc.Commit{}, ErrNotFound
+		}
+		var doc minutesDoc
+		if uerr := json.Unmarshal(raw, &doc); uerr != nil {
+			return kbdoc.Commit{}, uerr
+		}
+		changed := false
+		switch {
+		case doc.Version == version:
+			for i := range doc.Actions {
+				if t := todos[doc.Actions[i].ID]; t != "" && doc.Actions[i].TodoID != t {
+					doc.Actions[i].TodoID, changed = t, true
+				}
+			}
+		case byTask != nil:
+			for i := range doc.Actions {
+				key := minutesalgo.TodoKey(doc.Actions[i].Who, doc.Actions[i].What)
+				if t := byTask[key]; t != "" && doc.Actions[i].TodoID == "" {
+					doc.Actions[i].TodoID, changed = t, true
+				}
+			}
+		default:
+			return kbdoc.Commit{}, ErrMinutesStale
+		}
+		updated = doc
+		if !changed {
+			return kbdoc.Commit{}, errMinutesTodosNoop
+		}
+		// Re-render is not needed for todo ids; commit the updated minutes doc
+		// against the current record revision.
+		docRaw, eerr := encodeDoc(&doc)
+		if eerr != nil {
+			return kbdoc.Commit{}, eerr
+		}
 		return kbdoc.Commit{
 			DomainID:     did,
 			BaseRevision: curRev,
 			Docs:         []kbdoc.DocPart{{Kind: kbdoc.DocMinutes, Content: docRaw}},
 		}, nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errMinutesTodosNoop) {
 		return nil, err
 	}
-	return &doc, nil
+	return &updated, nil
 }

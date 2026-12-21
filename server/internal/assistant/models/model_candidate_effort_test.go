@@ -231,7 +231,7 @@ func TestModelCandidateEffortCapabilities(t *testing.T) {
 			if api == "messages" {
 				check("plain", "off", "off", "plain:disabled")
 				check("plain", "minimal", "", "plain:")
-				check("limited", "off", "low", "limited:low")
+				check("limited", "off", "off", "limited:disabled")
 				check("retry", "off", "", "retry:disabled", "retry:")
 				check("retry", "off", "", "retry:")
 			} else {
