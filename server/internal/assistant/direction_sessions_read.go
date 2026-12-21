@@ -467,7 +467,7 @@ func (tb *treeBuild) directionTreeSessionRows(groups map[string][]directionSessi
 
 func (s *Service) toolDirectionGet(ctx context.Context, self string, args json.RawMessage) (string, error) {
 	cfg := s.settings(ctx)
-	id, err := convpins.DirectionGetID(args, self, cfg.Main, cfg.Leaders)
+	id, err := convpins.DirectionGetID(args, self, cfg.Main, func(id string) bool { return s.isLeader(ctx, id) })
 	if err != nil {
 		return "", err
 	}
@@ -479,7 +479,7 @@ func (s *Service) toolDirectionGet(ctx context.Context, self string, args json.R
 		return s.privateSupervisor(ctx, space) || s.trackPolicy(ctx, space).DenyMainRead
 	}
 	seat, _ := s.activeSupervisor(ctx, id)
-	if (!known && !slices.Contains(cfg.Leaders, id)) || s.directionHidden(ctx, id, d, known, private) ||
+	if (!known && !s.isLeader(ctx, id)) || s.directionHidden(ctx, id, d, known, private) ||
 		(seat.IsSpace() && private(seat.Space)) || (d.Outside != nil && s.noticePrivate(ctx, "", id)) {
 		return "", convpins.ErrDirectionDenied
 	}

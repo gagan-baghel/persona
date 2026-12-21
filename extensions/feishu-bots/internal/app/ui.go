@@ -34,6 +34,19 @@ func (s *Service) actionUI(ctx context.Context, r *ext.UIRequest) (*wire.ActionR
 		if v := strings.TrimSpace(r.Values["app_secret"]); v != "" {
 			cfg.AppSecret = v
 		}
+		if v := strings.TrimSpace(r.Values["meeting_calendar_user_token"]); v != "" {
+			cfg.Meeting.CalendarUserToken = v
+		}
+		if (cfg.AppSecret != "" || cfg.Meeting.CalendarUserToken != "") && !s.store.HasKeyRing() {
+			s.mu.Lock()
+			eh := s.extHub
+			s.mu.Unlock()
+			if eh != nil {
+				if kr, kerr := store.EnsureKeyRing(ctx, hubSecretAdapter{secrets: eh.Secrets()}, ""); kerr == nil && kr != nil {
+					_ = s.store.SetKeyRing(kr)
+				}
+			}
+		}
 		if v := strings.TrimSpace(r.Values["owner_open_id"]); v != "" {
 			cfg.OwnerOpenID = v
 		}
@@ -70,13 +83,21 @@ func (s *Service) actionUI(ctx context.Context, r *ext.UIRequest) (*wire.ActionR
 			return &wire.ActionResult{Toast: "未找到机器人"}, nil
 		}
 		cfg.Enabled = !cfg.Enabled
-		_, _ = s.store.UpsertBot(cfg)
+		if _, err := s.store.UpsertBot(cfg); err != nil {
+			return &wire.ActionResult{Toast: "切换失败：" + err.Error()}, nil
+		}
 		s.syncAllRunners()
 		return &wire.ActionResult{View: s.buildView()}, nil
 
 	case "delete_bot":
 		botID := strings.TrimSpace(r.Values["bot_id"])
-		_, _ = s.store.DeleteBot(botID)
+		deleted, err := s.store.DeleteBot(botID)
+		if err != nil {
+			return &wire.ActionResult{Toast: "删除失败：" + err.Error()}, nil
+		}
+		if !deleted {
+			return &wire.ActionResult{Toast: "未找到机器人 " + botID, View: s.buildView()}, nil
+		}
 		s.syncAllRunners()
 		return &wire.ActionResult{Toast: "已删除机器人 " + botID, View: s.buildView()}, nil
 
@@ -101,7 +122,13 @@ func (s *Service) buildView() *wire.View {
 	for _, b := range bots {
 		statusText := "已停用"
 		tone := "neutral"
-		if b.Enabled {
+		if secErr := s.store.BotSecretError(b.ID); secErr != "" {
+			statusText = "密钥错误"
+			tone = "negative"
+		} else if store.IsSealed(b.AppSecret) || store.IsSealed(b.Meeting.CalendarUserToken) {
+			statusText = "凭据已锁定"
+			tone = "negative"
+		} else if b.Enabled {
 			statusText = "连接中"
 			tone = "warning"
 			if r := s.currentRunner(b.ID); r != nil {
@@ -157,6 +184,7 @@ func (s *Service) buildView() *wire.View {
 			},
 		},
 		{Type: wire.ComponentField, Kind: wire.FieldKindText, Name: "meeting_keywords", Label: "自动入会标题关键词（逗号分隔，可选）", Placeholder: "例如 评审,复盘,周会"},
+		{Type: wire.ComponentField, Kind: wire.FieldKindSecret, Name: "meeting_calendar_user_token", Label: "飞书日历 User Token（自动入会可选）", Placeholder: "留空则保留原令牌（加密保存）"},
 		{Type: wire.ComponentButton, Title: "保存并启动机器人", Role: "normal", Action: &wire.Action{ID: "save_bot"}},
 	}
 

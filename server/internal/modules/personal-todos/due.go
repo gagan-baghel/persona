@@ -51,7 +51,7 @@ var somedayNoDate = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
 // Ties keep the list's order, and every bucket is listed, an empty one too.
 func dueGroups(items []modapi.PersonalTodo, now time.Time, loc *time.Location) dueBoard {
 	y, m, d := now.In(loc).Date()
-	today := time.Date(y, m, d, 0, 0, 0, 0, loc)
+	today := dueDayStart(y, m, d, loc)
 	var overdue, dueToday, later []dueMember
 	var next time.Time
 	soonest := func(at time.Time) {
@@ -110,16 +110,32 @@ func dueMoments(item modapi.PersonalTodo, loc *time.Location) dueMember {
 	if !item.DueAt.IsZero() {
 		at := item.DueAt.Time()
 		y, m, d := at.In(loc).Date()
-		return dueMember{at: at, day: time.Date(y, m, d, 0, 0, 0, 0, loc), dated: true}
+		return dueMember{at: at, day: dueDayStart(y, m, d, loc), dated: true}
 	}
 	if item.DueDate == "" {
 		return dueMember{}
 	}
-	day, err := time.ParseInLocation("2006-01-02", item.DueDate, loc)
+	date, err := time.Parse("2006-01-02", item.DueDate)
 	if err != nil {
 		return dueMember{}
 	}
-	return dueMember{at: day.AddDate(0, 0, 1), day: day, allDay: true, dated: true}
+	y, m, d := date.Date()
+	return dueMember{at: dueDayStart(y, m, d+1, loc), day: dueDayStart(y, m, d, loc), allDay: true, dated: true}
+}
+
+// dueDayStart is the first instant of calendar date year-month-day in loc. Where the clocks jump forward at midnight
+// (America/Havana, America/Santiago), Go normalizes the nonexistent midnight back to 23:00 the evening before;
+// ZoneBounds resolves the transition instant that begins the day.
+func dueDayStart(year int, month time.Month, day int, loc *time.Location) time.Time {
+	y, m, d := time.Date(year, month, day, 0, 0, 0, 0, time.UTC).Date()
+	t := time.Date(y, m, d, 0, 0, 0, 0, loc)
+	if t.Year() != y || t.Month() != m || t.Day() != d {
+		_, end := t.ZoneBounds()
+		if !end.IsZero() {
+			return end.In(loc)
+		}
+	}
+	return t
 }
 
 // dueSoonestFirst orders dated items by their day, all-day before timed on the same day, then by time; the undated

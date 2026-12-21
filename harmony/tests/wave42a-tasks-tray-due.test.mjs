@@ -403,9 +403,9 @@ test('Core Tasks search capability follows roster strictly, sends q=, handles 40
 
 // ── 3. Personal To-dos Search + Active Due Groups + Reopen Where It Was (#25601/#25695/#25915) ─
 
-test('Personal To-dos due groups match all 7 shared spec/fixtures/due-groups/cases.json cases', () => {
+test('Personal To-dos due groups match all 9 shared spec/fixtures/due-groups/cases.json cases', () => {
   const fixture = readJson(resolve(repoRoot, 'spec/fixtures/due-groups/cases.json'));
-  assert.equal(fixture.cases.length, 7);
+  assert.equal(fixture.cases.length, 9);
 
   for (const c of fixture.cases) {
     const nowMs = Date.parse(c.now);

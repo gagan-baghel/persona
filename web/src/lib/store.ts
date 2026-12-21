@@ -36,7 +36,7 @@ import { timeMs, timeNs } from "./times";
 import { agentKey, NO_PINS, pinsOf, type AgentPins } from "./pins";
 import { holdNotedSeen, recordMarkedSeen, releaseOpenSeen, releaseSeen, resetSeenVisit } from "./seen-rows";
 import type { TodoBoardProjection, TodoBoardRead, TodoClosedCursor, TodoReadMetadata, TodoWriteDelta } from "./todo-board-wire";
-import { isBlockingBackground, type AssistantInfo, type Interaction, type Item, type Machine, type MeshHub, type Session } from "./types";
+import { isBlockingBackground, type AssistantInfo, type ConversationPin, type Interaction, type Item, type Machine, type MeshHub, type Session } from "./types";
 import type { Resolution } from "./answered";
 import type { DelegatedAnswer, Reanswer } from "./delegate";
 import { answersIn } from "./delegate-reads";

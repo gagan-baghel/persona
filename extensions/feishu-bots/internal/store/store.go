@@ -287,9 +287,11 @@ type stateFile struct {
 
 // Store provides thread-safe atomic persistence in the extension's private data directory (0600).
 type Store struct {
-	mu   sync.RWMutex
-	path string
-	data stateFile
+	mu         sync.RWMutex
+	path       string
+	keyring    *KeyRing
+	secretErrs map[string]string
+	data       stateFile
 }
 
 // Open loads or initializes the state file under dir.
@@ -353,7 +355,7 @@ func ensureMaps(st *stateFile) {
 }
 
 func (s *Store) saveLocked() error {
-	raw, err := json.MarshalIndent(s.data, "", "  ")
+	raw, err := s.marshalSealedStateLocked()
 	if err != nil {
 		return err
 	}
@@ -407,6 +409,9 @@ func (s *Store) UpsertBot(b BotConfig) (BotConfig, error) {
 	if err := s.saveLocked(); err != nil {
 		return BotConfig{}, err
 	}
+	if s.secretErrs != nil && !IsSealed(b.AppSecret) && !IsSealed(b.Meeting.CalendarUserToken) {
+		delete(s.secretErrs, b.ID)
+	}
 	return b, nil
 }
 
@@ -420,6 +425,9 @@ func (s *Store) DeleteBot(id string) (bool, error) {
 	delete(s.data.Bots, id)
 	delete(s.data.Permits, id)
 	delete(s.data.SeenChats, id)
+	if s.secretErrs != nil {
+		delete(s.secretErrs, id)
+	}
 	for k, v := range s.data.Sessions {
 		if v.BotID == id {
 			delete(s.data.Sessions, k)

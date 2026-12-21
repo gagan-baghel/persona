@@ -88,6 +88,13 @@ func TestEndToEndNonMainIsolationPromptShadowAndConfirm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	kr, err := store.NewKeyRing("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetKeyRing(kr); err != nil {
+		t.Fatal(err)
+	}
 	botCfg, err := st.UpsertBot(store.BotConfig{
 		ID:           "sre-bot",
 		Name:         "SRE Bot",

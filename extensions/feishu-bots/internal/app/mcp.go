@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -126,22 +128,64 @@ func (s *Service) describeWriteTool(name string, args json.RawMessage) (wire.MCP
 	}
 }
 
-func (s *Service) doWriteTool(ctx context.Context, name string, args json.RawMessage, reqID string) (any, error) {
-	if !s.dedupe("do:" + reqID) {
-		return mcpJSON(map[string]any{"ok": true, "replayed": true, "request_id": reqID})
+func requestKey(name string, args json.RawMessage) string {
+	var canonical any
+	normalized := args
+	if json.Unmarshal(args, &canonical) == nil {
+		if b, err := json.Marshal(canonical); err == nil {
+			normalized = b
+		}
 	}
+	sum := sha256.Sum256(append([]byte(name+"\x00"), normalized...))
+	return hex.EncodeToString(sum[:])
+}
+
+// doWriteTool executes an approved write once per request_id.
+// Receipts are recorded ONLY after successful execution; a failed attempt is never marked completed,
+// and reusing a completed request_id with different tool/arguments returns a conflict error.
+func (s *Service) doWriteTool(ctx context.Context, name string, args json.RawMessage, reqID string) (wire.MCPToolCallResult, error) {
+	key := requestKey(name, args)
+
+	s.mu.Lock()
+	if prev, ok := s.receipts[reqID]; ok {
+		s.mu.Unlock()
+		if prev.key != key {
+			return wire.MCPToolCallResult{}, &ext.Error{
+				Code:    "conflict",
+				Message: fmt.Sprintf("request_id %q was already used with different tool arguments", reqID),
+			}
+		}
+		return prev.result, nil
+	}
+	s.mu.Unlock()
+
+	var (
+		res wire.MCPToolCallResult
+		err error
+	)
 	switch name {
 	case "feishubots_upsert_bot":
-		return s.toolUpsertBot(args)
+		res, err = s.toolUpsertBot(args)
 	case "feishubots_delete_bot":
-		return s.toolDeleteBot(args)
+		res, err = s.toolDeleteBot(args)
 	case "feishubots_set_rule":
-		return s.toolSetRule(args)
+		res, err = s.toolSetRule(args)
 	case "feishubots_join_meeting":
-		return s.toolJoinMeeting(ctx, args)
+		res, err = s.toolJoinMeeting(ctx, args)
 	default:
-		return nil, ext.NoContribution(name)
+		return wire.MCPToolCallResult{}, ext.NoContribution(name)
 	}
+	if err != nil {
+		return wire.MCPToolCallResult{}, err
+	}
+
+	s.mu.Lock()
+	if len(s.receipts) > 1000 {
+		clear(s.receipts)
+	}
+	s.receipts[reqID] = writeReceipt{key: key, result: res}
+	s.mu.Unlock()
+	return res, nil
 }
 
 func mcpJSON(v any) (wire.MCPToolCallResult, error) {
@@ -152,7 +196,7 @@ func mcpJSON(v any) (wire.MCPToolCallResult, error) {
 	return wire.MCPToolCallResult{Text: string(b)}, nil
 }
 
-func (s *Service) toolList(args json.RawMessage) (any, error) {
+func (s *Service) toolList(args json.RawMessage) (wire.MCPToolCallResult, error) {
 	var in struct {
 		BotID string `json:"bot_id"`
 	}
@@ -173,7 +217,11 @@ func (s *Service) toolList(args json.RawMessage) (any, error) {
 		}
 		hasSecret := b.AppSecret != ""
 		row := botRow{BotConfig: b.Redacted(), HasSecret: hasSecret}
-		if r := s.currentRunner(b.ID); r != nil {
+		if secErr := s.store.BotSecretError(b.ID); secErr != "" {
+			row.LastError = "credentials locked: " + secErr
+		} else if store.IsSealed(b.AppSecret) || store.IsSealed(b.Meeting.CalendarUserToken) {
+			row.LastError = "credentials locked: bot_secrets_key unavailable"
+		} else if r := s.currentRunner(b.ID); r != nil {
 			st := r.conn.State()
 			row.Connected = st.Connected
 			row.LastError = st.Error
@@ -186,32 +234,30 @@ func (s *Service) toolList(args json.RawMessage) (any, error) {
 	})
 }
 
-func (s *Service) toolUpsertBot(args json.RawMessage) (any, error) {
+func (s *Service) toolUpsertBot(args json.RawMessage) (wire.MCPToolCallResult, error) {
 	var in struct {
-		BotID                    string   `json:"bot_id"`
-		Name                     *string  `json:"name"`
-		Enabled                  *bool    `json:"enabled"`
-		AppID                    *string  `json:"app_id"`
-		AppSecret                *string  `json:"app_secret"`
-		Domain                   *string  `json:"domain"`
-		OwnerOpenID              *string  `json:"owner_open_id"`
-		SystemPrompt             *string  `json:"system_prompt"`
-		Space                    *string  `json:"space"`
-		Launcher                 *string  `json:"launcher"`
-		MachineID                *string  `json:"machine_id"`
-		RouteMode                *string  `json:"route_mode"`
-		PermitMode               *string  `json:"permit_mode"`
-		DefaultShadow            *bool    `json:"default_shadow"`
-		MeetingAutoJoin          *bool    `json:"meeting_auto_join"`
-		MeetingAcceptInvites     *bool    `json:"meeting_accept_invites"`
-		MeetingTitleKeywords     []string `json:"meeting_title_keywords"`
-		MeetingExcludeKeywords   []string `json:"meeting_exclude_keywords"`
-		MeetingCalendarUserToken *string  `json:"meeting_calendar_user_token"`
-		MeetingGreeting          *string  `json:"meeting_greeting"`
-		MeetingSummaryPrompt     *string  `json:"meeting_summary_prompt"`
+		BotID                  string   `json:"bot_id"`
+		Name                   *string  `json:"name"`
+		Enabled                *bool    `json:"enabled"`
+		AppID                  *string  `json:"app_id"`
+		Domain                 *string  `json:"domain"`
+		OwnerOpenID            *string  `json:"owner_open_id"`
+		SystemPrompt           *string  `json:"system_prompt"`
+		Space                  *string  `json:"space"`
+		Launcher               *string  `json:"launcher"`
+		MachineID              *string  `json:"machine_id"`
+		RouteMode              *string  `json:"route_mode"`
+		PermitMode             *string  `json:"permit_mode"`
+		DefaultShadow          *bool    `json:"default_shadow"`
+		MeetingAutoJoin        *bool    `json:"meeting_auto_join"`
+		MeetingAcceptInvites   *bool    `json:"meeting_accept_invites"`
+		MeetingTitleKeywords   []string `json:"meeting_title_keywords"`
+		MeetingExcludeKeywords []string `json:"meeting_exclude_keywords"`
+		MeetingGreeting        *string  `json:"meeting_greeting"`
+		MeetingSummaryPrompt   *string  `json:"meeting_summary_prompt"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
-		return nil, &ext.Error{Code: "invalid", Message: err.Error()}
+		return wire.MCPToolCallResult{}, &ext.Error{Code: "invalid", Message: err.Error()}
 	}
 	cfg, exists := s.store.GetBot(in.BotID)
 	if !exists {
@@ -231,9 +277,6 @@ func (s *Service) toolUpsertBot(args json.RawMessage) (any, error) {
 	}
 	if in.AppID != nil {
 		cfg.AppID = *in.AppID
-	}
-	if in.AppSecret != nil {
-		cfg.AppSecret = *in.AppSecret
 	}
 	if in.Domain != nil {
 		cfg.Domain = *in.Domain
@@ -274,9 +317,6 @@ func (s *Service) toolUpsertBot(args json.RawMessage) (any, error) {
 	if in.MeetingExcludeKeywords != nil {
 		cfg.Meeting.ExcludeKeywords = in.MeetingExcludeKeywords
 	}
-	if in.MeetingCalendarUserToken != nil {
-		cfg.Meeting.CalendarUserToken = *in.MeetingCalendarUserToken
-	}
 	if in.MeetingGreeting != nil {
 		cfg.Meeting.Greeting = *in.MeetingGreeting
 	}
@@ -286,28 +326,28 @@ func (s *Service) toolUpsertBot(args json.RawMessage) (any, error) {
 
 	saved, err := s.store.UpsertBot(cfg)
 	if err != nil {
-		return nil, &ext.Error{Code: "invalid", Message: err.Error()}
+		return wire.MCPToolCallResult{}, &ext.Error{Code: "invalid", Message: err.Error()}
 	}
 	s.syncAllRunners()
 	return mcpJSON(map[string]any{"ok": true, "bot": saved.Redacted()})
 }
 
-func (s *Service) toolDeleteBot(args json.RawMessage) (any, error) {
+func (s *Service) toolDeleteBot(args json.RawMessage) (wire.MCPToolCallResult, error) {
 	var in struct {
 		BotID string `json:"bot_id"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
-		return nil, &ext.Error{Code: "invalid", Message: err.Error()}
+		return wire.MCPToolCallResult{}, &ext.Error{Code: "invalid", Message: err.Error()}
 	}
 	deleted, err := s.store.DeleteBot(in.BotID)
 	if err != nil {
-		return nil, err
+		return wire.MCPToolCallResult{}, err
 	}
 	s.syncAllRunners()
 	return mcpJSON(map[string]any{"ok": true, "deleted": deleted, "bot_id": in.BotID})
 }
 
-func (s *Service) toolSetRule(args json.RawMessage) (any, error) {
+func (s *Service) toolSetRule(args json.RawMessage) (wire.MCPToolCallResult, error) {
 	var in struct {
 		BotID              string `json:"bot_id"`
 		RuleID             string `json:"rule_id"`
@@ -326,7 +366,7 @@ func (s *Service) toolSetRule(args json.RawMessage) (any, error) {
 		CooldownSec        int    `json:"cooldown_sec"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
-		return nil, &ext.Error{Code: "invalid", Message: err.Error()}
+		return wire.MCPToolCallResult{}, &ext.Error{Code: "invalid", Message: err.Error()}
 	}
 	enabled := true
 	if in.Enabled != nil {
@@ -349,13 +389,13 @@ func (s *Service) toolSetRule(args json.RawMessage) (any, error) {
 	}
 	saved, err := s.store.UpsertRule(in.BotID, rule, in.Delete)
 	if err != nil {
-		return nil, &ext.Error{Code: "invalid", Message: err.Error()}
+		return wire.MCPToolCallResult{}, &ext.Error{Code: "invalid", Message: err.Error()}
 	}
 	s.syncAllRunners()
 	return mcpJSON(map[string]any{"ok": true, "bot_id": saved.ID, "rules": saved.Rules})
 }
 
-func (s *Service) toolJoinMeeting(ctx context.Context, args json.RawMessage) (any, error) {
+func (s *Service) toolJoinMeeting(ctx context.Context, args json.RawMessage) (wire.MCPToolCallResult, error) {
 	var in struct {
 		BotID          string `json:"bot_id"`
 		MeetingNo      string `json:"meeting_no"`
@@ -363,15 +403,15 @@ func (s *Service) toolJoinMeeting(ctx context.Context, args json.RawMessage) (an
 		LeaveMeetingID string `json:"leave_meeting_id"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
-		return nil, &ext.Error{Code: "invalid", Message: err.Error()}
+		return wire.MCPToolCallResult{}, &ext.Error{Code: "invalid", Message: err.Error()}
 	}
 	cfg, ok := s.store.GetBot(in.BotID)
 	if !ok {
-		return nil, &ext.Error{Code: "invalid", Message: fmt.Sprintf("bot %q not found", in.BotID)}
+		return wire.MCPToolCallResult{}, &ext.Error{Code: "invalid", Message: fmt.Sprintf("bot %q not found", in.BotID)}
 	}
 	if strings.TrimSpace(in.LeaveMeetingID) != "" {
 		if err := s.meeting.Leave(ctx, cfg.ID, in.LeaveMeetingID); err != nil {
-			return nil, err
+			return wire.MCPToolCallResult{}, err
 		}
 		return mcpJSON(map[string]any{"ok": true, "left": in.LeaveMeetingID})
 	}
@@ -380,11 +420,11 @@ func (s *Service) toolJoinMeeting(ctx context.Context, args json.RawMessage) (an
 	}
 	client := s.clientFor(cfg)
 	if client == nil {
-		return nil, &ext.Error{Code: "invalid", Message: "bot is missing App ID / App Secret"}
+		return wire.MCPToolCallResult{}, &ext.Error{Code: "invalid", Message: "bot is missing App ID / App Secret"}
 	}
 	rec, err := s.meeting.JoinByNumber(ctx, cfg, client, in.MeetingNo, in.Password, "Manual join")
 	if err != nil {
-		return nil, err
+		return wire.MCPToolCallResult{}, err
 	}
 	return mcpJSON(map[string]any{"ok": true, "meeting": rec})
 }

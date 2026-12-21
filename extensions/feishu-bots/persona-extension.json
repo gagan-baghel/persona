@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "feishu-bots",
   "name": "飞书多机器人",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "在一台 Persona 上发布并管理多只独立飞书自建应用机器人：每只机器人拥有专属系统提示词、模型/执行器与隔离会话（默认不进入主对话）；支持群聊四级主动分诊（L1 暗中预研、L2 确认卡外发、L2.5 智能分诊 NO_REPLY、L3 自动回复）、动态通配群与进群首轮分诊、非 Owner 分级放行卡与出站脱敏，并支持按规则自动加入飞书会议并沉淀纪要。",
   "icon": "assets/icon.png",
   "publisher": "nwverse",
@@ -50,7 +50,7 @@
       },
       {
         "id": "feishubots_upsert_bot",
-        "description": "Create or update a Feishu bot instance (name, App ID, App Secret, domain, dedicated system prompt, routing mode, model/launcher, owner open_id, permit policy, and meeting auto-join settings). Secrets are sealed in extension storage and never returned.",
+        "description": "Create or update a Feishu bot instance's non-secret settings (name, App ID, domain, dedicated system prompt, routing mode, model/launcher, owner open_id, permit policy, and meeting auto-join rules). Credentials (App Secret and optional calendar user token) are never passed through tool arguments; enter them in the extension UI or settings where they are sealed with the hub-managed encryption key.",
         "access": "write",
         "input_schema": {
           "type": "object",
@@ -61,7 +61,6 @@
             "name": {"type": "string", "maxLength": 80},
             "enabled": {"type": "boolean"},
             "app_id": {"type": "string", "maxLength": 80},
-            "app_secret": {"type": "string", "maxLength": 256},
             "domain": {"type": "string", "enum": ["feishu", "lark"]},
             "owner_open_id": {"type": "string", "maxLength": 80},
             "system_prompt": {"type": "string", "maxLength": 16000},
@@ -83,7 +82,6 @@
               "maxItems": 32,
               "items": {"type": "string", "maxLength": 64}
             },
-            "meeting_calendar_user_token": {"type": "string", "maxLength": 512},
             "meeting_greeting": {"type": "string", "maxLength": 400},
             "meeting_summary_prompt": {"type": "string", "maxLength": 4000}
           }
@@ -155,7 +153,17 @@
       }
     ]
   },
+  "secrets": [
+    {
+      "name": "bot_secrets_key",
+      "title": "本地凭证加密密钥",
+      "description": "默认由 Persona 宿主自动托管的 32 字节 AES-256-GCM 密钥（64 位十六进制），用于加密保存每只飞书机器人的 App Secret 和日历令牌，绝不以明文落盘。"
+    }
+  ],
   "permissions": {
+    "secrets": {
+      "keys": ["bot_secrets_key"]
+    },
     "network": [
       "open.feishu.cn",
       "*.feishu.cn",
