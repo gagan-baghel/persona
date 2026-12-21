@@ -901,20 +901,23 @@ func TestManagerStopDrainsPruneQuietPublishSessions(t *testing.T) {
 	hub.setSessions("box", doneRow)
 	rr5NodeSessions(s1, "box", doneRow)
 
-	// Install Tell watcher AFTER rr5NodeSessions and BEFORE TurnEnded so initialPublish observes markQuietTurn's publish.
-	var initialPublish atomic.Int64
+	// Install Tell watcher AFTER rr5NodeSessions and BEFORE TurnEnded; wait specifically until markQuietTurn publishes
+	// TurnErrorNoOutput for parentID so the quiet mark is guaranteed to exist before BusHub.Run runs pruneTurns.
+	var quietMarked atomic.Bool
 	hub.hookMu.Lock()
 	hub.onTell = func(event string, params any) {
 		if event == "fleet.sessions" {
-			initialPublish.Add(1)
+			raw, _ := json.Marshal(params)
+			if strings.Contains(string(raw), proto.TurnErrorNoOutput) {
+				quietMarked.Store(true)
+			}
 		}
 	}
 	hub.hookMu.Unlock()
 	s1.TurnEnded(t.Context(), assistant.SessionRef{MachineID: "box", SessionID: parentID})
 
-	// Wait until the silent turn has been settled (its quiet mark is installed and markQuietTurn published).
-	if !pollUntil(5*time.Second, func() bool { return initialPublish.Load() > 0 }) {
-		t.Fatal("silent turn never marked quiet or published sessions")
+	if !pollUntil(5*time.Second, quietMarked.Load) {
+		t.Fatal("silent turn never marked quiet or published TurnErrorNoOutput")
 	}
 
 	// Arm a hold on the next fleet.sessions Tell (from pruneTurns -> judging.Go -> publishSessions).
