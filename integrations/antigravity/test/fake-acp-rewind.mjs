@@ -8,7 +8,7 @@ if (process.argv.includes('models')) {
   const dir = process.argv[2]
   let catalog
   try { catalog = JSON.parse(readFileSync(`${dir}/trajectory.json`, 'utf8')).models } catch {}
-  if (Array.isArray(catalog) && catalog.length) {
+  if (Array.isArray(catalog)) {
     for (const m of catalog) console.log(`${m.modelId}\t${m.name}`)
   } else {
     console.log('test-model\tTest Model')

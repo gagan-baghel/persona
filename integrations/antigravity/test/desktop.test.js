@@ -6205,7 +6205,7 @@ test('desktop close R12 hardening: cancelGen across settled interrupt, early pre
   t.after(() => { rmSync(dirA, { recursive: true, force: true }); rmSync(dirB, { recursive: true, force: true }) })
   const id = '22222222-3333-4444-8555-666666666677'
   const sessionId = 'desktop-agy-' + id
-  const nowIso = new Date().toISOString()
+  let nowIso = new Date().toISOString()
   const doneSteps = n => Array.from({ length: n }, (_, i) => ({ stepIndex: i, step: { status: 'CORTEX_STEP_STATUS_DONE' } }))
   const waitCmd = (idx, cmd) => ({ stepIndex: idx, step: { status: 'CORTEX_STEP_STATUS_WAITING', requestedInteraction: { runCommand: {} }, runCommand: { commandLine: cmd } } })
   const writeTx = (dir, lines) => {
@@ -6374,8 +6374,18 @@ test('desktop close R12 hardening: cancelGen across settled interrupt, early pre
   // fromLocal (transcript-derived) card MUST also pass final GetConversation lifecycle validation!
   {
     for (const convMode of ['archived', 'not_found', 'wrong_id']) {
-      let resolveCard
-      resolveNext = card => new Promise(r => { if (JSON.stringify(card).includes(`local-${convMode}`)) resolveCard = r })
+      // Resolving the previous interaction schedules a list refresh. Only
+      // answer the live card for this native revision and this exact command.
+      nowIso = new Date(Date.parse(nowIso) + 1000).toISOString()
+      const replies = new Map()
+      resolveNext = card => new Promise(resolve => {
+        if (card.tool_input?.command === `echo local-${convMode}`) replies.set(card.id, resolve)
+      })
+      const currentReply = () => {
+        const card = node.asked.findLast(c => replies.has(c.id) &&
+          !node.events.some(e => e.event === 'interaction.cancel' && e.params?.id === c.id))
+        return card && replies.get(card.id)
+      }
       writeTx(dirA, [
         { step_index: 0, type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', userInput: { items: [{ text: 'hi' }] } },
         { step_index: 1, status: 'CORTEX_STEP_STATUS_WAITING', requestedInteraction: { runCommand: {} }, runCommand: { commandLine: `echo local-${convMode}` } },
@@ -6386,7 +6396,11 @@ test('desktop close R12 hardening: cancelGen across settled interrupt, early pre
       profiles[dirA].summaryWaits = null
       profiles[dirA].steps = []
       await runtime.listNow()
-      await waitUntil(`fromLocal card for ${convMode}`, () => typeof resolveCard === 'function')
+      await waitUntil(`fromLocal card for ${convMode}`, () => currentReply() &&
+        node.last('runtime.sessions')?.sessions.some(s => s.session_id === sessionId &&
+          s.status === 'blocked' && s.updated_at === nowIso))
+      const resolveCard = currentReply()
+      assert.ok(resolveCard)
       const hBefore = calls.filter(c => c.method === 'HandleCascadeUserInteraction').length
       let convHit = 0
       onConvCall = async (_h, m) => {

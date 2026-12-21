@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1553,12 +1554,15 @@ test('fork preserves persisted explicit session models across companion restarts
   await t.test('cold fork with empty catalog still inherits transcript model ID without persisting .persona-model (#36645)', async (t) => {
     const withXHighId = records.map((step) =>
       step.type === 'PLANNER_RESPONSE' ? { ...step, model: 'gemini-future-xhigh' } : step)
-    const { node, config, fork, calls } = await fixture(t, {
+    const { node, home, config, fork, calls } = await fixture(t, {
       models: [],
       resumeDefaults: { model: 'gemini-future-low', mode: 'default' },
       sourceRecords: withXHighId,
     })
 
+    // A background discovery can finish before the fork. Its CLI output
+    // must agree with the explicitly empty ACP catalog in either order.
+    assert.equal(execFileSync(process.execPath, [fake, home, 'models'], { encoding: 'utf8' }).trim(), '')
     const result = await fork()
     assert.equal(result.session.model, 'gemini-future-xhigh')
     assert.equal(existsSync(join(config, 'brain', branch, '.persona-model')), false)
