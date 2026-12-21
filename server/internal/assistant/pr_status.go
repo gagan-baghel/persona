@@ -591,7 +591,7 @@ func (s *Service) applyExternalParkOnlyPRStatus(ctx context.Context, current Tod
 	if st == nil {
 		return s.applyPRStatusClaim(ctx, claim)
 	}
-	if err := st.PutSetting(ctx, claim.key(), claim); err != nil {
+	if err := s.tasks.turns.judging.Gated(st).PutSetting(ctx, claim.key(), claim); err != nil {
 		return err
 	}
 	return s.completePRStatusClaim(ctx, claim.key())

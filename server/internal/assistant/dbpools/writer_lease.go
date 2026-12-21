@@ -873,7 +873,8 @@ type WriterLeaseStore interface {
 	WriterLease() *db.ManagerWriterLease
 }
 
-// ReleaseWriterLease marks lease as released in Postgres (preserving epoch monotonicity) and clears the pool fence.
+// ReleaseWriterLease marks lease as released in Postgres (preserving epoch monotonicity). The released lease stays
+// bound on store until the pool closes so any stray post-release write fails closed with db.ErrWriterLeaseLost.
 func ReleaseWriterLease(store WriterLeaseStore, lease *db.ManagerWriterLease, timeout time.Duration, logf func(string, ...any)) {
 	if store == nil || lease == nil {
 		return
@@ -889,7 +890,6 @@ func ReleaseWriterLease(store WriterLeaseStore, lease *db.ManagerWriterLease, ti
 	if err := store.ReleaseManagerWriterLease(relCtx, lease); err != nil && logf != nil {
 		logf("writer lease release (epoch %d, %s): %v", lease.Epoch, WriterLeaseDiag(&timing, err, time.Since(start)), err)
 	}
-	store.SetWriterLease(nil)
 }
 
 // WriterLeaseSession coordinates a manager's acquired writer lease, atomic LeaseHandle,

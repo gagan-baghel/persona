@@ -505,7 +505,7 @@ func writeTurnsLocked(ctx context.Context, s *Service) error {
 func (s *Service) pruneTurns(ctx context.Context) {
 	// The verdicts and Stops kept past their time (silent_turns.go); the apps are told the rows that lose one.
 	for m := range s.pruneQuiet(time.Now(), "", nil) {
-		go s.publishSessions(m)
+		s.tasks.turns.judging.Go(ctx, "", func(context.Context) { s.publishSessions(m) }) // drained with judging
 	}
 	if s.todosLoaded() { // the starts of the rounds of tasks no longer open (markRound)
 		s.tasks.turns.rounds.Keep(ctx, s.tasks.turns.judging.Gated(s.store()), func(id string) bool { t, ok := s.todoNow(id); return ok && t.DoneAt == nil })

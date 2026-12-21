@@ -145,9 +145,7 @@ func (s *Service) loadSentinelRecovery(ctx context.Context) sentinelRecoveryDoc 
 // mutateSentinelDoc instead.
 func (s *Service) saveSentinelRecovery(ctx context.Context, doc sentinelRecoveryDoc) {
 	if st := s.store(); st != nil {
-		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if err := st.PutSetting(cctx, sentinelRecoveryKey, doc); err != nil {
+		if err := s.tasks.turns.judging.DetachPut(ctx, 5*time.Second, st, sentinelRecoveryKey, doc); err != nil {
 			s.logf("sentinel recovery: save budget: %v", err)
 		}
 		return
@@ -500,9 +498,9 @@ func (s *Service) dispatchSentinelNudge(sweepCtx context.Context, t Todo, d sent
 			delete(b.sentinelInflight, t.ID)
 			b.sentinelInflightMu.Unlock()
 		}()
-		// Detach from the sweep's context: the loop's context is tied to manager lifetime, while a resume is allowed
-		// its own multi-minute budget exactly like the background offline-resume path in sendTaskInput.
-		s.deliverSentinelNudge(context.WithoutCancel(sweepCtx), t, d)
+		nctx, cancel := s.tasks.turns.judging.Ctx(context.WithoutCancel(sweepCtx))
+		defer cancel()
+		s.deliverSentinelNudge(nctx, t, d)
 	}()
 }
 

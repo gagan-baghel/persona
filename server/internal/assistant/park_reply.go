@@ -35,8 +35,11 @@ func (s *Service) sweepParkRepliesBounded(now time.Time) {
 		return
 	}
 	defer b.running.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx, leave, ok := s.tasks.turns.judging.TrackTimeout(context.Background(), "", 30*time.Second)
+	if !ok {
+		return
+	}
+	defer leave()
 	if s.ensureTodosLoaded(ctx) != nil {
 		return
 	}

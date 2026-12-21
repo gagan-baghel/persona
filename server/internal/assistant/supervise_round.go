@@ -129,16 +129,10 @@ func (s *Service) backgroundForksLocked(ctx context.Context) bool {
 	return true
 }
 func (s *Service) saveBackgroundForks(ctx context.Context, forks map[string]backgroundRoundFork) {
-	st := s.store()
-	if st == nil {
-		return
-	}
 	if forks == nil {
 		forks = map[string]backgroundRoundFork{}
 	}
-	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	if err := st.PutSetting(sctx, backgroundRoundForksKey, forks); err != nil {
+	if err := s.tasks.turns.judging.DetachPut(ctx, 5*time.Second, s.store(), backgroundRoundForksKey, forks); err != nil {
 		s.logf("supervise: save background round forks: %v", err)
 	}
 }

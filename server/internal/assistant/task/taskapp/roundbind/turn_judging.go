@@ -20,7 +20,8 @@ type Judging struct {
 	done    chan struct{}                      // closed by Stop (Done)
 	ends    map[uint64]context.CancelCauseFunc // the contexts given out and not released yet: Stop ends them
 	last    uint64
-	observe func(error) // told each error of a write through Write (Observe)
+	observe func(error)                                     // told each error of a write through Write (Observe)
+	bind    func(context.Context) (context.Context, func()) // optional send fence (Bind): ends contexts with the writer lease
 }
 
 // ErrStopped is the cause of the end of a context Stop ended (context.Cause).
@@ -42,14 +43,35 @@ func (j *Judging) Stop() {
 	}
 }
 
-// Ctx is ctx that Stop ends as well, at once (and ended already once Stop was called); release lets it go, and is
-// called once its work is done.
+// Bind ties every context handed out by Ctx, Detach, Track and Go to an external send fence (the manager's writer
+// lease watch): when the fence ends, outward calls under way cancel at once and none starts afterwards.
+func (j *Judging) Bind(f func(context.Context) (context.Context, func())) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.bind = f
+}
+
+// Ctx is ctx that Stop ends as well, at once (and ended already once Stop was called), and bound to Bind's fence when
+// set; release lets it go, and is called once its work is done.
 func (j *Judging) Ctx(ctx context.Context) (_ context.Context, release func()) {
+	j.mu.Lock()
+	bind, stopped := j.bind, j.stopped
+	j.mu.Unlock()
+	if stopped {
+		ctx, end := context.WithCancelCause(ctx)
+		end(ErrStopped)
+		return ctx, func() {}
+	}
+	unfence := func() {}
+	if bind != nil {
+		ctx, unfence = bind(ctx)
+	}
 	ctx, end := context.WithCancelCause(ctx)
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.stopped {
 		end(ErrStopped)
+		unfence()
 		return ctx, func() {}
 	}
 	if j.ends == nil {
@@ -63,6 +85,7 @@ func (j *Judging) Ctx(ctx context.Context) (_ context.Context, release func()) {
 		delete(j.ends, id)
 		j.mu.Unlock()
 		end(context.Canceled)
+		unfence()
 	}
 }
 
@@ -149,17 +172,10 @@ func (j *Judging) Enter(todo string) bool {
 	return true
 }
 
-// Write is the gate of the store writes of task supervision sent through it, and of no others. The assistant sends
-// these: the turn ledger (assistant.task_turns, by WriteWhole), the round starts (assistant.task_rounds, by Gated), the
-// sends of more for accepted tasks (assistant.sends_out), the supervision rows (PutTodoSupervision, ReviewTodo and
-// LinkTodoReviewer, by GatedSupervision), the acceptance asks and their outside directions (assistant.acceptance), the
-// report stages (assistant.todo_stages) and the PR status claim kept with one, and the end of a receipt recheck
-// (CompleteDelayedWait). Other writes, some of task supervision's among them (its deduplication, holds and stalls
-// handled, review dismissals, close stops, outcome records, and a receipt recheck's persist, claim, reschedule and
-// release), do not go through it. Once Stop was called it writes nothing and says ErrStopped, whatever ctx the
-// caller has. Until then write runs counted, so that Wait waits for it: a write begun before the stop lands before
-// the drain ends (half of a change is never left for the next service), none after it. ctx is the caller's: a path
-// that must not outlast the stop has one from Track, Go, Ctx or Detach. A write's error is told to Observe's f too.
+// Write is the gate of task supervision's store writes. Once Stop was called it writes nothing and says ErrStopped,
+// whatever ctx the caller has. Until then write runs counted, so that Wait waits for it: a write begun before the stop
+// lands before the drain ends (half of a change is never left for the next service), none after it. ctx is the caller's:
+// a path that must not outlast the stop has one from Track, Go, Ctx or Detach. A write's error is told to Observe's f too.
 func (j *Judging) Write(ctx context.Context, write func(context.Context) error) error {
 	if !j.Enter("") {
 		return ErrStopped
@@ -228,6 +244,48 @@ func (j *Judging) Gated(st RoundStore) RoundStore {
 		return nil
 	}
 	return gatedStore{st, j}
+}
+
+// Put writes key to st through Write (nil st is a no-op).
+func (j *Judging) Put(ctx context.Context, st RoundStore, key string, value any) error {
+	if st == nil {
+		return nil
+	}
+	return j.Write(ctx, func(ctx context.Context) error { return st.PutSetting(ctx, key, value) })
+}
+
+// DetachPut writes key to st through Write on a detached context bounded by d (ended by Stop and any Bind fence).
+func (j *Judging) DetachPut(ctx context.Context, d time.Duration, st RoundStore, key string, value any) error {
+	if st == nil {
+		return nil
+	}
+	wctx, cancel := j.Detach(ctx, d)
+	defer cancel()
+	return j.Put(wctx, st, key, value)
+}
+
+// TrackTimeout is Track with a timeout of d, returning ok=false once stopped or when the bound fence already ended.
+func (j *Judging) TrackTimeout(ctx context.Context, todo string, d time.Duration) (_ context.Context, leave func(), ok bool) {
+	ctx, stop, admitted := j.Track(ctx, todo)
+	if !admitted {
+		return ctx, func() {}, false
+	}
+	if ctx.Err() != nil {
+		stop()
+		return ctx, func() {}, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, d)
+	return ctx, func() { cancel(); stop() }, true
+}
+
+// RunTimeout runs fn under TrackTimeout when not stopped and the bound fence holds.
+func (j *Judging) RunTimeout(ctx context.Context, todo string, d time.Duration, fn func(context.Context)) {
+	ctx, leave, ok := j.TrackTimeout(ctx, todo, d)
+	if !ok {
+		return
+	}
+	defer leave()
+	fn(ctx)
 }
 
 type gatedStore struct {

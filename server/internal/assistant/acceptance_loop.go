@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"sort"
@@ -21,12 +22,12 @@ const acceptMorningHour = 9
 
 // acceptLoop retries acceptance cards and handles due decisions and held-task deploys.
 func (s *Service) acceptLoop(ctx context.Context) {
-	tick := time.NewTicker(10 * time.Minute)
+	tick := time.NewTicker(cmp.Or(s.tasks.timings["accept_tick"], 10*time.Minute))
 	defer tick.Stop()
 	due := time.NewTicker(decisionSweepEvery) // decisions past their deadline (decision_deadline.go)
 	defer due.Stop()
 	// The held tasks' deploys, every minute (cheap: the hub's health; GitHub only once the hub's commit changed).
-	deploys := time.NewTicker(time.Minute)
+	deploys := time.NewTicker(cmp.Or(s.tasks.timings["deploy_tick"], time.Minute))
 	defer deploys.Stop()
 	if !s.hello(ctx).Assistant.DRQuarantine {
 		s.verifySupervisedAsks(ctx) // the asks its supervisor passed while this hub was older (#3240)
@@ -140,8 +141,11 @@ func (s *Service) reportTodoRecipientInvalid(ctx context.Context, todoID string,
 // retryAcceptance posts unanswered ask cards and daily reminders. Save failures wait for the next tick; stale, ended,
 // offline, quiet-held or expired rounds gain no card, and the existing round keys prevent duplicate sends.
 func (s *Service) retryAcceptance(now time.Time) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
+	ctx, leave, ok := s.tasks.turns.judging.TrackTimeout(context.Background(), "", time.Minute)
+	if !ok {
+		return
+	}
+	defer leave()
 	b := &s.accept
 	b.mu.Lock()
 	if !s.loadAcceptLocked(ctx) {
@@ -258,8 +262,11 @@ func acceptReminderDue(a *acceptAsk, today time.Time) bool {
 }
 
 func (s *Service) remindAcceptance(now time.Time) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
+	ctx, leave, ok := s.tasks.turns.judging.TrackTimeout(context.Background(), "", time.Minute)
+	if !ok {
+		return
+	}
+	defer leave()
 	loc := s.location(ctx)
 	local := now.In(loc)
 	hh, mm := s.briefingClock(ctx)

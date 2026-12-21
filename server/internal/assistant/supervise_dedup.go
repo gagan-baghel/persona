@@ -345,20 +345,14 @@ func (s *Service) reserveSupervisionDelivery(ctx context.Context, entries []prom
 	if len(out) == 0 {
 		return nil, nil, func() {}, nil
 	}
-	if st := s.store(); st != nil {
-		if err := st.PutSetting(ctx, superviseDedupKey, next); err != nil {
-			return nil, signals, nil, err
-		}
+	if err := s.tasks.turns.judging.Put(ctx, s.store(), superviseDedupKey, next); err != nil {
+		return nil, signals, nil, err
 	}
 	b.dedup = next
 	return out, kept, func() {
 		b.dedup = previous
-		if st := s.store(); st != nil {
-			cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if err := st.PutSetting(cctx, superviseDedupKey, previous); err != nil {
-				s.logf("supervise: could not release deduplication reservation: %v", err)
-			}
+		if err := s.tasks.turns.judging.DetachPut(ctx, 5*time.Second, s.store(), superviseDedupKey, previous); err != nil {
+			s.logf("supervise: could not release deduplication reservation: %v", err)
 		}
 	}, nil
 }
@@ -411,12 +405,10 @@ func (s *Service) ackSupervisionDedupLocked(ctx context.Context, signals []super
 	if !changed {
 		return
 	}
-	if st != nil {
-		if err := st.PutSetting(ctx, superviseDedupKey, next); err != nil {
-			// The message already went out. Keep the in-memory ACK even when its durable copy fails; a later restart may
-			// retry the head, which is safer than rolling back an actual delivery and losing the obligation instead.
-			s.logf("supervise: could not persist delivery acknowledgment: %v", err)
-		}
+	if err := s.tasks.turns.judging.Put(ctx, st, superviseDedupKey, next); err != nil {
+		// The message already went out. Keep the in-memory ACK even when its durable copy fails; a later restart may
+		// retry the head, which is safer than rolling back an actual delivery and losing the obligation instead.
+		s.logf("supervise: could not persist delivery acknowledgment: %v", err)
 	}
 	b.dedup = next
 }
@@ -478,11 +470,9 @@ func (s *Service) forgetSupervision(ctx context.Context, signals []superviseSign
 	if len(next) == len(history) {
 		return nil
 	}
-	if st != nil {
-		if err := st.PutSetting(ctx, superviseDedupKey, next); err != nil {
-			s.logf("supervise: could not release deduplication entries: %v", err)
-			return err
-		}
+	if err := s.tasks.turns.judging.Put(ctx, st, superviseDedupKey, next); err != nil {
+		s.logf("supervise: could not release deduplication entries: %v", err)
+		return err
 	}
 	b.dedup = next
 	return nil
@@ -527,11 +517,9 @@ func (s *Service) pruneAllStoppedDedup(ctx context.Context) {
 	for _, key := range remove {
 		delete(next, key)
 	}
-	if st := s.store(); st != nil {
-		if err := st.PutSetting(ctx, superviseDedupKey, next); err != nil {
-			s.logf("supervise: cannot prune inactivity fingerprints: %v", err)
-			return
-		}
+	if err := s.tasks.turns.judging.Put(ctx, s.store(), superviseDedupKey, next); err != nil {
+		s.logf("supervise: cannot prune inactivity fingerprints: %v", err)
+		return
 	}
 	b.dedup = next
 }
@@ -569,11 +557,9 @@ func (s *Service) clearTaskBoundSignalDedup(ctx context.Context, todoID, kind st
 	}
 	next := maps.Clone(history)
 	delete(next, key)
-	if st := s.store(); st != nil {
-		if err := st.PutSetting(ctx, superviseDedupKey, next); err != nil {
-			s.logf("supervise: cannot clear %s deduplication entry for %s: %v", kind, todoID, err)
-			return
-		}
+	if err := s.tasks.turns.judging.Put(ctx, s.store(), superviseDedupKey, next); err != nil {
+		s.logf("supervise: cannot clear %s deduplication entry for %s: %v", kind, todoID, err)
+		return
 	}
 	b.dedup = next
 }

@@ -497,15 +497,21 @@ func (s *Service) interceptAgentWaitReview(g superviseSignal) bool {
 // sweepAgentWaits performs timeout fan-out and retries the exact worker wake without holding the supervision lock
 // across a node RPC. It runs from the existing minute watch, so no model call and no new scheduler is involved.
 func (s *Service) startAgentWaitSweep(ctx context.Context, now time.Time) {
-	if s.stopping.Load() || ctx.Err() != nil || !s.agentWaitSweep.TryLock() {
+	if ctx.Err() != nil || s.tasks.turns.judging.Stopped() {
 		return
 	}
-	s.agentWaitWg.Go(func() {
+	s.supervise.mu.Lock()
+	if s.supervise.stopped || s.stopping.Load() || !s.agentWaitSweep.TryLock() {
+		s.supervise.mu.Unlock()
+		return
+	}
+	s.agentWaitWg.Add(1)
+	s.supervise.mu.Unlock()
+	go func() {
+		defer s.agentWaitWg.Done()
 		defer s.agentWaitSweep.Unlock()
-		bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
-		defer cancel()
-		s.sweepAgentWaits(bounded, now)
-	})
+		s.tasks.turns.judging.RunTimeout(context.WithoutCancel(ctx), "", 5*time.Minute, func(bounded context.Context) { s.sweepAgentWaits(bounded, now) })
+	}()
 }
 
 func (s *Service) sweepAgentWaits(ctx context.Context, now time.Time) {

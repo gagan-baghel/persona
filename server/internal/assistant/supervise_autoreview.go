@@ -876,6 +876,11 @@ func (s *Service) autoReviewWorking(ctx context.Context, t Todo) {
 
 // autoReviewTick monitors running reviews (deadlines, hard budgets, blocked fast-fail, restart recovery) and cleans ended ones.
 func (s *Service) autoReviewTick(ctx context.Context, now time.Time) {
+	ctx, cancel := s.tasks.turns.judging.Ctx(ctx)
+	defer cancel()
+	if ctx.Err() != nil {
+		return
+	}
 	coord, host := s.codeReviewCoord(), s.codeReviewHost()
 	limits := codereview.BudgetLimits(s.reviewConfig(ctx))
 	runs := s.todosWhere(ctx, "*", func(t *Todo) bool { return t.Supervision != nil && t.Supervision.AutoReview != nil })

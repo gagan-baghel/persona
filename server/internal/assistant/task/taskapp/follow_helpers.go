@@ -409,3 +409,95 @@ func (st *SettleTimers[K]) Wait() {
 		st.wg.Wait()
 	}
 }
+
+// StoppableTimer runs a single debounced callback and stops/drains on shutdown without racing WaitGroup.Wait.
+// Its lock is a leaf; its zero value is ready to use.
+type StoppableTimer struct {
+	mu      sync.Mutex
+	tm      *time.Timer
+	stopped bool
+	wg      sync.WaitGroup
+}
+
+// Armed reports whether a pending timer is currently scheduled.
+func (t *StoppableTimer) Armed() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.tm != nil
+}
+
+// Arm schedules fn after d if no timer is currently pending and Stop has not been called.
+func (t *StoppableTimer) Arm(d time.Duration, fn func()) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.stopped || t.tm != nil {
+		return false
+	}
+	t.armLocked(d, fn)
+	return true
+}
+
+// Replace cancels any pending timer and schedules fn after d unless Stop has been called.
+func (t *StoppableTimer) Replace(d time.Duration, fn func()) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.stopped {
+		return false
+	}
+	t.cancelLocked()
+	t.armLocked(d, fn)
+	return true
+}
+
+// Cancel disarms any pending timer without stopping future Arms.
+func (t *StoppableTimer) Cancel() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.cancelLocked()
+}
+
+// Stop disarms any pending timer and refuses all future Arms or Replaces, waiting for none.
+func (t *StoppableTimer) Stop() {
+	t.mu.Lock()
+	t.stopped = true
+	t.cancelLocked()
+	t.mu.Unlock()
+}
+
+// Wait waits for any callback already started once Stop disarmed the timer. Before Stop it waits for none.
+func (t *StoppableTimer) Wait() {
+	t.mu.Lock()
+	stopped := t.stopped
+	t.mu.Unlock()
+	if stopped {
+		t.wg.Wait()
+	}
+}
+
+func (t *StoppableTimer) cancelLocked() {
+	if t.tm != nil {
+		if t.tm.Stop() {
+			t.wg.Done()
+		}
+		t.tm = nil
+	}
+}
+
+func (t *StoppableTimer) armLocked(d time.Duration, fn func()) {
+	t.wg.Add(1)
+	var tm *time.Timer
+	tm = time.AfterFunc(max(d, 0), func() {
+		defer t.wg.Done()
+		t.mu.Lock()
+		if t.tm == tm {
+			t.tm = nil
+		}
+		stopped := t.stopped
+		t.mu.Unlock()
+		if stopped {
+			return
+		}
+		fn()
+	})
+	t.tm = tm
+}

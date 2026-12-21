@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/linkroles"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/closeout"
@@ -372,7 +373,7 @@ type reportBook struct {
 	mu           sync.Mutex
 	sending      sync.Mutex             // serializes sendReports: a later timer must not take a batch while a post is still in flight
 	pending      map[string]*reportItem // by todo id: the latest change of each
-	timer        *time.Timer
+	timer        taskapp.StoppableTimer
 	stages       map[string]todoStage // by todo id (reportStagesKey)
 	loaded       bool
 	delay        time.Duration  // 0: reportDelay (the tests' is shorter)
@@ -595,12 +596,8 @@ func (s *Service) taskReport(t Todo, state, machine string, session [2]string, t
 		delete(b.cuts, t.ID)
 	}
 	b.pending[t.ID] = it
-	if b.timer == nil {
-		d := b.delay
-		if d <= 0 {
-			d = reportDelay
-		}
-		b.timer = time.AfterFunc(d, s.sendReports)
+	if !s.tasks.turns.judging.Stopped() {
+		b.timer.Arm(cmp.Or(b.delay, reportDelay), s.sendReports)
 	}
 }
 
@@ -819,13 +816,16 @@ func (s *Service) sendReports() {
 	for _, it := range b.pending {
 		items = append(items, it)
 	}
-	b.pending, b.timer = nil, nil
+	b.pending = nil
 	b.mu.Unlock()
 	if len(items) == 0 {
 		return
 	}
-	ctx, cancel := s.tasks.turns.judging.Detach(context.Background(), 60*time.Second) // none sent once stopped for good
+	ctx, cancel := s.tasks.turns.judging.Detach(context.Background(), 60*time.Second) // none sent once stopped or unfenced
 	defer cancel()
+	if ctx.Err() != nil {
+		return
+	}
 	f, ready := s.chat().Features(ctx)
 	if !ready || !f.Reports {
 		return
@@ -871,7 +871,7 @@ func (s *Service) sendReports() {
 		keep = append(keep, it)
 	}
 	if len(keep) == 0 {
-		s.postReportAsks(asks)
+		s.postReportAsks(ctx, asks)
 		return
 	}
 	sort.SliceStable(keep, func(i, j int) bool {
@@ -894,7 +894,7 @@ func (s *Service) sendReports() {
 	// A notifications companion takes the report (feishu_companions.go); the decisions' own cards, which answer for
 	// the owner, still go to the chat below.
 	if s.divertNotices(ctx, assistantwire.NoticeReport(), cards, fallbacks) {
-		s.postReportAsks(append(asks, keep...))
+		s.postReportAsks(ctx, append(asks, keep...))
 		return
 	}
 	// Every card must land: a failure after some went out requeues the whole batch (reposts early ones, retry-capped).
@@ -905,17 +905,18 @@ func (s *Service) sendReports() {
 			return
 		}
 	}
-	s.postReportAsks(append(asks, keep...))
+	s.postReportAsks(ctx, append(asks, keep...))
 }
 
 // postReportAsks: a decision to make gets its own card with the choices, answerable there, unless one is already in the chat.
-func (s *Service) postReportAsks(items []*reportItem) {
+func (s *Service) postReportAsks(ctx context.Context, items []*reportItem) {
 	for _, it := range items {
+		if ctx.Err() != nil {
+			return
+		}
 		if it.state == reportNeeds && it.ix != nil && !s.botCardOut(it.ix.ID) {
-			// Its card goes out whatever the cards switches say; answering it goes as any card's (the hub checks the
-			// owner pressed it).
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			s.larkModule().AskPost(ctx, *it.ix)
+			actx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			s.larkModule().AskPost(actx, *it.ix)
 			cancel()
 		}
 	}
@@ -1020,15 +1021,8 @@ func (s *Service) requeueReports(items []*reportItem) {
 		it.tries++
 		b.pending[it.todo] = it
 	}
-	if len(b.pending) > 0 {
-		if b.timer != nil {
-			b.timer.Stop() // a new change's normal-delay timer: the failed batch gets the short retry delay
-		}
-		d := b.retry
-		if d <= 0 {
-			d = reportRetryDelay
-		}
-		b.timer = time.AfterFunc(d, s.sendReports)
+	if !s.tasks.turns.judging.Stopped() && len(b.pending) > 0 {
+		b.timer.Replace(cmp.Or(b.retry, reportRetryDelay), s.sendReports)
 	}
 	b.mu.Unlock()
 	for _, id := range gaveUp {

@@ -617,3 +617,32 @@ func TestDistinctActiveAgentCount(t *testing.T) {
 		t.Fatalf("DistinctSessionCount = %d, want 2", got)
 	}
 }
+
+func TestStoppableTimerDisarmsAndDrainsWithoutRace(t *testing.T) {
+	var tm StoppableTimer
+	entered, release := make(chan struct{}), make(chan struct{})
+	firedAfterStop := make(chan struct{}, 1)
+	if !tm.Arm(time.Millisecond, func() {
+		close(entered)
+		<-release
+		if tm.Replace(time.Millisecond, func() { firedAfterStop <- struct{}{} }) {
+			t.Error("Replace armed after Stop")
+		}
+	}) {
+		t.Fatal("Arm failed before Stop")
+	}
+	<-entered
+	tm.Stop()
+	waited := make(chan struct{})
+	go func() { tm.Wait(); close(waited) }()
+	if tm.Arm(time.Millisecond, func() { firedAfterStop <- struct{}{} }) {
+		t.Fatal("Arm succeeded after Stop")
+	}
+	close(release)
+	<-waited
+	select {
+	case <-firedAfterStop:
+		t.Fatal("callback fired after Stop")
+	default:
+	}
+}

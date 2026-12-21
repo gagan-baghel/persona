@@ -349,3 +349,44 @@ func TestRecoverGateWaitAdmitsNoneUntilItEnds(t *testing.T) {
 		t.Fatal("Enter admitted a recovery after Stop")
 	}
 }
+
+// TestJudgingBindEndsContextsWithFence verifies that Bind propagates writer-lease fence cancellation to Ctx, Detach,
+// Track, Go, TrackTimeout and RunTimeout even before Stop is called.
+func TestJudgingBindEndsContextsWithFence(t *testing.T) {
+	fenceErr := errors.New("writer lease lost")
+	fenceCtx, endFence := context.WithCancelCause(t.Context())
+	var j Judging
+	j.Bind(func(ctx context.Context) (context.Context, func()) {
+		b, cancel := context.WithCancelCause(ctx)
+		if err := context.Cause(fenceCtx); err != nil {
+			cancel(err)
+			return b, func() {}
+		}
+		stop := context.AfterFunc(fenceCtx, func() { cancel(context.Cause(fenceCtx)) })
+		return b, func() { stop(); cancel(context.Canceled) }
+	})
+	c1, rel1 := j.Ctx(t.Context())
+	defer rel1()
+	c2, rel2 := j.Detach(t.Context(), time.Hour)
+	defer rel2()
+	c3, leave3, ok := j.TrackTimeout(t.Context(), "a", time.Hour)
+	if !ok {
+		t.Fatal("TrackTimeout refused while fence held")
+	}
+	defer leave3()
+	endFence(fenceErr)
+	for name, c := range map[string]context.Context{"Ctx": c1, "Detach": c2, "TrackTimeout": c3} {
+		<-c.Done()
+		if !errors.Is(context.Cause(c), fenceErr) {
+			t.Fatalf("%s cause = %v, want %v", name, context.Cause(c), fenceErr)
+		}
+	}
+	if _, _, ok := j.TrackTimeout(t.Context(), "b", time.Hour); ok {
+		t.Fatal("TrackTimeout admitted work after fence ended")
+	}
+	ran := false
+	j.RunTimeout(t.Context(), "c", time.Hour, func(context.Context) { ran = true })
+	if ran {
+		t.Fatal("RunTimeout ran after fence ended")
+	}
+}

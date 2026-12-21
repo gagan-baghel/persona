@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"sync"
 	"time"
 
@@ -273,7 +274,7 @@ func (s *Service) pruneQuiet(now time.Time, machine string, gone func(sid string
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for ref, m := range q.marks {
-		if now.Sub(m.at) > quietMarkKeep || gone != nil && ref.MachineID == machine && gone(ref.SessionID) {
+		if now.Sub(m.at) > cmp.Or(s.tasks.timings["quiet_mark_keep"], quietMarkKeep) || gone != nil && ref.MachineID == machine && gone(ref.SessionID) {
 			delete(q.marks, ref)
 			if changed == nil {
 				changed = map[string]bool{}

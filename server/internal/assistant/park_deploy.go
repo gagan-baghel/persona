@@ -88,8 +88,11 @@ func (s *Service) forwardDeploymentSkipToWait(ctx context.Context, it *InboxItem
 }
 
 func (s *Service) sweepParkDeployments(now time.Time, hub string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	ctx, leave, ok := s.tasks.turns.judging.TrackTimeout(context.Background(), "", 30*time.Second)
+	if !ok {
+		return
+	}
+	defer leave()
 	if hub == "" || s.ensureTodosLoaded(ctx) != nil {
 		return
 	}
