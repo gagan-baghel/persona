@@ -1,6 +1,7 @@
 #!/bin/bash
 # Run the prebuilt debug HAPs on one otherwise idle DevEco emulator.
-# MOCK_ENV='MOCK_TASKS=1 MOCK_PLAN_UNVERIFIED=1' AA_TEST_ARGS='-s mockHubSmoke 1' ./run_mock_hub_ui_test.sh
+# MOCK_ENV='MOCK_TASKS=1 MOCK_PLAN_UNVERIFIED=1' AA_TEST_ARGS='-s mockHubSuite planOwnerConfirm -s mockPlanMode confirmable' ./run_mock_hub_ui_test.sh
+# Add PULL_SHOTS_DIR=<new directory> to save the screenshots reported by the selected suite.
 set -euo pipefail
 umask 077
 export LC_ALL=C
@@ -8,8 +9,8 @@ export LC_ALL=C
 fail() { printf '%s\n' "$1" >&2; exit 1; }
 for arg in "$@"; do
   case "$arg" in
-    MOCK_HUB_PORT=*|HDC_PORT=*|DEVICE_NAME=*|MOCK_ENV=*|AA_TEST_ARGS=*|HAP_ROOT=*) export "$arg" ;;
-    *) fail 'Expected a MOCK_HUB_PORT, HDC_PORT, DEVICE_NAME, MOCK_ENV, AA_TEST_ARGS or HAP_ROOT assignment' ;;
+    MOCK_HUB_PORT=*|HDC_PORT=*|DEVICE_NAME=*|MOCK_ENV=*|AA_TEST_ARGS=*|HAP_ROOT=*|PULL_SHOTS_DIR=*|BOOT_TIMEOUT_SECONDS=*) export "$arg" ;;
+    *) fail 'Expected a MOCK_HUB_PORT, HDC_PORT, DEVICE_NAME, MOCK_ENV, AA_TEST_ARGS, HAP_ROOT, PULL_SHOTS_DIR or BOOT_TIMEOUT_SECONDS assignment' ;;
   esac
 done
 
@@ -19,6 +20,7 @@ DEVICE_NAME=${DEVICE_NAME:-Mate 90 Pro}
 MOCK_ENV=${MOCK_ENV:-MOCK_TASKS=1}
 AA_TEST_ARGS=${AA_TEST_ARGS:--s mockHubSmoke 1}
 HAP_ROOT=${HAP_ROOT:-$ROOT/harmony/entry/build/default/outputs}
+BOOT_TIMEOUT_SECONDS=${BOOT_TIMEOUT_SECONDS:-180}
 APP_HAP="$HAP_ROOT/default/entry-default-unsigned.hap"
 TEST_HAP="$HAP_ROOT/ohosTest/entry-ohosTest-unsigned.hap"
 DEVECO=${DEVECO_HOME:-/Applications/DevEco-Studio.app/Contents}
@@ -29,6 +31,7 @@ BUNDLE=com.example.persona.harmony
 BASE_URL="http://127.0.0.1:$MOCK_HUB_PORT"
 
 [[ $MOCK_HUB_PORT =~ ^[1-9][0-9]{0,4}$ && $MOCK_HUB_PORT -le 65535 ]] || fail 'Invalid mock Hub port'
+[[ $BOOT_TIMEOUT_SECONDS =~ ^[1-9][0-9]{1,2}$ && $BOOT_TIMEOUT_SECONDS -ge 60 && $BOOT_TIMEOUT_SECONDS -le 600 ]] || fail 'BOOT_TIMEOUT_SECONDS must be in 60..600'
 [[ -f $APP_HAP && -f $TEST_HAP ]] || fail 'Build both default and ohosTest debug HAPs first'
 [[ -x $EMULATOR ]] || fail 'Set EMULATOR to the DevEco Emulator executable'
 # Use the device's configured system image, which can be outside the SDK installation.
@@ -91,6 +94,7 @@ cleanup() {
       if [[ $(targets) != '[Empty]' ]]; then still_listed=true; fi
       local still_alive=false
       if [[ -n $emulator_pid ]] && kill -0 "$emulator_pid" 2>/dev/null; then still_alive=true; fi
+      if pgrep -f -- "$INSTANCE_PATH/$DEVICE_NAME" >/dev/null 2>&1; then still_alive=true; fi
       if ! $still_listed && ! $still_alive; then break; fi
       sleep 1
     done
@@ -192,7 +196,7 @@ PY
 "$EMULATOR" -start "$DEVICE_NAME" -instancePath "$INSTANCE_PATH" -imageRoot "$IMAGE_ROOT" \
   -hdcPort "$HDC_PORT" -bootMode coldboot -noWindow >/dev/null 2>&1 &
 emulator_pid=$!
-end=$((SECONDS + 180))
+end=$((SECONDS + BOOT_TIMEOUT_SECONDS))
 while :; do
   (( SECONDS < end )) || fail 'Emulator boot timed out'
   if [[ -n $emulator_pid ]] && ! kill -0 "$emulator_pid" 2>/dev/null; then
@@ -216,6 +220,14 @@ while :; do
   sleep 1
 done
 sleep 6
+# Keep the coldbooted emulator awake and dismiss the lock screen before launching UI abilities.
+hdc -t "$TARGET" shell power-shell wakeup >/dev/null 2>&1 || true
+hdc -t "$TARGET" shell power-shell setmode 602 >/dev/null 2>&1 || true
+sleep 1
+hdc -t "$TARGET" shell uinput -T -m 640 2400 640 600 300 >/dev/null 2>&1 || true
+sleep 2
+hdc -t "$TARGET" shell uinput -T -m 640 2400 640 600 300 >/dev/null 2>&1 || true
+sleep 1
 
 faults() {
   local listing
@@ -241,7 +253,8 @@ done
 # Only retry an interrupted run; never replace a completed failing report with a pass.
 test_status=0
 python3 -I - "$TARGET" "$BUNDLE" "$AA_TEST_ARGS" "$BASE_URL" <<'PY' || test_status=$?
-import re, shlex, subprocess, sys
+import os, re, shlex, subprocess, sys
+from pathlib import Path
 target, bundle, args, url = sys.argv[1:]
 shell = ['hdc', '-t', target, 'shell']
 command = ['aa', 'test', '-b', bundle, '-m', 'entry_test', '-s', 'unittest', 'OpenHarmonyTestRunner',
@@ -262,6 +275,28 @@ for attempt in range(2):
             or re.search(r'(?:Failure|Error):\s*[1-9]', report)):
         sys.exit('Hypium did not report a clean pass')
     print('OHOS_REPORT_RESULT:', ', '.join(re.findall(r'(?:Tests run|Failure|Error|Pass|Ignore):\s*\d+', report)))
+    # Only forward the harness's sandbox filenames, never raw aa output or launch arguments.
+    shots = sorted(set(re.findall(r'SHOT:files/([a-z0-9_]+\.png)\b', result.stdout)))
+    dest = os.environ.get('PULL_SHOTS_DIR')
+    if dest and not shots:
+        sys.exit('No screenshots reported by the selected suite')
+    for name in shots:
+        print('SHOT:files/' + name)
+        if dest:
+            Path(dest).mkdir(parents=True, exist_ok=True)
+            path = Path(dest).resolve() / name
+            if path.exists() or path.is_symlink():
+                sys.exit('Refusing to overwrite ' + name)
+            for remote_shot in ('data/storage/el2/base/files/' + name,
+                                'data/storage/el2/base/haps/entry_test/files/' + name,
+                                'files/' + name):
+                subprocess.run(['hdc', '-t', target, 'file', 'recv', '-b', bundle, remote_shot, str(path)],
+                               check=False, timeout=20, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if path.is_file() and path.stat().st_size > 0:
+                    break
+                path.unlink(missing_ok=True)
+            if not path.is_file() or path.stat().st_size == 0:
+                sys.exit('Failed to pull ' + name)
     break
 else:
     sys.exit('aa test timed out or returned no Hypium report after two attempts')

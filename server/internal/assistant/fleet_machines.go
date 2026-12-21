@@ -155,22 +155,27 @@ func (s *Service) nodeSessions(machine string, buf []proto.Session, useLastGood 
 }
 
 func nodeSessionsSnapshot(s *Service, machine string, buf []proto.Session, useLastGood bool) ([]proto.Session, bool, bool) {
+	list, known, complete, _ := publicationSnapshot(s, machine, buf, useLastGood)
+	return list, known, complete
+}
+
+func publicationSnapshot(s *Service, machine string, buf []proto.Session, useLastGood bool) ([]proto.Session, bool, bool, bool) {
 	if s.devs == nil {
-		return buf[:0], true, true
+		return buf[:0], true, true, true
 	}
 	if d, ok := s.devs.(*logicalhistory.LogicalDevices); ok {
-		list, found, complete, err := d.ReadSessionsSnapshot(buf[:0], machine, useLastGood)
+		list, found, complete, sourceComplete, err := d.ReadSessionsSnapshot(buf[:0], machine, useLastGood)
 		if err != nil {
-			return buf[:0], false, false
+			return buf[:0], false, false, false
 		}
-		return list, found || !d.Devices.Has(machine), complete
+		return list, found || !d.Devices.Has(machine), complete, sourceComplete
 	}
 	var dst []proto.Session
 	if buf != nil {
 		dst = buf[:0]
 	}
 	list, found, complete := fleetinventory.SnapshotDeviceSessions(s.devs, dst, machine)
-	return list, found || !s.devs.Has(machine), complete
+	return list, found || !s.devs.Has(machine), complete, complete
 }
 
 // nodeSessionsWhere are those of a machine's sessions keep accepts, copied out without the rest (Devices.SessionsWhere:

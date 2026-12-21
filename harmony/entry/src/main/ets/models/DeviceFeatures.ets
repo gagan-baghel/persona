@@ -406,10 +406,12 @@ export class DeviceFeatures {
   private registeredTransport: HubTransport | undefined;
   private registeredDeviceId: string = '';
   private healthStoreBacking: HealthSnapshotBacking | undefined;
+  private healthStoreOverride: HealthSnapshotBacking | undefined;
   private lockedOverride: boolean | undefined;
   private readonly launchedAtIso: string = new Date().toISOString();
 
   setHealthSnapshotStore(backing: HealthSnapshotBacking | undefined): void {
+    this.healthStoreOverride = backing;
     this.healthStoreBacking = backing;
   }
 
@@ -440,9 +442,8 @@ export class DeviceFeatures {
       previousModel.setDeviceEvents(undefined); this.unregisterPhone(); this.cancelAll('scope_changed');
     }
     this.model = model; this.abilityContext = context; this.confirmAction = confirm; this.foregrounded = true;
-    if (!this.healthStoreBacking && typeof model.healthSnapshotBacking === 'function') {
-      this.healthStoreBacking = model.healthSnapshotBacking();
-    }
+    this.healthStoreBacking = this.healthStoreOverride ?? (!model.isDetached() && !model.profile?.debugMock &&
+      typeof model.healthSnapshotBacking === 'function' ? model.healthSnapshotBacking() : undefined);
     model.setDeviceEvents((payload: string): void => this.receive(payload, model));
     const nextScope = model.scope();
     this.scopeKey = nextScope; this.targetKey = model.target();
@@ -1731,7 +1732,7 @@ export class DeviceFeatures {
     const model = this.model;
     if (!model) return;
     const scope = model.scope();
-    if (!model.connected || model.demo || scope !== this.scopeKey) {
+    if (!model.connected || model.demo || model.profile?.debugMock || scope !== this.scopeKey) {
       this.status = 'offline'; this.toolCount = 0; return;
     }
     let transport: HubTransport;

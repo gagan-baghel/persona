@@ -947,7 +947,7 @@ func (s *Service) updateSupervisionGuardedLockedAtEvent(ctx context.Context, id 
 			cur.UpdatedAt = now.UTC()
 		}
 	}
-	s.todos.mu.Unlock()
+	s.todos.unlockMutated()
 	s.todosChanged(ctx)
 	after := t // a review or an owner wait opened a round (a judgment closes its own)
 	if after.Supervision = v; roundbind.RoundOpened(roundOpens(after)).After(roundbind.RoundOpened(roundOpens(t))) {
@@ -991,7 +991,7 @@ func (s *Service) refreshTodoSupervision(ctx context.Context, id string) {
 			cur.Supervision = next
 			cur.resetReopenedUserCheck(time.Time{})
 		}
-		s.todos.mu.Unlock()
+		s.todos.unlockMutated()
 		s.todosChanged(ctx)
 		return
 	}

@@ -355,8 +355,8 @@ func (s *Service) ownedInterruptTarget(ctx context.Context, machine, self string
 func (s *Service) interruptLanded(ctx context.Context, machine string, target proto.Session) bool {
 	deadline := time.Now().Add(interruptSettleWait)
 	for {
-		c, presence, _ := s.sessionState(ctx, machine, target.SessionID)
-		if presence == sessionPresenceMissing || presence == sessionPresencePresent && idleclose.InterruptConfirmed(target, c) {
+		c, presence, err := s.sessionState(ctx, machine, target.SessionID)
+		if err == nil && (presence == sessionPresenceMissing || presence == sessionPresencePresent && idleclose.InterruptConfirmed(target, c)) {
 			return true
 		}
 		if time.Now().After(deadline) {

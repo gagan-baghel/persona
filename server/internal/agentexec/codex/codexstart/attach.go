@@ -2,8 +2,10 @@ package codexstart
 
 import (
 	"os"
-	"path/filepath"
 	"slices"
+	"strings"
+
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdiscovery"
 )
 
 // AttachArgs builds the terminal argv that resumes a prepared app-server
@@ -29,20 +31,37 @@ func terminalArgs(argv []string) []string {
 	if i := slices.Index(options, "--"); i >= 0 {
 		options = options[:i]
 	}
-	if !OnRemote(options) || filepath.Base(argv[0]) != "codex" || slices.Contains(options, noStartupUpdate) {
+	if !OnRemote(options) || codexdiscovery.ProgName(argv[0]) != "codex" || slices.Contains(options, noStartupUpdate) {
 		return argv
 	}
 	return slices.Insert(argv, 1, noStartupUpdate)
 }
 
-// AttachedThread matches only the exact remote resume emitted by AttachArgs,
-// with or without the terminal default. The caller checks the executable,
-// observed endpoint and thread identity before using it for update inventory.
+// InventoryResume admits only explicit, local remote resumes. The node still
+// verifies the endpoint and the thread against its live inventory.
+func InventoryResume(argv []string, validID func(string) bool) (endpoint, thread string) {
+	if len(argv) < 2 || codexdiscovery.ProgName(argv[0]) != "codex" {
+		return "", ""
+	}
+	endpoint, thread = AttachedThread(argv[1:])
+	if !validID(thread) || !(strings.HasPrefix(endpoint, "unix://") || strings.HasPrefix(endpoint, "ws://")) {
+		return "", ""
+	}
+	return endpoint, thread
+}
+
+// AttachedThread recognizes Persona's remote resume and the legacy resume-first
+// syntax. A second endpoint, even if identical, cannot establish a unique binding.
 func AttachedThread(args []string) (endpoint, thread string) {
 	if len(args) > 0 && args[0] == noStartupUpdate {
 		args = args[1:]
-		if len(args) == 4 && args[0] == "resume" && args[1] == "--remote" {
-			return args[2], args[3]
+	}
+	if len(args) == 4 && args[0] == "resume" && args[1] == "--remote" {
+		return args[2], args[3]
+	}
+	if len(args) == 3 && args[0] == "resume" {
+		if ep, ok := strings.CutPrefix(args[1], "--remote="); ok {
+			return ep, args[2]
 		}
 	}
 	if len(args) < 4 || args[0] != "--remote" {

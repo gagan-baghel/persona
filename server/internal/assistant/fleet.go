@@ -124,8 +124,6 @@ type fleetBook struct {
 	sentMu  sync.Mutex
 	sent    sessionspatch.History
 	sidebar sidebar.Publisher
-	// archived is what was told of each machine's archived rows (fleet.archived, tellArchived), under sentMu.
-	archived map[string]archivedSent
 	// views and archViews: the arrays the views of each list and of its archived rows told apart are decided in
 	// (fleet_views.go), under sentMu.
 	views, archViews fleetcountadapt.Views

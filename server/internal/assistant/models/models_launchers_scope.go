@@ -345,6 +345,10 @@ func (c *Component) AgentsDefault(ctx context.Context, machine string) map[strin
 
 // openFor is the provider with its secrets for machine: that computer's own key over the provider's.
 func (c *Component) openFor(ctx context.Context, l StoredLauncher, keys []MachineKey, machine string) (proto.ManagedLauncher, error) {
+	l, err := resolveLauncherFamilyAliases(l)
+	if err != nil {
+		return l.ManagedLauncher, err
+	}
 	m, err := c.OpenStoredLauncher(l)
 	if err != nil {
 		return m, err
@@ -372,6 +376,12 @@ func (c *Component) NodeLaunchersFor(ctx context.Context, stored []StoredLaunche
 		if l.Kind == proto.KindFallback || (l.Kind == "api" && !MessagesAPI(l.API)) {
 			continue
 		}
+		resolved, e := resolveLauncherFamilyAliases(l)
+		if e != nil {
+			err = e
+			continue
+		}
+		l = resolved
 		if key := c.ScopeReason(l, machine); key != "" {
 			if key == "err_scope_loopback" {
 				c.host.Logf("launchers: %s is not given to %s: its only address there, %s, is loopback (set its remote_base_url)",
@@ -413,7 +423,7 @@ func IsUnknownMethod(err error) bool {
 func (c *Component) giveNodeLaunchers(ctx context.Context, machine string, stored []StoredLauncher, keys []MachineKey) {
 	catalog, legacy, err := c.NodeLaunchersFor(ctx, stored, keys, machine)
 	if err != nil {
-		c.host.Logf("launchers: %s: a provider's secrets do not open: %v", machine, err)
+		c.host.Logf("launchers: %s: prepare provider configuration: %v", machine, err)
 	}
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

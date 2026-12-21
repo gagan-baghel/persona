@@ -132,6 +132,7 @@ func (c *Component) recoverUnlistedTaskDefault(ctx context.Context, machine stri
 		if candidate.Provider == b.Provider && candidate.Model == "" {
 			continue // the same withdrawn default, not a substitute
 		}
+		candidate.PermissionMode = b.PermissionMode
 		return candidate, nil
 	}
 	return b, i18n.Err("assistant-model_profiles.err_tier_model_not_listed", i18n.Args{

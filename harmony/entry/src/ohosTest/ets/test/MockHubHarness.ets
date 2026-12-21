@@ -1,5 +1,7 @@
 import type { BusinessError } from '@kit.BasicServicesKit';
 import { http } from '@kit.NetworkKit';
+import { abilityDelegatorRegistry } from '@kit.TestKit';
+import type { Driver } from '@kit.TestKit';
 import { describe, expect, it } from '@ohos/hypium';
 import { fixtureArgument } from './NativeTransport.test';
 
@@ -58,6 +60,65 @@ export function mockHubGetJson(path: string): Promise<Record<string, Object>> {
 
 export function mockHubPostJson(path: string, body: Record<string, Object>): Promise<Record<string, Object>> {
   return mockHubRequest(path, http.RequestMethod.POST, body);
+}
+
+// mock_hub.py exposes a GET reset. Individual domains can also have distinct fixture resets.
+export async function mockHubReset(): Promise<void> {
+  const response = await mockHubGetJson('/mock/reset');
+  expect(response['ok'] === true).assertTrue();
+}
+
+export interface MockHubLaunchOptions {
+  appearance: 'light' | 'dark';
+  language: 'en-US' | 'zh-CN';
+  section?: string;
+}
+
+export async function launchMockHubAbility(opts: MockHubLaunchOptions): Promise<void> {
+  const params: Record<string, Object> = {
+    'mockHubUrl': mockHubBaseUrl(),
+    'mockHubToken': mockHubToken(),
+    'mockAppearance': opts.appearance,
+    'mockLanguage': opts.language,
+    'mockSection': opts.section || 'assistant'
+  };
+  try {
+    await abilityDelegatorRegistry.getAbilityDelegator().startAbility({
+      bundleName: abilityDelegatorRegistry.getArguments().bundleName,
+      moduleName: 'entry',
+      abilityName: 'EntryAbility',
+      parameters: params
+    });
+  } catch (error) {
+    throw new Error('Mock Hub launch failed: ' + String((error as BusinessError).code));
+  }
+}
+
+export async function waitForMockHubCondition(driver: Driver, description: string,
+  condition: () => Promise<boolean>, timeoutMs: number = 10000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await condition()) return;
+    try {
+      await driver.delayMs(200);
+    } catch (error) {
+      throw new Error('Driver failed waiting for ' + description + ': ' + String((error as BusinessError).code));
+    }
+  }
+  throw new Error('Timed out waiting for ' + description);
+}
+
+export async function captureMockHubShot(driver: Driver, tag: string): Promise<void> {
+  if (!/^[a-z0-9_]+$/.test(tag)) throw new Error('Invalid screenshot tag');
+  try {
+    const delegator = abilityDelegatorRegistry.getAbilityDelegator();
+    const path = delegator.getAppContext().filesDir + '/' + tag + '.png';
+    await driver.delayMs(350);
+    if (!await driver.screenCap(path)) throw new Error('No screenshot produced');
+    await delegator.print('SHOT:files/' + tag + '.png\n');
+  } catch (error) {
+    throw new Error('Screenshot failed: ' + tag + ': ' + (error as Error).message);
+  }
 }
 
 export function mockHubSmokeTests(): void {

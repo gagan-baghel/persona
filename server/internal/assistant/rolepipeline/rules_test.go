@@ -233,3 +233,52 @@ func TestStageSummaryShowsCurrentBlocker(t *testing.T) {
 		t.Fatalf("blocked stage: %+v", got)
 	}
 }
+
+func TestWriterModeRequiresWritableAuthority(t *testing.T) {
+	for _, tc := range []struct{ capability, source, mode, want string }{
+		{"full", "explicit", "bypassPermissions", "bypassPermissions"},
+		{"workspace", "explicit", "acceptEdits", "acceptEdits"},
+		{"full", "launcher_default", "bypassPermissions", ""},
+		{"workspace", "explicit", "bypassPermissions", ""},
+		{"readonly", "explicit", "bypassPermissions", ""},
+		{"full", "explicit", "plan", ""},
+		{"full", "explicit", "unknown", ""},
+	} {
+		r := assistantwire.ResolvedLaunchWire{Capability: tc.capability, LegacyMode: tc.mode}
+		r.Sources.Capability = tc.source
+		if got := WriterMode(r); got != tc.want {
+			t.Errorf("%+v: got %q", tc, got)
+		}
+	}
+}
+
+func TestWriterForDoesNotSearchPastReplacement(t *testing.T) {
+	first := assistantwire.RolePipelineStageSession{MachineID: "box", SessionID: "first", Cwd: "/code/app", Worktree: true}
+	next := first
+	next.SessionID = "replacement"
+	for _, replacement := range []assistantwire.RolePipelineStageSession{
+		{MachineID: "other", SessionID: next.SessionID, Cwd: first.Cwd},
+		{MachineID: first.MachineID, SessionID: next.SessionID, Cwd: "/other"},
+	} {
+		p := &assistantwire.RolePipeline{StageSessions: []assistantwire.RolePipelineStageSession{first, replacement}}
+		if _, ok := WriterFor(p, first); ok {
+			t.Fatal("restored a superseded grant")
+		}
+		if got, ok := WriterFor(p, replacement); !ok || got.SessionID != next.SessionID {
+			t.Fatalf("missing current producer: %+v", got)
+		}
+	}
+}
+
+func TestPriorStageSessionAcrossRework(t *testing.T) {
+	p := &assistantwire.RolePipeline{Current: 0, StageSessions: []assistantwire.RolePipelineStageSession{
+		{StageIndex: 0, SessionID: "first", Cwd: "/old", Worktree: true},
+		{StageIndex: 1, SessionID: "replacement", Cwd: "/new", Worktree: true},
+		{StageIndex: 2, SessionID: "review", Cwd: "/new", ReadOnly: true},
+	}}
+	ref, ok := PriorStageSession(p)
+	writer, found := WriterFor(p, ref)
+	if !ok || ref.Cwd != "/new" || !found || writer.SessionID != "replacement" {
+		t.Fatalf("rework reference %+v, producer %+v", ref, writer)
+	}
+}

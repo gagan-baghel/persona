@@ -346,6 +346,28 @@ func (r *audioRangeRec) stateLocked() AudioRangeState {
 	}
 }
 
+// stateWithAuthorityLocked projects the same persistent final state that
+// refuses writes. An expired day window stays hidden as empty EOF; a closed
+// meeting reports final without hiding audio that is still present.
+func (s *Store) stateWithAuthorityLocked(r *audioRangeRec, id string) (AudioRangeState, error) {
+	expired, err := s.audioDayDeadlineExpiredLocked(id, time.Now().UTC())
+	if err != nil {
+		return AudioRangeState{}, err
+	}
+	if expired {
+		return AudioRangeState{final: true}, nil
+	}
+	closed, err := s.audioMeetingClosedLocked(id)
+	if err != nil {
+		return AudioRangeState{}, err
+	}
+	state := r.stateLocked()
+	if closed {
+		state.final = true
+	}
+	return state, nil
+}
+
 // fileLocked returns the chunk file from (created/truncated when create), open
 // for writing; the one open before is synced and closed first.
 func (r *audioRangeRec) fileLocked(s *Store, id string, from int64, create bool) (*os.File, error) {
@@ -419,14 +441,11 @@ func (s *Store) audioWriteAuthorityLocked(id string) error {
 	if json.Unmarshal(raw, &meta) == nil && meta.TrimmedAt != nil {
 		return recordingwire.ErrTranscriptExpired
 	}
-	// meeting.json carries the authoritative final-pass state. AudioClosed is
-	// true once the final pass started (FinalFrom), ran or failed (Done), or
-	// the audio was cleaned (AudioGoneAt); all survive a process restart.
-	m, err := s.readMeeting(id)
+	closed, err := s.audioMeetingClosedLocked(id)
 	if err != nil {
 		return err
 	}
-	if m != nil && m.Transcription != nil && m.Transcription.AudioClosed() {
+	if closed {
 		return recordingwire.ErrTranscriptionFinal
 	}
 	expired, err := s.audioDayDeadlineExpiredLocked(id, time.Now().UTC())
@@ -439,6 +458,16 @@ func (s *Store) audioWriteAuthorityLocked(id string) error {
 		return recordingwire.ErrTranscriptionFinal
 	}
 	return nil
+}
+
+// audioMeetingClosedLocked reports whether meeting.json's final-pass state
+// refuses new audio. The caller holds recFilesMu.
+func (s *Store) audioMeetingClosedLocked(id string) (bool, error) {
+	m, err := s.readMeeting(id)
+	if err != nil {
+		return false, err
+	}
+	return m != nil && m.Transcription != nil && m.Transcription.AudioClosed(), nil
 }
 
 // audioDayDeadlineExpiredLocked reports whether an explicit day.until marker
@@ -527,7 +556,7 @@ func (r *audioRangeRec) syncLocked(s *Store, id string) error {
 		}
 		r.newFile = false
 	}
-	if !r.dirty && !r.final.Load() {
+	if !r.dirty {
 		return nil
 	}
 	return r.writeIndexLocked(s, id)
@@ -566,14 +595,36 @@ func (r *audioRangeRec) syncPendingLocked(s *Store, id string) error {
 }
 
 // writeIndexLocked atomically writes index.json with the current chunks and
-// final mark and syncs its directory.
+// final mark and syncs its directory. Fields owned by other audio workflows,
+// such as a day recording's upload_complete and sealed_at, are preserved.
 func (r *audioRangeRec) writeIndexLocked(s *Store, id string) error {
-	raw, err := json.MarshalIndent(audioRangeIndex{
+	fields := map[string]json.RawMessage{}
+	if raw, err := os.ReadFile(s.audioRangePath(id, audioRangeIndexFile)); err == nil {
+		var existing map[string]json.RawMessage
+		if json.Unmarshal(raw, &existing) == nil && existing != nil {
+			fields = existing
+		}
+	}
+	raw, err := json.Marshal(audioRangeIndex{
 		Rate:   recordingwire.AudioRate,
 		Spans:  audioHeldSeconds(r.chunks),
 		Chunks: r.chunks,
 		Final:  r.final.Load(),
-	}, "", "  ")
+	})
+	if err != nil {
+		return err
+	}
+	var updates map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &updates); err != nil {
+		return err
+	}
+	for key, value := range updates {
+		fields[key] = value
+	}
+	if !r.final.Load() {
+		delete(fields, "final")
+	}
+	raw, err = json.MarshalIndent(fields, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -719,10 +770,13 @@ func (s *Store) AudioSync(id string) (AudioRangeState, error) {
 	if err := rec.loadLocked(s, id); err != nil {
 		return AudioRangeState{}, err
 	}
+	if s.ReadOnly() {
+		return s.stateWithAuthorityLocked(rec, id)
+	}
 	if err := rec.syncLocked(s, id); err != nil {
 		return rec.stateLocked(), err
 	}
-	return rec.stateLocked(), nil
+	return s.stateWithAuthorityLocked(rec, id)
 }
 
 // AudioReadRange reads up to maxBytes of contiguous held PCM16 from sample
@@ -800,19 +854,13 @@ func (s *Store) AudioState(id string) (AudioRangeState, error) {
 	if err := rec.loadLocked(s, id); err != nil {
 		return AudioRangeState{}, err
 	}
-	expired, err := s.audioDayDeadlineExpiredLocked(id, time.Now().UTC())
-	if err != nil {
-		return AudioRangeState{}, err
-	}
-	if expired {
-		return AudioRangeState{}, nil
-	}
-	return rec.stateLocked(), nil
+	return s.stateWithAuthorityLocked(rec, id)
 }
 
 // AudioMarkFinal locks the range against new writes; reads and the final
 // playback stay allowed. It is idempotent and persists the mark in index.json so
-// a restart still refuses writes.
+// a restart still refuses writes. A recording that is already gone, trimmed or
+// finalized is not resurrected when its audio directory is absent.
 func (s *Store) AudioMarkFinal(id string) error {
 	rec := s.audioRangeRec(id)
 	rec.mu.Lock()
@@ -828,6 +876,38 @@ func (s *Store) AudioMarkFinal(id string) error {
 	}
 	if err := rec.loadLocked(s, id); err != nil {
 		return err
+	}
+	_, statErr := os.Stat(s.audioRangeDir(id))
+	dirMissing := os.IsNotExist(statErr)
+	if statErr != nil && !dirMissing {
+		return statErr
+	}
+	if err := s.audioWriteAuthorityLocked(id); err != nil {
+		if errors.Is(err, recordingwire.ErrTranscriptionFinal) {
+			// The persistent meeting/deadline state already closes writes. Flush
+			// any earlier PCM/index changes when the directory still exists, but
+			// never recreate a removed directory just to store the Core mark.
+			rec.final.Store(true)
+			if dirMissing {
+				rec.dirty = false
+				return nil
+			}
+			return rec.syncLocked(s, id)
+		}
+		if dirMissing && (errors.Is(err, ErrNotFound) ||
+			errors.Is(err, recordingwire.ErrRecordingDeleted) ||
+			errors.Is(err, recordingwire.ErrTranscriptExpired)) {
+			rec.final.Store(true)
+			rec.dirty = false
+			return nil
+		}
+		return err
+	}
+	if dirMissing {
+		if err := os.MkdirAll(s.audioRangeDir(id), 0o700); err != nil {
+			return err
+		}
+		rec.newFile = true
 	}
 	rec.final.Store(true)
 	rec.dirty = true

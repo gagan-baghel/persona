@@ -10,11 +10,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/cardreport"
+	"github.com/nwverse/persona/server/internal/assistant/convwork/convworkapply"
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/lifecycle"
 	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
 	placementrank "github.com/nwverse/persona/server/internal/assistant/placement"
@@ -302,6 +305,9 @@ type todoBook struct {
 	// while either is held; node calls and change notifications run after it is released.
 	writing             sync.Mutex
 	loaded              bool
+	gen                 atomic.Uint64
+	workCache           convworkapply.Cache
+	indexCache          fleetinventory.TodoIndexCache
 	todos               map[string]*Todo
 	childrenByTodo      todoMembership
 	closedByRelation    todoMembership
@@ -357,6 +363,13 @@ type todoBook struct {
 	coveredByMu          sync.Mutex
 	coveredByWakes       map[string]coveredByWakeMarker
 	coveredByWakesLoaded bool
+}
+
+func (b *todoBook) unlockMutated() { b.gen.Add(1); b.mu.Unlock() }
+func (b *todoBook) bumpGen() {
+	if b.gen.Load() != 0 {
+		b.gen.Add(1)
+	}
 }
 
 // ensureTodosLoaded reads the todos from the store the first time; an error says why they can't be read.
@@ -421,6 +434,7 @@ func (s *Service) loadTodosLocked(ctx context.Context) error {
 			b.spacesByKey = make(map[string]string)
 		}
 		b.loaded = true
+		b.gen.Add(1)
 		s.todoMarksBaseline(b.todos)
 		return nil
 	}
@@ -559,6 +573,7 @@ func (s *Service) loadTodosLocked(ctx context.Context) error {
 	b.activeBySession = active
 	b.spacesByKey = spaces
 	b.loaded = true
+	b.gen.Add(1)
 	s.todoMarksBaseline(b.todos)
 	return nil
 }
@@ -591,6 +606,7 @@ func (s *Service) todosLoaded() bool {
 // todosChanged tells the apps to read the todos again ({"type":"todos"}), once the rest of the write is in
 // (todosPushSoon).
 func (s *Service) todosChanged(ctx context.Context) {
+	s.todos.bumpGen()
 	s.syncCodexGoalsSoon(ctx)
 	if s.originWorkChanged() {
 		// New unlinked todos, supervision waits and start failures change TodoReport.Origins; publish them so the
@@ -2098,7 +2114,7 @@ func (s *Service) todoRoutes() {
 			delete(s.todos.activeBySession, key)
 		}
 		_, stillAttached := s.todos.activeBySession[key]
-		s.todos.mu.Unlock()
+		s.todos.unlockMutated()
 		var retired *db.SessionWork
 		var hiddenCard string
 		if detached && !stillAttached {
@@ -2411,7 +2427,7 @@ func (s *Service) unlinkTodoSpace(ctx context.Context, todoID, mid, space string
 		cur.Agents = keptAgents
 		cur.UpdatedAt = now
 	}
-	s.todos.mu.Unlock()
+	s.todos.unlockMutated()
 	s.todos.writing.Unlock()
 
 	s.linksChanged(ctx)
@@ -2502,7 +2518,7 @@ func (s *Service) voidTodoSpaceInMemory(machineID, oldSpace string) {
 	now := time.Now().UTC()
 
 	s.todos.mu.Lock()
-	defer s.todos.mu.Unlock()
+	defer s.todos.unlockMutated()
 
 	if tid, ok := s.todos.spacesByKey[oldKey]; ok {
 		delete(s.todos.spacesByKey, oldKey)
@@ -2777,7 +2793,7 @@ func (s *Service) writeTodoAgentMembership(ctx context.Context, todoID, mid, sid
 			s.todos.activeBySession[[2]string{mid, sid}] = todoID
 		}
 	}
-	s.todos.mu.Unlock()
+	s.todos.unlockMutated()
 
 	return nil
 }

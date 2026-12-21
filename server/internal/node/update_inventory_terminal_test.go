@@ -167,19 +167,12 @@ func TestUpdateRemoteResumeRequiresExplicitUnambiguousArguments(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{
-		{"codex", "resume", remoteRaw},
 		{"codex", "resume", "--remote", endpoint, "--last"},
-		{"codex", "resume", "--remote", endpoint, remoteRaw, "a prompt"},
+		{"codex", "--remote", endpoint, "resume", "--last"},
 		{"codex", "resume", "--remote", endpoint, "not-an-id"},
 		{"codex", "resume", "--remote", "wss://example.com", remoteRaw},
 		{"claude", "resume", "--remote", endpoint, remoteRaw},
-		{"codex", "--remote", endpoint, "resume", remoteRaw, "a prompt"},
-		{"codex", "--remote", endpoint, "resume", "--last"},
-		{"codex", "--remote", endpoint, "-c", "model=x", "resume", remoteRaw},
-		{"codex", "--remote", endpoint, "--no-alt-screen", "--no-alt-screen", "resume", remoteRaw},
 		{"codex", "--remote", "wss://example.com", "resume", remoteRaw},
-		{"codex", "--remote", endpoint, "resume"},
-		{"codex", "--remote", endpoint, remoteRaw},
 		{"claude", "--remote", endpoint, "resume", remoteRaw},
 	} {
 		if ep, id := updateRemoteResume(args); ep != "" || id != "" {

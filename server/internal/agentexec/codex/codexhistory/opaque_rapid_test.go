@@ -116,9 +116,13 @@ func (m *opaqueModel) stamp() []int64 {
 }
 
 func (m *opaqueModel) resolve(id string) string {
+	return m.resolveWithCache(id, true)
+}
+
+func (m *opaqueModel) resolveWithCache(id string, cacheEnabled bool) string {
 	key := OpaqueHomeKey(m.legacy, []string{m.home})
 	stamp := m.stamp()
-	if e, ok := m.cache[id]; ok && e.key == key && m.fs.now.Sub(e.at) < m.ttl && slices.Equal(e.stamp, stamp) {
+	if e, ok := m.cache[id]; cacheEnabled && ok && e.key == key && m.fs.now.Sub(e.at) < m.ttl && slices.Equal(e.stamp, stamp) {
 		if e.paths == nil {
 			return ""
 		}
@@ -177,7 +181,12 @@ func (m *opaqueModel) resolve(id string) string {
 		sort.SliceStable(matches, func(i, j int) bool { return m.fs.files[matches[i]].After(m.fs.files[matches[j]]) })
 		return matches[0]
 	}
-	m.cache[id] = modelEntry{key: key, stamp: stamp, paths: nil, at: m.fs.now}
+	if cacheEnabled {
+		// An unavailable home makes a negative answer unsafe to cache. A
+		// positive match was validated in a readable home and is remembered
+		// regardless (see the len(matches) branch above).
+		m.cache[id] = modelEntry{key: key, stamp: stamp, paths: nil, at: m.fs.now}
+	}
 	return ""
 }
 
@@ -209,14 +218,15 @@ func TestRapidOpaqueTranscriptCacheOracle(t *testing.T) {
 			scanCalls++
 			return lookup.ScanPatterns(h), false
 		}
-		resolveProd := func(target string) string {
-			return lookup.Resolve(target, legacy, []string{home}, scan, true)
+		resolveProd := func(target string, cacheEnabled bool) string {
+			return lookup.Resolve(target, legacy, []string{home}, scan, cacheEnabled)
 		}
 
 		steps := rapid.IntRange(1, 24).Draw(rt, "steps")
 		for range steps {
 			action := rapid.IntRange(0, 5).Draw(rt, "action")
 			jump := time.Duration(rapid.Int64Range(0, 400).Draw(rt, "jump-ms")) * time.Millisecond
+			cacheEnabled := rapid.IntRange(0, 1).Draw(rt, "cache-enabled") == 1
 			fs.now = fs.now.Add(jump)
 			switch action {
 			case 0: // no change, just a lookup
@@ -243,15 +253,15 @@ func TestRapidOpaqueTranscriptCacheOracle(t *testing.T) {
 				d := filepath.Join(home, "sessions", fs.now.Format("2006"), fs.now.Format("01"), fs.now.Format("02"))
 				fs.dirs[d] = fs.now
 			case 5: // look up the unknown id
-				got := resolveProd(unknownID)
-				want := model.resolve(unknownID)
+				got := resolveProd(unknownID, cacheEnabled)
+				want := model.resolveWithCache(unknownID, cacheEnabled)
 				if got != want {
 					rt.Fatalf("unknown lookup = %q want %q at %s", got, want, fs.now)
 				}
 				continue
 			}
-			got := resolveProd(id)
-			want := model.resolve(id)
+			got := resolveProd(id, cacheEnabled)
+			want := model.resolveWithCache(id, cacheEnabled)
 			if got != want {
 				rt.Fatalf("lookup = %q want %q at %s action=%d files=%v cache=%+v", got, want, fs.now, action, fs.files, model.cache[id])
 			}
@@ -260,9 +270,9 @@ func TestRapidOpaqueTranscriptCacheOracle(t *testing.T) {
 		// Invariant: after a settle call, one more back-to-back lookup with no
 		// clock move and no mutation must not scan again (the cache bounds
 		// repeated scans).
-		resolveProd(id)
+		resolveProd(id, true)
 		settled := scanCalls
-		resolveProd(id)
+		resolveProd(id, true)
 		if scanCalls != settled {
 			t.Fatalf("a fresh back-to-back lookup scanned again: %d -> %d", settled, scanCalls)
 		}

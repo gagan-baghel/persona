@@ -174,6 +174,52 @@ func TestModelConfigCandidatesInheritAndDegradeInOrder(t *testing.T) {
 	}
 }
 
+func TestModelProfileSwitchKeepsCandidateChain(t *testing.T) {
+	for _, action := range []string{"activation", "rollback"} {
+		t.Run(action, func(t *testing.T) {
+			ctx := context.Background()
+			primary := newRecordCandidateGateway(t, "primary", "primary-m", "primary answer")
+			backup := newRecordCandidateGateway(t, "backup", "backup-m", "backup answer")
+			s, f, st := modelServiceL3(t)
+			f.ownModels = true
+			putRecordCandidateGateways(t, s, primary, backup)
+			candidates := &CandidateSetting{Mode: CandidatesCustom, Custom: []assistantwire.ModelBinding{{Provider: "launcher.backup", Model: "backup-m"}}}
+			initial := ModelRecord{Revision: 1, Binding: assistantwire.ModelBinding{Provider: "launcher.primary", Model: "primary-m"}, Candidates: candidates}
+			if err := st.PutSetting(ctx, ModelRecordKey("kb"), initial); err != nil {
+				t.Fatal(err)
+			}
+			selected := assistantwire.ModelBinding{Provider: "launcher.backup", Model: "backup-m"}
+			storeProfiles(t, st, ModelProfile{ID: "selected", Name: "Selected", Purposes: map[string]assistantwire.ModelBinding{"kb": selected}})
+
+			if _, err := s.ApplyModelProfile(ctx, "selected", ProfileActor{Kind: "hub"}); err != nil {
+				t.Fatal(err)
+			}
+			want := selected
+			if action == "rollback" {
+				current, err := s.ModelRecord(ctx, "kb")
+				if err != nil {
+					t.Fatal(err)
+				}
+				current.Candidates = candidates
+				if err := st.PutSetting(ctx, ModelRecordKey("kb"), current); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.RollbackModelProfile(ctx, ProfileActor{Kind: "hub"}); err != nil {
+					t.Fatal(err)
+				}
+				want = initial.Binding
+			}
+			got, err := s.ModelRecord(ctx, "kb")
+			if err != nil || got.Binding != want {
+				t.Fatalf("binding after %s = %+v, %v; want %+v", action, got.Binding, err, want)
+			}
+			if got.Candidates == nil || got.Candidates.Mode != CandidatesCustom || len(got.Candidates.Custom) != 1 || got.Candidates.Custom[0] != candidates.Custom[0] {
+				t.Fatalf("candidates after %s = %+v; want %+v", action, got.Candidates, candidates)
+			}
+		})
+	}
+}
+
 func TestModelConfigCandidatesSkipOpenCircuitOnSharedPurpose(t *testing.T) {
 	ctx := context.Background()
 	primary := newRecordCandidateGateway(t, "primary", "primary-m", "primary answer")

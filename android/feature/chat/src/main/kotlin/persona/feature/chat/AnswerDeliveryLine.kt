@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.delay
 import persona.core.contracts.AnswerDelivery
 import persona.core.contracts.Interaction
+import persona.core.contracts.parseTime
 import persona.core.designsystem.JButton
 import persona.core.designsystem.JButtonKind
 import persona.core.designsystem.JButtonSize
@@ -54,7 +55,7 @@ fun AnswerDeliveryLine(
     val text = when (state) {
         AnswerDelivery.Queued -> {
             val queuedAt = remember(interaction.answerQueuedAt) {
-                interaction.answerQueuedAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
+                parseTime(interaction.answerQueuedAt)
             }
             if (interaction.answerWaitReason.isNullOrBlank() && queuedAt == null) {
                 stringResource(R.string.chat_answer_queued)

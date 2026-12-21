@@ -2327,6 +2327,8 @@ struct InboxDetailView: View {
             LarkChatView(conversation: c, manager: model.linkManager(current.manager))
         } else if let m = current.mailSummary {
             MailReaderView(item: current, summary: m, accounts: accounts)
+                .navigationTitle(current.title)
+                .navigationBarTitleDisplayMode(.inline)
         }
     }
 

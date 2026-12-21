@@ -349,3 +349,24 @@ func TestBuildPlanReviewSkippedRowEmitsEmptyAllowedModesAndMatchesSchema(t *test
 		t.Fatalf("legacy nil AllowedModes rejected: %v", err)
 	}
 }
+
+func TestReplacementOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name, origin, assigned, supervisor string
+		allow                              bool
+	}{
+		{"planner", "topic", "", "topic", true},
+		{"space lead", "topic", "", "lead", true},
+		{"chosen supervisor", "topic", "direction", "direction", true},
+		{"different supervisor", "topic", "", "another", false},
+		{"replaced explicit lead", "topic", "direction", "lead", false},
+		{"transferred origin", "another", "", "lead", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := permconfirm.ValidateReplacementOwner("topic", tc.origin, tc.assigned, tc.supervisor, func() string { return "lead" })
+			if tc.allow && err != nil || !tc.allow && !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
+				t.Fatalf("ownership decision: %v", err)
+			}
+		})
+	}
+}

@@ -468,6 +468,7 @@ go server/internal/assistant/organization core
 go server/internal/assistant/outboundonce core
 go server/internal/assistant/outboundreceipt core
 go server/internal/assistant/overviewdigest core
+go server/internal/assistant/overviewdigest/integration core
 go server/internal/assistant/ownconfig core
 go server/internal/assistant/owndb core
 go server/internal/assistant/ownercard core

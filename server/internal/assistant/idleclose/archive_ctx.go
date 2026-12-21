@@ -183,15 +183,22 @@ func CancelCapturedConfirmations(pending []proto.Interaction, machineID, sid str
 // interrupt was not acknowledged. Idle history cannot speak for a live pane.
 func InterruptConfirmed(target, current proto.Session) bool {
 	if target.Agent == "codex" {
-		if current.Agent != target.Agent || current.SourceKind == "codex_history" || current.PaneID != target.PaneID {
+		if current.Agent != target.Agent || current.Rev < target.Rev || current.SourceKind == "codex_history" || current.PaneID != target.PaneID {
 			return false
 		}
 		if target.PaneID == "" {
 			if current.SourceKind != target.SourceKind || current.SourceInstanceID != target.SourceInstanceID {
 				return false
 			}
-		} else if current.SourceKind != "" && (current.Capabilities == nil || !current.Capabilities.Terminal) {
-			return false
+		} else {
+			if current.SourceKind != "" && (current.Capabilities == nil || !current.Capabilities.Terminal) {
+				return false
+			}
+			// A terminal waiting on a prompt can briefly read idle or offline
+			// while the same turn and screen are still present.
+			if (target.Status == proto.StatusBlocked || target.Status == proto.StatusUnknown) && current.Status != proto.StatusInterrupted && current.Rev <= target.Rev {
+				return false
+			}
 		}
 	}
 	switch current.Status {

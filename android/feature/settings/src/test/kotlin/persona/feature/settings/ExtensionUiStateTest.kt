@@ -889,6 +889,40 @@ class ExtensionUiStateTest {
         assertNull(model.state.value.error)
     }
 
+    @Test fun keepFreshCancellingFollowUpRetriesItWhileShown() = runTest {
+        val api = FakeUi()
+        api.view = api.view.copy(refreshAfter = 30)
+        val model = ExtensionViewModel(api, "example-gateway", "home", now = { testScheduler.currentTime })
+        model.load()
+        model.shown(true)
+        val old = api.view
+        val fresh = launch { model.keepFresh() }
+        runCurrent()
+
+        val first = CompletableDeferred<ExtensionView>()
+        api.pendingRender = first
+        advanceTimeBy(30_000)
+        runCurrent()
+        model.invalidate()
+        val followUp = CompletableDeferred<ExtensionView>()
+        api.pendingRender = followUp
+        api.view = old.copy(title = "New", refreshAfter = 0)
+        first.complete(old.copy(title = "First", refreshAfter = 0))
+        runCurrent()
+
+        // Removing refresh_after cancels the follow-up, then the new null-refreshAt round retries it without a hide/show.
+        assertEquals(4, api.renders.size)
+        assertTrue(model.state.value.loading)
+        assertEquals("First", model.state.value.view?.title)
+
+        followUp.complete(api.view)
+        runCurrent()
+        assertEquals(4, api.renders.size)
+        assertFalse(model.state.value.loading)
+        assertEquals("New", model.state.value.view?.title)
+        fresh.cancel()
+    }
+
     @Test fun cancellingALoadLeavesItsPendingRefreshForTheNextShown() = runTest {
         val api = FakeUi()
         val model = ExtensionViewModel(api, "example-gateway", "home")

@@ -797,7 +797,7 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 			s.ackSupervisePending(list)
 			return false
 		}
-		if s.refusedDirect(ctx, toMachine, to, msg, err) {
+		if s.refusedDirectRelay(ctx, toMachine, to, &msg, err) {
 			accepted = true // retire this delivery while keeping the task available for review
 			return true
 		}
@@ -1060,7 +1060,7 @@ func (s *Service) digestEntryForCurrentSignal(ctx context.Context, g superviseSi
 	if g.BgJob != nil {
 		return bgjob.DigestEntry(ctx, s, *g.BgJob, g.Kind, g.To, web)
 	}
-	if g.TaskResultID != "" {
+	if g.TaskResultID != "" || g.ordinaryTaskReview() {
 		if current, err := s.taskResultSignalCurrent(ctx, g); !current || err != nil {
 			return prompts.SuperviseEntry{}, false, err != nil
 		}

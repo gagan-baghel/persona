@@ -1755,7 +1755,7 @@ func (c *Component) ResolveTimeoutContinue(ctx context.Context, machine, todo st
 
 // ResolveTaskSuccessor chooses the next worker on the stopped session's computer.
 // A nil pick keeps the original launcher and legacy permission handling.
-func (c *Component) ResolveTaskSuccessor(sctx context.Context, m assistantwire.Device, last proto.Session, todoID, runtime string, prev *assistantwire.ResolvedLaunchWire) (assistantwire.ResolvedLaunchWire, *TierPick, error) {
+func (c *Component) ResolveTaskSuccessor(sctx context.Context, m assistantwire.Device, last proto.Session, todoID, runtime string, prev *assistantwire.ResolvedLaunchWire, confirmedMode string, fit *StartAgent) (assistantwire.ResolvedLaunchWire, *TierPick, error) {
 	req := LaunchResolveReq{
 		Draft: assistantwire.LaunchDraftInput{
 			Machine: m.ID, Workdir: last.Cwd, Launcher: last.Launcher,
@@ -1795,6 +1795,12 @@ func (c *Component) ResolveTaskSuccessor(sctx context.Context, m assistantwire.D
 		d := prev.DefaultsInput()
 		req.SpaceDefaults = &d
 	}
+	// A verified task selection takes precedence over a new role default.
+	// Keep the previous ceiling and any enforced read-only phase.
+	if confirmedMode != "" && !req.Draft.ReadonlyWork {
+		req.Draft.LegacyPermissionMode = confirmedMode
+		req.OutAgent = fit
+	}
 	resolved, pick, err := c.ResolveLaunch(sctx, req)
 	if err != nil {
 		return assistantwire.ResolvedLaunchWire{}, nil, err
@@ -1806,7 +1812,7 @@ func (c *Component) ResolveTaskSuccessor(sctx context.Context, m assistantwire.D
 	if !req.KeepLegacyDefaults {
 		// A named workspace grant with a plan phase is still writable after approval.
 		// Passing its mode alone into the draft would instead request read-only work.
-		if resolved.Capability != "readonly" {
+		if confirmedMode == "" && resolved.Capability != "readonly" {
 			mode := last.PermissionMode
 			inherit := mode != "" && resolved.Sources.Capability == "launcher_default" &&
 				dispatchcap.Covers(resolved.Capability, dispatchcap.ModeRequiredCeiling(mode)) &&

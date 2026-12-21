@@ -1,10 +1,12 @@
 package screencard
 
 import (
+	"context"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/screen"
 )
 
 // Readable reports a blocked terminal. Legacy sources predate capabilities.
@@ -20,6 +22,16 @@ func hasTerminal(s proto.Session) bool {
 // message. Without that payload they must not produce a placeholder (#25972).
 func CanProbe(s proto.Session) bool {
 	return Readable(s) || s.Status == proto.StatusBlocked && s.Agent == "claude" && s.PaneID == ""
+}
+
+// AnswerOn pins a revision-checked answer to the pane that showed the dialog.
+// A matching prompt in a different terminal is not the same occurrence.
+func AnswerOn(row proto.Session, d *screen.Dialog, r proto.Resolution) (map[string]any, error) {
+	params, err := Answer(row.SessionID, d, r)
+	if err == nil && row.Agent == "codex" && row.PaneID != "" && d != nil && d.Rev != "" {
+		params["codex_pane"] = row.PaneID
+	}
+	return params, err
 }
 
 // SameCapture rejects a delayed reply across a switch or transcript change,
@@ -98,8 +110,26 @@ type Probes struct {
 }
 
 type probe struct {
-	current, next *proto.Session
-	stale         bool
+	current, next *capture
+}
+
+type capture struct {
+	row   proto.Session
+	done  chan struct{}
+	stale bool
+}
+
+// An upgrade may already be waiting on the queued read. A different pane or
+// transcript must wake that waiter without granting permission to ring.
+func (r *probe) invalidateChanged(row proto.Session) {
+	if !SameCapture(r.current.row, row) {
+		r.current.stale = true
+	}
+	if r.next != nil && !SameCapture(r.next.row, row) {
+		r.next.stale = true
+		close(r.next.done)
+		r.next = nil
+	}
 }
 
 // Observe invalidates even a first capture if a list gap or a new turn
@@ -109,9 +139,10 @@ func (p *Probes) Observe(machine string, rows map[string]proto.Session) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for key, r := range p.active {
-		if key[0] == machine && !SameCapture(*r.current, rows[key[1]]) {
-			r.stale = true
+		if key[0] != machine {
+			continue
 		}
+		r.invalidateChanged(rows[key[1]])
 	}
 }
 
@@ -119,15 +150,31 @@ func (p *Probes) Current(machine, session string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	r := p.active[[2]string{machine, session}]
-	return r == nil || !r.stale
+	return r == nil || !r.current.stale
 }
 
-// Schedule serializes reads per terminal and remembers the newest request.
+// Refresh waits for this placeholder's probe. A superseded read cannot
+// authorize a reminder, even if the same pane has already returned.
+func (p *Probes) Refresh(ctx context.Context, machine string, sess proto.Session, read func(string, proto.Session)) bool {
+	c := p.schedule(machine, sess, read)
+	select {
+	case <-c.done:
+		return !c.stale && ctx.Err() == nil
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// Schedule serializes Codex reads per terminal and remembers the newest request.
 func (p *Probes) Schedule(machine string, sess proto.Session, read func(string, proto.Session)) {
 	if sess.Agent != "codex" {
 		go read(machine, sess)
 		return
 	}
+	p.schedule(machine, sess, read)
+}
+
+func (p *Probes) schedule(machine string, sess proto.Session, read func(string, proto.Session)) *capture {
 	key := [2]string{machine, sess.SessionID}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -135,22 +182,29 @@ func (p *Probes) Schedule(machine string, sess proto.Session, read func(string, 
 		p.active = make(map[[2]string]*probe)
 	}
 	if r := p.active[key]; r != nil {
-		r.next = &sess
-		return
+		r.invalidateChanged(sess)
+		if r.next == nil {
+			r.next = &capture{done: make(chan struct{})}
+		}
+		r.next.row = sess
+		return r.next
 	}
-	r := &probe{current: &sess}
+	c := &capture{row: sess, done: make(chan struct{})}
+	r := &probe{current: c}
 	p.active[key] = r
 	go func() {
 		for {
-			read(machine, *r.current)
+			read(machine, r.current.row)
 			p.mu.Lock()
+			close(r.current.done)
 			if r.next == nil {
 				delete(p.active, key)
 				p.mu.Unlock()
 				return
 			}
-			r.current, r.next, r.stale = r.next, nil, false
+			r.current, r.next = r.next, nil
 			p.mu.Unlock()
 		}
 	}()
+	return c
 }

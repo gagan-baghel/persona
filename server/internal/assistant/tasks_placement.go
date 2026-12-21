@@ -1105,6 +1105,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	}
 	finish := func(mid string, sess proto.Session) (string, string, error) {
 		t.NativePermission = sess.PermissionMode
+		resolved.Workdir = t.Cwd
 		resolved.DelegatedReadScopes = t.DelegatedReadScopes
 		resolved.Agent, resolved.ActualModel = cmp.Or(sess.Agent, resolved.Agent), sess.Model
 		t.Resolved = &resolved
@@ -1124,6 +1125,9 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 			meta.ParentKind, meta.ParentMachine, meta.ParentSession = todoCustodyParent(parent)
 		}
 		s.recordCustodyResolvedLaunch(ctx, mid, sess.SessionID, resolved, meta)
+		if err := s.checkStartedPermission(ctx, t, mid, sess); err != nil {
+			return mid, sess.SessionID, err
+		}
 		if ct, _ := params[proto.ParamContentTaint].(*proto.ContentTaint); ct.Active() {
 			s.autonomyEngine().SetSessionContentTaint(s.canonical(mid), sess.SessionID, ct, time.Now())
 		}

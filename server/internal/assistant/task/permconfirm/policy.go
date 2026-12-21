@@ -227,6 +227,22 @@ func ValidateExecutionStart(readonly bool, permission, machineID, machineEngine,
 	return nil
 }
 
+// ValidateReplacementOwner checks a saved approval, not the authority to
+// start new work. A space lead may supervise a plan created by another
+// conversation. A transfer must not move the old conversation's grant.
+func ValidateReplacementOwner(planner, origin, assigned, supervisor string, defaultLead func() string) error {
+	if planner != origin {
+		return ErrExecutionPermissionChanged
+	}
+	if supervisor == "" || supervisor == planner || supervisor == assigned {
+		return nil
+	}
+	if assigned == "" && supervisor == defaultLead() {
+		return nil
+	}
+	return ErrExecutionPermissionChanged
+}
+
 // CheckStartPreconditions rejects deferred starts or drifted confirmed permissions before dispatch.
 func CheckStartPreconditions(deferred bool, p *assistantwire.TaskPermissionPreview, permission string, callerPermission *string) error {
 	if deferred {

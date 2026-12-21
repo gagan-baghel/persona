@@ -876,14 +876,27 @@ func TestInterruptNeedsCurrentTerminalEvidence(t *testing.T) {
 		{Agent: "codex", SourceKind: "codex_history", Status: proto.StatusOffline},
 		{Agent: "codex", SourceKind: "codex_app_server", PaneID: target.PaneID, Status: proto.StatusIdle},
 		{Agent: "codex", PaneID: target.PaneID, Status: proto.StatusUnknown},
+		{Agent: "codex", PaneID: target.PaneID, Status: proto.StatusIdle},
+		{Agent: "codex", PaneID: target.PaneID, Status: proto.StatusOffline},
 		{Agent: "codex", PaneID: "w2:p1", Status: proto.StatusDone},
 	} {
 		if InterruptConfirmed(target, row) {
 			t.Fatalf("unconfirmed stop: %s %s", row.SourceKind, row.Status)
 		}
 	}
+	target.Rev = 5
 	after := target
+	after.Status, after.Rev = proto.StatusInterrupted, 4
+	if InterruptConfirmed(target, after) {
+		t.Fatal("an older interruption confirmed the current stop")
+	}
+	after = target
 	after.Status = proto.StatusIdle
+	target.Status = proto.StatusUnknown
+	if InterruptConfirmed(target, after) {
+		t.Fatal("a transient idle row cannot settle an unknown turn")
+	}
+	after.Rev++
 	if !InterruptConfirmed(target, after) {
 		t.Fatal("the original terminal confirmed idle")
 	}
@@ -900,6 +913,7 @@ func TestInterruptCannotSettleOnHistoryInsteadOfTheServer(t *testing.T) {
 	if InterruptConfirmed(target, current) {
 		t.Fatal("a different server confirmed the stop")
 	}
+	current.SourceInstanceID = target.SourceInstanceID
 	current.SourceKind, current.Status = "codex_history", proto.StatusOffline
 	if InterruptConfirmed(target, current) {
 		t.Fatal("a history fallback confirmed the stop")

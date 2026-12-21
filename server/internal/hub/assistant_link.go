@@ -676,7 +676,11 @@ func init() {
 				return assistantwire.NotifyResult{}, &rpc.Error{Code: bus.CodeStoreUnavailable, Message: "hub writes are paused"}
 			}
 			if !first {
-				return assistantwire.NotifyResult{OK: true}, nil // delivered already: it came again (outbox_relay.go)
+				res, ok := h.handedOver.Result(from+"\x00"+id, time.Now())
+				if !ok {
+					res = clientop.UnknownOutboxResult()
+				}
+				return res, nil
 			}
 			release = rel
 		}
@@ -691,7 +695,11 @@ func init() {
 			}
 			return assistantwire.NotifyResult{}, busCodedError(err)
 		}
-		return notifyAnswer(out), nil
+		res := notifyAnswer(out)
+		if id != "" {
+			h.handedOver.Settle(from+"\x00"+id, res)
+		}
+		return res, nil
 	})
 	handleTypedBus(assistantwire.SnapshotMethod, assistantwire.MethodSnapshot+": ", func(h *Hub, _ context.Context, c *busConn, s assistantwire.Snapshot) (assistantwire.SnapshotResult, error) {
 		res, err := assistantLink{h}.keepSnapshot(c, s)

@@ -3,7 +3,22 @@ import { TEST_MODULE } from '../test/NativeContext';
 import { fixtureArgument } from '../test/NativeTransport.test';
 import { mockHubSmokeTests } from '../test/MockHubHarness';
 
-// TestAbility calls this inside Hypium, after binding the native test context.
+// TestAbility supplies the UI suite inside Hypium, after binding the native test context.
+export function registerMockHubSuite(classArg: string, planOwnerConfirm: () => void): boolean {
+  const suite = fixtureArgument('mockHubSuite');
+  if (suite === 'planOwnerConfirm' || (!suite && (classArg === 'PlanOwnerConfirmE2E' ||
+    classArg.startsWith('PlanOwnerConfirmE2E#')))) {
+    planOwnerConfirm();
+  } else if (suite === 'smoke') {
+    mockHubSmokeTests();
+  } else if (suite) {
+    throw new Error('Unsupported mockHubSuite');
+  } else {
+    return false;
+  }
+  return true;
+}
+
 export function registerMockHubSmoke(classArg: string): boolean {
   const selected: boolean = fixtureArgument('mockHubSmoke') === '1' || classArg === 'MockHubHarnessSmoke' ||
     classArg.startsWith('MockHubHarnessSmoke#');

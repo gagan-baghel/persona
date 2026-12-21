@@ -48,6 +48,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/sharedelegation"
 	"github.com/nwverse/persona/server/internal/assistant/spacereview"
 	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
+	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/assistant/views"
@@ -1351,6 +1352,16 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			Launcher: strings.TrimSpace(a.Launcher), Model: strings.TrimSpace(a.Model), Effort: strings.TrimSpace(a.Effort),
 			Speed: strings.TrimSpace(a.Speed), Capability: strings.TrimSpace(a.Capability), LegacyPermissionMode: a.PermissionMode,
 		}
+		var confirmed *PlanTask
+		if targetTodo.ID != "" && !dispatchcap.ReadonlyIntent(false, draftIn.LegacyPermissionMode, draftIn.Capability) {
+			confirmed, err = s.confirmedExecution(ctx, targetTodo)
+			if err != nil {
+				return "", err
+			}
+			if confirmed != nil && string(a.TodoID) == targetTodo.ID && draftIn.Capability == "" && draftIn.LegacyPermissionMode == "" {
+				draftIn.LegacyPermissionMode = confirmed.Permission
+			}
+		}
 		callerCeiling, callerCeilingSource := s.callerCapabilityCeiling(ctx, machine, self, true)
 		decision := newPlacement(am.ID, "enforce")
 		ctx = context.WithValue(ctx, placementKey{}, decision)
@@ -1401,6 +1412,12 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			return "", fmt.Errorf("%w; no agent was started", err)
 		}
 		branch := strings.TrimSpace(a.Worktree.Branch)
+		if confirmed != nil && branch != "" {
+			return "", permconfirm.ErrExecutionPermissionChanged
+		}
+		if err := s.checkReplacement(ctx, confirmed, am, resolved, fit, a.Cwd); err != nil {
+			return "", err
+		}
 		where := am.Name + " · " + a.Cwd
 		var runs string
 		swapped := models.FormatLaunchNotices(resolved, s.lang(ctx))
@@ -1478,7 +1495,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		picked := gated
 		launcher := s.models().StartLauncher(ctx, picked)
 		s.models().ApplyResolvedToParams(sctx, resolved, params)
-		companion := resolved.Host == "companion" && strings.TrimSpace(a.Host) == ""
+		companion := confirmed == nil && resolved.Host == "companion" && strings.TrimSpace(a.Host) == ""
 		prompt = agentprompt.ApplyAgyMode(fit.Agent, a.AgyMode, prompt)
 		if !a.SkipProjectMemory {
 			prompt = s.withProjectContextForAgent(sctx, am.ID, a.Cwd, self, fit.Agent, prompt)
@@ -1561,6 +1578,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		// refusal never leaves a failed-start card behind (#21809).
 		final, _ := params["launcher"].(string)
 		finalCwd, _ := params["cwd"].(string)
+		if err := confirmed.checkReplacementParams(params); err != nil {
+			return "", err
+		}
 		release, err := s.placeStart(sctx, &PlanTask{Machine: am.ID, Cwd: cmp.Or(finalCwd, a.Cwd), Launcher: s.models().StartLauncher(ctx, final), Pool: a.Pool}, placementReserve)
 		if err != nil {
 			decision.markFailed(am.ID, err.Error())
@@ -1726,10 +1746,14 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		s.nameStartedAgent(sctx, am.ID, res.Session, title)
 		s.nameAgentTabLater(agentTabNameStart(am.ID, res.Session, title, a.Prompt))
 		s.models().RecordStartSuccess(ctx, am.ID, models.RanLauncher(launcher, res.Instead, res.Session))
+		resolved.Todo, resolved.Workdir = task.ID, finalCwd
 		resolved.Agent, resolved.ActualModel = cmp.Or(res.Session.Agent, resolved.Agent), res.Session.Model
 		s.recordCustodyResolvedLaunch(sctx, am.ID, res.Session.SessionID, resolved, launchCustodyMeta{
 			ParentKind: db.CustodyParentConversation, ParentSession: self, Origin: "assistant_start", TodoID: task.ID,
 		})
+		if err := s.checkStartedPermission(sctx, confirmed, am.ID, res.Session); err != nil {
+			return "", err
+		}
 		if tierChoice != nil {
 			row := models.ModelRoutingOf(*tierChoice, am.ID)
 			row.TodoID, row.SessionID = task.ID, res.Session.SessionID

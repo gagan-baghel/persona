@@ -1,12 +1,27 @@
 package screencard
 
 import (
+	"context"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/screen"
 )
+
+func TestCodexAnswerPinsTheOriginalPane(t *testing.T) {
+	row := proto.Session{Agent: "codex", SessionID: "thread", PaneID: "w1:p1"}
+	d := screen.ParseDialog("  Update available · 0.1.0 → 0.2.0\n\n› 1. Update now\n  2. Skip\n  3. Skip until next version\n\n  enter continue · esc skip\n")
+	params, err := AnswerOn(row, d, proto.Resolution{Option: "3"})
+	if d == nil || err != nil || params["codex_pane"] != row.PaneID || params["rev"] != d.Rev || params["option"] != "3" {
+		t.Fatalf("lost pane, prompt or choice: %v, %v", params, err)
+	}
+	row.Agent = "claude"
+	if p, _ := AnswerOn(row, d, proto.Resolution{Option: "3"}); p["codex_pane"] != nil {
+		t.Fatal("changed another agent's key routing")
+	}
+}
 
 func TestScreenPresence(t *testing.T) {
 	now := time.Unix(100, 0)
@@ -44,7 +59,7 @@ func TestScreenPresence(t *testing.T) {
 func TestScreenProbesCoalesceSlowReads(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var probes Probes
-		row := proto.Session{Agent: "codex", SessionID: "thread"}
+		row := proto.Session{Agent: "codex", SessionID: "thread", Status: proto.StatusBlocked}
 		release := make(chan struct{})
 		calls := make(chan string, 20)
 		read := func(machine string, _ proto.Session) {
@@ -64,6 +79,94 @@ func TestScreenProbesCoalesceSlowReads(t *testing.T) {
 		if len(calls) != 3 {
 			t.Fatalf("want a single trailing read, got %d total", len(calls))
 		}
+	})
+}
+
+func TestUpgradeWaitsForTheFinalCoalescedProbe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var probes Probes
+		row := proto.Session{Agent: "codex", SessionID: "thread", Status: proto.StatusBlocked}
+		gate := make(chan struct{})
+		reads := 0
+		read := func(string, proto.Session) {
+			<-gate
+			reads++
+		}
+		probes.Schedule("one", row, read)
+		complete := make(chan int, 1)
+		go func() {
+			probes.Refresh(t.Context(), "one", row, read)
+			complete <- reads
+		}()
+		synctest.Wait()
+		probes.Schedule("one", row, read)
+		gate <- struct{}{}
+		synctest.Wait()
+		if len(complete) > 0 {
+			t.Fatal("placeholder could ring while its final capture was pending")
+		}
+		close(gate)
+		if n := <-complete; n != 2 {
+			t.Fatalf("refresh returned after %d reads", n)
+		}
+	})
+}
+
+func TestPendingRefreshCannotInheritAReplacementRead(t *testing.T) {
+	for _, change := range []string{"cancel", "pane", "revision", "gap"} {
+		t.Run(change, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var probes Probes
+				row := proto.Session{Agent: "codex", SessionID: "thread", PaneID: "w1:p1", Status: proto.StatusBlocked}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				gate := make(chan struct{})
+				read := func(string, proto.Session) { <-gate }
+				probes.Schedule("one", row, read)
+				ring := make(chan bool, 1)
+				go func() { ring <- probes.Refresh(ctx, "one", row, read) }()
+				synctest.Wait()
+				next := row
+				switch change {
+				case "cancel":
+					cancel()
+				case "pane":
+					next.PaneID = "w2:p2"
+				case "revision":
+					next.Rev++
+				case "gap":
+					probes.Observe("one", nil)
+				}
+				probes.Schedule("one", next, read)
+				synctest.Wait()
+				if len(ring) == 0 || <-ring {
+					t.Fatal("a canceled or superseded request must immediately decline a reminder")
+				}
+				close(gate)
+				synctest.Wait()
+			})
+		})
+	}
+}
+
+func TestExpiredPlaceholderCannotRingOnAnInvalidatedRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var probes Probes
+		row := proto.Session{Agent: "codex", SessionID: "thread", PaneID: "w1:p1", Status: proto.StatusBlocked}
+		gate := make(chan struct{})
+		read := func(string, proto.Session) { <-gate }
+		ring := make(chan bool, 1)
+		go func() { ring <- probes.Refresh(t.Context(), "one", row, read) }()
+		synctest.Wait()
+		next := row
+		next.Rev++ // a hook expiry can request a new capture before a list reaches Observe
+		probes.Schedule("one", next, read)
+		gate <- struct{}{}
+		if <-ring {
+			t.Fatal("the invalidated read permitted a reminder before the new read finished")
+		}
+		close(gate)
+		synctest.Wait()
 	})
 }
 

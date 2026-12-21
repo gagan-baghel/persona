@@ -1812,7 +1812,7 @@ data class Interaction(
     /** The delivery state of the answer to this terminal Codex question. See [AnswerDelivery] (#18270). */
     @SerialName("answer_delivery") val answerDelivery: String? = null,
     /** When the manager accepted the queued answer (RFC 3339, #19397). */
-    @SerialName("answer_queued_at") val answerQueuedAt: String? = null,
+    @WireTime @SerialName("answer_queued_at") val answerQueuedAt: String? = null,
     /** Structured reason why a queued answer is waiting before delivery (#19397). */
     @SerialName("answer_wait_reason") val answerWaitReason: String? = null,
     /** Whether the user may explicitly interrupt the turn to deliver the queued answer now (#19397). */

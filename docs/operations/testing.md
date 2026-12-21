@@ -429,9 +429,9 @@ elsewhere (the gate runs web on a second slot when one is free).
   every package whose tests import any of those (`go list` in `server/`, under a second). check-fast's plan adds the
   packages whose tests read a changed fixture, schema, doc or client source, and the repo-wide guard tests. They run
   against a disposable Postgres the way a server shard does (`scripts/ci/server-shards.py affected`, the partitioned
-  packages in their partitions), with `go vet` for Linux and Windows. A change in an assistant component package
-  reaches `internal/assistant` this way, so this gate runs the root package's tests that check-fast's assistant
-  component rule leaves out ("Fast local checks" below, #22548).
+  packages in their partitions), with `go vet` for Linux and Windows. A change in an assistant or node component
+  package reaches its root this way, so this gate runs the root package's tests that check-fast's component rules
+  leave out ("Fast local checks" below, #22548 and #33387).
 - **Everything else** is check-fast's own plan for the same diff (`scripts/test/check-fast.sh --base <ref> --no-server-go`):
   the privacy scan, the scripts suites a path selects, the web tests `vitest related` picks, site, sdk/ts, integrations,
   the ratchets.
@@ -826,7 +826,7 @@ isolation and child-mode handling; `hostorca_test.go` therefore carries no shard
 shard. The same rule applies to package-level `init()` defaults that must hold in every binary: the no-real-herdr
 `launchHerdr` stub and `herdr.ReportSeq` default (formerly `herdrstart_test.go`) and the no-probe
 `claudeStartAuthOf` unknown-answer stub (formerly `claude_start_signin_test.go`) live in the untagged
-`testkit_node_shard_test.go`, which every shard compiles. W10-1e2 moves two more package-level hooks
+testkit (now `testkit_shard_boot_test.go`), which every shard compiles. W10-1e2 moves two more package-level hooks
 there: the `codex.exe` child-process dispatcher from `modelrun_native_windows_test.go` (a no-op unless
 the test binary is renamed `codex.exe`) and the Windows-only `makePrivateDir = EnsurePrivateDir` wiring
 from `runtimepipe_windows_test.go`, expressed through the cross-platform `prepareNodeSocketDir` helper so
@@ -869,9 +869,15 @@ done
 
 Helpers shared by a cluster and an untagged test (the fake cursor ACP server and its trace/queue/peer helpers;
 the herdr/orca and Claude peer fakes and their closures; the agy clock/scale fixtures; the larkgate policy
-helpers) live in the single untagged `testkit_node_shard_test.go`, which every shard compiles and which must hold
-no Test, Benchmark, Fuzz or Example function. W10-1e2 adds the runtime dial and call helpers and the extgate/gate
-proxy fixtures to the same file: the `fakeRuntime` dial/tap family (`dialRuntime`, `dialRuntimeAt`, `runtimeOn`,
+helpers) live in untagged `testkit_shard_<domain>_test.go` files, which every shard compiles and which must hold
+no Test, Benchmark, Fuzz or Example function. Phase 0 (#33387) split the former 9,276-line
+`testkit_node_shard_test.go` mechanically into domain-owned files (`cursor`, `herdr`, `orca`, `host`, `agy`,
+`claude`, `desktop`, `inbox`, `policy`, `assistant`, `launcher`, `runtime`, `workspace`, `history`, `codex`,
+`codexapp`, `remote`, `node`, `misc`, and `boot` for the process-wide `init` hooks and package variables); the
+largest is 1,006 lines and the old filename is only a pointer comment. New shared helpers belong in the real
+consuming domain's file or a secondary domain's `//persona:layer testkit` subpackage, not in a new catch-all
+monolith. W10-1e2 adds the runtime dial and call helpers and the extgate/gate
+proxy fixtures to their owning domain files: the `fakeRuntime` dial/tap family (`dialRuntime`, `dialRuntimeAt`, `runtimeOn`,
 `dshHello`, `nodeCall`/`nodeCallRaw`/`nodeCallWithoutAttestation`, `listed`) and the test runtime host/listener
 rigs, the `fakeAPI`/`ledgerNode` gate fixtures, the `worktreeFixture`
 repository helpers and the cross-cluster model-run helpers (`runModelWithNode`, `mustAgyWarmRun`,
@@ -887,9 +893,11 @@ not copied, so no symbol is duplicated;
 `TestNodeShardRefs` is the authoritative work list for that move. `TestNodeShardTags` and `TestNodeShardRefs`
 (`server/internal/archguard/node_shard_test.go`, `node_shard_refs_test.go`), with planted self-tests, enforce the
 clause form/cluster list, the helper-only testkit, the source-level cross-shard reference rule and the ban on
-`TestMain`/`init` in shard-tagged files. The root-package
-size ratchet does not count the gofmt-mandated shard header/blank separator or a helper-only `testkit_*` file. The
-tags are temporary, like the assistant ones.
+`TestMain`/`init` in shard-tagged files. The root-package size ratchet does not count the gofmt-mandated shard
+header/blank separator in the historical totals. It also excludes a helper-only `testkit_*_test.go` file from
+`test_files`/`test_lines`, but records those files' raw total independently as `testkit_lines` in
+`node_root.txt` and `hub_root.txt`, so the exemption can no longer hide unbounded fixture growth. The tags are
+temporary, like the assistant ones.
 
 #### Re-exec -test.run child helpers must be untagged
 
@@ -913,6 +921,53 @@ from codex parents in the same universal file, from the launcher `engine_switch_
 reports when an untagged or different-cluster caller points at a shard-tagged entry; `TestNodeShardReexecRunPlanted`
 and the `TestNodeShardTagsPlanted` re-exec cases pin the red (cross-shard/testkit reference) and green (universal
 helper) shapes (Refs #33387).
+
+#### Feedback-time baseline and the migration gate (#33387)
+
+`node_shard` is a transitional facility, not the default direction for every slow node test. Mechanical addition
+of clusters is paused: propose another cluster only when a same-host measurement shows at least a **20%** reduction
+in the target feedback command's wall time (compile or focused test), and prefer extracting a single-domain package
+that compiles without constructing `*Node` first. The measurements below show why. A first shard-variant build
+avoids much of the default test-file compilation, but a warm `go test -c` still spends about eight seconds linking
+each of these binaries, so tagging alone does not shorten the warm edit-test loop.
+
+Conditions: AMD EPYC 9Y24 (32 logical CPUs), 123 GiB RAM, Linux 6.8, Go 1.27.3, `GOMAXPROCS=8`,
+`GOMEMLIMIT=12GiB`, `nice -n 10`, the machine's inherited `GOFLAGS=-p=4`, and GNU `time -v`. This was a shared
+development host with light other activity; the numbers are single-run indications, not controlled benchmarks.
+"First" means a new empty `GOCACHE`: the leaf ran first, then default and the shard variants, so shared
+dependencies were already partly built. "Warm" repeats the same command with that cache. Roots use
+`go test -c -o /dev/null`; the leaf uses `go test -count=1 -run '^$' ./internal/agentexec/codex/codexhistory`.
+Entries are wall seconds and GNU time Maximum RSS in MiB.
+
+| Target | First normal compile s / MiB | Warm normal compile s / MiB | First race build s / MiB | Focused `-race` go test s / MiB |
+| --- | ---: | ---: | ---: | ---: |
+| `codexhistory` leaf | 23.54 / 331 | 0.64 / 301 | 51.75 / 1725 (full package race run) | 1.86 / 335 |
+| node default root | 173.69 / 6689 | 8.36 / 3219 | 261.53 / 6086 | 9.89 / 3034 |
+| node empty shard | 32.46 / 4515 | 7.91 / 3108 | 78.04 / 4212 | 9.12 / 2875 |
+| `node_codex` | 34.60 / 4773 | 8.41 / 3101 | 77.26 / 4445 | 9.48 / 2898 |
+| `node_assistant` | 36.02 / 5019 | 7.88 / 3127 | 74.12 / 4649 | 21.69 / 2905 |
+
+The race column is `go test -race -c -o /dev/null` for the roots; for the leaf it is the first
+`go test -race -count=1 ./internal/agentexec/codex/codexhistory`, including its initial race dependency build and
+all 13 tests. Focused runs use `-race -count=1 -run '^TestOpaqueTranscriptCacheOracleEqualMtimeTieBreak$'` for the
+leaf, `^TestShellFirstWord$` for default and the empty shard, `^TestCodexCatalogLogNamesOnlyThePath$` for
+`node_codex`, and `^TestAssistantBypassShellNames$` for `node_assistant`. Their wall time includes the cached go
+build/link and the test process, not the test body alone.
+
+Every A/B test-migration slice must explicitly list:
+
+1. the original scenario: file, test and user-visible behavior;
+2. the production entry point exercised after the move, never a copied parallel production state machine;
+3. the assertion mapping from old to new, including negative and error paths;
+4. platform coverage: Linux, macOS and Windows where applicable, build constraints, and universal `-test.run`
+   re-exec child entries.
+
+A semantic migration also supplies one directed counterexample or mutation self-proof: temporarily break the
+targeted production condition (or restore the old bug), show that the migrated test fails for that reason, then
+revert the mutation. Function-name totals, tag coverage and root line counts are supporting inventory checks, not
+acceptance by themselves. A pure move uses a stronger and cheaper check: AST declaration bodies and the
+package-wide `Test`/`Benchmark`/`Fuzz`/`Example` multiset (names and body hashes) match the base exactly. This
+Phase 0 split moved all 679 testkit declarations and preserved all 7,218 matching test functions unchanged.
 
 ## Go build cache across worktrees
 
@@ -1229,6 +1284,7 @@ Path mapping (a new mapping is a rule in check-fast's per-path table, `scripts/c
 | `sdk/go/**` | `go test ./...` in sdk/go module |
 | `server/internal/foo/**`, `server/cmd/bar/**`, `server/plugins/baz/**`, `server/scripts/tool/**` | Affected packages, e.g. `go test ./internal/foo/...`, through `scripts/test/go_test_partitioned.py` (#12765): `./internal/assistant/...` runs `internal/assistant` in its partitions beside its subpackages, inside the same 300 s, since its serial run alone takes longer; `internal/node/...` and every other group run exactly as given (`internal/node`'s `TestMain` splits itself). Unmappable server changes fall back to `go build ./...` |
 | `server/internal/assistant/<component>/**`, and no other `server/` or `sdk/go/` path (no path in the root package `server/internal/assistant` itself) | The assistant component rule (#22548), in place of `./internal/assistant/...`: `go test` on the subtree of each changed component package and of each package under `internal/assistant` whose tests link one: it imports one directly or through other packages of the server module, inside `internal/assistant` or not (`kblark`'s tests reach `assistant/kernel` through `internal/modules/all`), never through the root package, which imports them all. The importers are found at run time with one `git grep` of the module's import path over `server/`, `//` comment lines, `testdata/`, `.*` and `_*` left out; a package only a `_test.go` imports it from runs, but its own importers are not followed. A component directory the diff deleted or moved away is not tested (its importers are). Then `go build ./internal/assistant` (about 12 s and 4 GiB against about 50 s and 17 GiB to compile the root package's test binary; a build failure fails check-fast). The root package's tests, the named guard and contract tests the repo-wide guard job runs there included, are left to `scripts/ci/affected.sh` (local/dedicated-runner affected verification, whose Go packages are every importer of a changed package, the root package among them; "Affected checks" above), the hosted cross-cutting guard delta lane in `PR Fast Guards` (for the shard-tagged prompt size, budget and golden guards), and CI on `main`; packages outside `internal/assistant` that import the component are not run here, as before. The whole subtree runs as before when any changed path counts for the root package (a file directly in `server/internal/assistant/`, its `testdata/`, or a directory without Go files there, such as one the root package embeds), when the diff also changes a `server/` or `sdk/go/` path outside `internal/assistant` (the root package's guard and contract tests check such a change; its own rows apply too), when a root package test reads a changed input (the `spec/fixtures/**` row below), when `server/go.mod` names no module, or with `CHECK_FAST_ASSISTANT_ROOT_TESTS=1` or `--assistant-root-tests`. An `INFO  assistant:` line names the rule that applied. Changed inputs outside `server/` and `sdk/go/` keep their own rows |
+| `server/internal/node/<component>/**`, and no other `server/` or `sdk/go/` path (no path in the root package `server/internal/node` itself) | The node component rule (#33387), using the assistant rule's package and importer graph: in place of `./internal/node/...`, `go test` each changed component's subtree and each package under `internal/node` whose tests link it, following non-test importers through packages outside the root but not testing those outside packages, then `go build ./internal/node`. The repo-wide guards and `go vet` still run. A root-package path (including `testdata/` and a directory without Go files), another `server/` or `sdk/go/` path, or a root test reading a changed input keeps the whole subtree; the root package's tests are otherwise left to affected verification and CI. An `INFO  node:` line names the decision |
 | `server/**`, `sdk/go/**` | In addition to other checks in this table, the server's repo-wide guards (`job_go_guards` in `scripts/test/check-fast.sh`): `go test` on `internal/lazyre`, `internal/archguard`, `internal/tzguard`, `plugins`, `internal/i18n` and `internal/prompts`, and named tests of `internal/hub`, `internal/assistant` (left out under the assistant component rule above), `internal/update`, `cmd/persona-hub`, `cmd/persona-manager` and `cmd/persona-node`: the hub's and the assistant's architecture guards, `TestOneBuild`, each program's link guard, and the cross-package contract tests (the prompt and MCP tool goldens `TestGolden.*`, `TestNoWholeListMCPToolGoldens`, `TestWireSamples`, `TestRouteScopes`, `TestEveryExtensionRouteIsBounded`, the prompt and instruction size budgets, and the model purpose and repository guidance contracts; the start path contract is an `internal/archguard` test since #28601, so it runs with that package). They read other packages' source, `go list` output, the migrations or `sdk/go`, or pin what other packages render, so they fail on code outside their own package (#1936); a change otherwise tests only its own group's subtree, and the Go breakages that reached `main` past a correct check-fast run were, besides gofmt and Windows vet (the next two rows), failures of tests like these outside the touched group (#12842, #10615). All run with `-count=1`. The list is curated: not every `*guard*_test.go` is repo-wide. `scripts/test/test_check_fast_guards.py` fails when an entry of `GO_GUARD_TESTS` names no `func Test…` of the listed packages, since `go test -run` silently matches nothing after a rename. `--all` runs them within `go test ./...` |
 | `server/**`, `sdk/go/**` (vet) | Also `go vet` in a job of its own (`job_go_vet`, #12894): `go vet -ldflags= ./...` over the whole server module, then `GOOS=windows GOARCH=amd64 go vet -ldflags=` on each changed package group (`./internal/foo/...`), or on `./...` for a change outside every group (`server/go.mod`, a file directly in `server/plugins/`, `sdk/go/**`, which the server module imports). CI's server lane vets the module for both (`scripts/ci/server.sh`: "Server vet", "Windows node build and vet"), and Windows vet failures were among the breakages check-fast missed (#10615). The Windows step runs also when the first one failed, and its rerun line keeps its environment (`env GOOS=windows GOARCH=amd64 go vet …`). A group with no package that builds for Windows (every file of `server/scripts/fleetsoak` is `//go:build unix`, `server/cmd/password-wasm` is `js && wasm`), or whose directory is gone, is left out of the Windows step: given only such groups `go vet` says `no packages to vet` and exits 1, where CI's `./...` passes over them. It is left out only when `GOOS=windows go list` says its pattern matched no packages; any other answer, an error included, keeps it in. The PASS line names it (`PASS     server go vet (52s; windows vet left out ./scripts/fleetsoak/...: no package there builds for windows)`), and with no group left the Windows step does not run. Being a separate job, a vet that runs past its timeout on a cold build cache is a `TIMEOUT` of this job alone: in the guard job it would have made that job a `TIMEOUT` and hidden a contract test's `FAIL`. `--all` vets the whole module on both platforms |
 | `server/**/*.go`, `sdk/go/**/*.go` | `python3 scripts/ci/gofmt.py` on the changed `.go` files that still exist (`job_go_fmt`, #12894): the trees CI's Go formatting step covers, `testdata/` included; other `.go` files (`web/e2e/`, `sdk/templates/go/`) are not checked, as in CI. It takes no go slot, since gofmt compiles nothing, so it reports in seconds while the go slots are busy; without `gofmt` on `PATH` it is a `SKIP` line. `--all` checks both trees whole, as CI does |

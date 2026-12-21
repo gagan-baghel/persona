@@ -26,10 +26,8 @@ func (s *Service) syncScreenAfterHookExpiry(machine, session string) {
 	}
 }
 
-// syncScreenInteractions turns blocked agents without a hook-driven interaction into "screen" interactions
-// (folder trust, model pickers, any TUI dialog hooks cannot see), and clears them once the agent moves on. Pane-less
-// Claude sessions (desktop app / IDE, #25972) are probed too, but createScreenInteraction makes their card only from
-// the node's transcript-backed read-only held payload.
+// A blocked terminal needs a screen card only when no hook covers its dialog.
+// Keep the same occurrence through brief Codex history-only observations.
 func (s *Service) syncScreenInteractions(machine string, list []proto.Session) {
 	rows := screencard.Rows(list)
 	s.fleet.mu.Lock()
@@ -87,9 +85,7 @@ func (s *Service) syncScreenInteractions(machine string, list []proto.Session) {
 func (s *Service) createScreenInteraction(machine string, sess proto.Session) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	// Hook dialogs flip the agent to blocked a moment before the hook reaches us; give them a head start. A Codex
-	// node reads its approvals off the screen once a second: a little longer. A Claude Code without Persona's hooks
-	// (the user's own profile) asks only on the screen: its card is made at once (#751).
+	// Give native hooks and the Codex approval reader time to claim the dialog.
 	if wait := screenCardWait(sess, s.hasHooks(machine, sess)); wait > 0 {
 		time.Sleep(wait)
 	}
@@ -205,7 +201,7 @@ func (s *Service) createScreenInteraction(machine string, sess proto.Session) {
 		if r.Dismiss {
 			return nil
 		}
-		params, err := screencard.Answer(sess.SessionID, d, r)
+		params, err := screencard.AnswerOn(cur, d, r)
 		if err != nil {
 			s.forgetScreenAnswer(ix) // nothing pressed: the dialog is the same question still
 			return err
@@ -286,14 +282,9 @@ type screenGone struct {
 	told             bool // the card was the user's (pending.told): only this one card back takes it over
 }
 
-// screenBackLocked: card id is a screen card whose node's connection ended within resumeGrace, read again off the same
-// dialog now that the node is back. Its push went out already, so it comes back without ringing the phone a second
-// time (#4252), as a Codex card a reconnected node lists again does; the mark is used up. A card read before the
-// dialog is drawn (no dialog: a half-drawn screen right after the reconnect) is that card too while the session has a
-// mark, which it leaves for the card upgradeScreenCard makes once the dialog shows. announced is whether the card
-// matched had rung: a placeholder (#4450) detached inside its window had not, and still rings once (#4979). told is
-// whether it was the user's (pending.told, not announced: that is set before the ring goes out), and only for card id
-// itself back (its mark used up), never one matched by its session. Callers hold s.fleet.mu.
+// A restored placeholder inherits the earlier ring. Only an exact match
+// consumes the detached mark and inherits delivery to the user. Hold the
+// mark for a later upgrade when the dialog is still drawing (#4252, #4979).
 func (s *Service) screenBackLocked(machine, session, id string, dialog bool, now time.Time) (back, announced, told bool) {
 	for k, g := range s.fleet.screenDetached {
 		if now.Sub(g.at) > resumeGrace {
@@ -319,12 +310,9 @@ func (s *Service) screenBackLocked(machine, session, id string, dialog bool, now
 // looks at the screen again (upgradeScreenCard; fleetBook.upgradeEvery / upgradeFor override them).
 const screenUpgradeEvery, screenUpgradeFor = 500 * time.Millisecond, 30 * time.Second
 
-// upgradeScreenCard: the agent may be called blocked before it draws its dialog (Orca does so from its PreToolUse
-// hook; on Windows the hooks take seconds before AskUserQuestion's dialog shows), so the card made then has no dialog
-// to answer. Look at the screen again; once a dialog shows, its card replaces this one. The loop is pinned to its own
-// card generation (p), so after blocked -> working -> blocked a placeholder reusing this id belongs to a newer card.
-// Failed reads cost one more poll; the last poll past the window rings the unreadable card once, unless it rang
-// already (p.announced: a reconnect-back card whose predecessor rang before the detach, #4252/#4979).
+// Poll an unreadable placeholder until its dialog appears. Only the original
+// occurrence may ring at the deadline. Codex upgrades share the list probe so
+// a delayed capture cannot end the card across a gap or a change of turn.
 func (s *Service) upgradeScreenCard(machine, session, id string, p *pending) {
 	every, span := cmp.Or(s.fleet.upgradeEvery, screenUpgradeEvery), cmp.Or(s.fleet.upgradeFor, screenUpgradeFor)
 	end := time.Now().Add(span)
@@ -334,18 +322,30 @@ func (s *Service) upgradeScreenCard(machine, session, id string, p *pending) {
 		select {
 		case <-runCtx.Done():
 			timer.Stop()
-			s.ringScreenUpgradeIfDue(id, p, end)
+			if p.screen == nil {
+				s.ringScreenUpgradeIfDue(id, p, end)
+			}
 			return
 		case <-timer.C:
-		}
-		cur, ok := s.nodeSession(machine, session)
-		if !ok || cur.Status != proto.StatusBlocked {
-			return
 		}
 		s.fleet.mu.Lock()
 		still := s.fleet.interactions[id] == p
 		s.fleet.mu.Unlock()
 		if !still {
+			return
+		}
+		cur, ok := s.nodeSession(machine, session)
+		if p.screen != nil {
+			if !ok || cur.Agent != "codex" || !screencard.Readable(cur) ||
+				!s.fleet.screenProbes.Refresh(runCtx, machine, cur, s.createScreenInteraction) {
+				continue
+			}
+			if s.ringScreenUpgradeIfDue(id, p, end) {
+				return
+			}
+			continue
+		}
+		if !ok || cur.Status != proto.StatusBlocked {
 			return
 		}
 		ctx, cancel := context.WithTimeout(runCtx, 5*time.Second)

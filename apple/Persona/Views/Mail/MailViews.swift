@@ -292,6 +292,14 @@ nonisolated enum MailHTMLSanitizer {
     }
 }
 
+/// Reconciles an explicitly selected older UID against thread updates without jumping on new arrivals.
+nonisolated enum MailThreadSelection {
+    static func reconciledPinnedUID(_ pinned: UInt32?, summaryUID: UInt32, effectiveUIDs: [UInt32]) -> UInt32? {
+        guard let pinned, effectiveUIDs.contains(pinned), pinned != summaryUID else { return nil }
+        return pinned
+    }
+}
+
 /// Stable wrapper for rendering mail attachments without relying on `id: \.offset`.
 private struct MailAttachmentItem: Identifiable {
     let id: String
@@ -428,13 +436,22 @@ struct MailDetailView: View {
         .sheet(isPresented: $askClaude) {
             NewChatPrefilled(prompt: String(localized: "Use mail_read to read the email (account_id: \(summary.accountID), mailbox: \(summary.mailbox), uid: \(activeUID), subject: \(activeSubject)), summarize the key points, and draft a suggested reply."))
         }
-        .onChange(of: summary.id) { _, _ in
+        .onChange(of: "\(summary.accountID)/\(summary.mailbox)/\(manager ?? "")") { _, _ in
             pinnedOlderUID = nil
         }
         .onChange(of: effectiveUIDs) { _, updated in
-            if let pinned = pinnedOlderUID, !updated.contains(pinned) {
-                pinnedOlderUID = nil
-            }
+            pinnedOlderUID = MailThreadSelection.reconciledPinnedUID(
+                pinnedOlderUID,
+                summaryUID: summary.uid,
+                effectiveUIDs: updated
+            )
+        }
+        .onChange(of: summary.uid) { _, newUID in
+            pinnedOlderUID = MailThreadSelection.reconciledPinnedUID(
+                pinnedOlderUID,
+                summaryUID: newUID,
+                effectiveUIDs: effectiveUIDs
+            )
         }
         .onChange(of: target) { _, _ in
             translating = false

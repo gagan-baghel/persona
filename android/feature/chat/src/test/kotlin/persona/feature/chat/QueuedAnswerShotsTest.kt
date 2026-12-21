@@ -31,6 +31,9 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
 import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -203,5 +206,24 @@ class QueuedAnswerShotsTest {
             request = request.copy(canInterruptAnswer = false)
         }
         rule.onNodeWithTag("interrupt-deliver-button").assertDoesNotExist()
+    }
+
+    @Test fun queuedCardParsesUtcOffsetAnswerQueuedAtWithoutDroppingElapsedWait() {
+        val offsetQueuedAt = OffsetDateTime.now(ZoneOffset.ofHours(8))
+            .minusSeconds(12)
+            .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+        val request = question.copy(
+            agent = "claude",
+            answerDelivery = "queued",
+            answerQueuedAt = offsetQueuedAt,
+            answerWaitReason = "claude_hook_unavailable",
+            canInterruptAnswer = true,
+        )
+        rule.setContent {
+            PersonaTheme(style = AppStyle.Glass, darkTheme = false, reduceMotion = true) {
+                AnswerDeliveryLine(request)
+            }
+        }
+        rule.onNodeWithText("Waiting ", substring = true).assertIsDisplayed()
     }
 }

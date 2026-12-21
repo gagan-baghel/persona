@@ -122,7 +122,7 @@ func TestFeishuCodexScreenSurvivesListGaps(t *testing.T) {
 			t.Fatalf("one unresolved dialog caused %d posts and %d edits", posts, len(edits))
 		}
 		ft.s.syncScreenInteractions("mac", nil)
-		elapse(time.Minute)
+		elapse(30 * time.Second)
 		ft.s.expireLocalInteractions(time.Now())
 		synctest.Wait()
 		if posts, edits := seen(); posts != 1 || len(edits) != 1 || !strings.Contains(edits[0], "已结束") {

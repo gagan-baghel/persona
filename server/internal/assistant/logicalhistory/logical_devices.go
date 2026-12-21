@@ -270,6 +270,21 @@ func CurrentConnectionFresh(devs ports.Devices, machine string) bool {
 	return fleetinventory.CurrentConnectionFresh(devs, machine)
 }
 
+// PublicationGeneration follows the physical source used by projectSessions.
+// Shown on a logical device can instead follow a different online segment
+// while the root is away, even though the root connection has not changed.
+func PublicationGeneration(devs ports.Devices, machine string) *byte {
+	if devs == nil {
+		return nil
+	}
+	if ld, ok := devs.(*LogicalDevices); ok {
+		devs = ld.Devices
+		machine = devs.Canonical(machine)
+	}
+	shown, _ := devs.Shown(machine)
+	return shown.Generation
+}
+
 func (d *logicalDevices) Shown(machine string) (devices.Shown, bool) {
 	if target, ok := d.liveTarget(machine); ok {
 		return d.Devices.Shown(target)
@@ -473,21 +488,23 @@ func (d *logicalDevices) Sessions(machine string) ([]proto.Session, bool) {
 }
 
 func (d *logicalDevices) readSessions(dst []proto.Session, machine string, useLastGood bool) ([]proto.Session, bool, error) {
-	list, found, _, err := d.ReadSessionsSnapshot(dst, machine, useLastGood)
+	list, found, _, _, err := d.ReadSessionsSnapshot(dst, machine, useLastGood)
 	return list, found, err
 }
 
-// ReadSessionsSnapshot distinguishes an index read error from a successful projection and returns list completeness atomically with the physical snapshot.
-func (d *logicalDevices) ReadSessionsSnapshot(dst []proto.Session, machine string, useLastGood bool) ([]proto.Session, bool, bool, error) {
+// ReadSessionsSnapshot returns both projection and source completeness from
+// one read. An unavailable segment on another machine must prevent pruning,
+// but must not suppress a complete report from this machine after reconnect.
+func (d *logicalDevices) ReadSessionsSnapshot(dst []proto.Session, machine string, useLastGood bool) (list []proto.Session, found, complete, sourceComplete bool, err error) {
 	rows, index, err := d.s.ReadLogicalIndex(useLastGood, useLastGood)
 	if err != nil {
-		return nil, false, false, err
+		return nil, false, false, false, err
 	}
-	list, known, complete := d.projectSessions(dst, machine, rows, index)
-	return list, known, complete, nil
+	list, found, complete, sourceComplete = d.projectSessions(dst, machine, rows, index)
+	return list, found, complete, sourceComplete, nil
 }
 
-func (d *logicalDevices) projectSessions(dst []proto.Session, machine string, rows []db.LogicalConversation, index map[[2]string]*db.LogicalConversation) ([]proto.Session, bool, bool) {
+func (d *logicalDevices) projectSessions(dst []proto.Session, machine string, rows []db.LogicalConversation, index map[[2]string]*db.LogicalConversation) ([]proto.Session, bool, bool, bool) {
 	out, known, complete := dst, false, true
 	// The canonical machine already lists the ordinary physical sessions of its aliases.
 	if d.Devices.Canonical(machine) == machine {
@@ -511,6 +528,7 @@ func (d *logicalDevices) projectSessions(dst []proto.Session, machine string, ro
 			complete = false
 		}
 	}
+	sourceComplete := complete
 	start := len(out)
 	checkedMachines := map[string]bool{machine: true}
 	for i := range rows {
@@ -532,7 +550,7 @@ func (d *logicalDevices) projectSessions(dst []proto.Session, machine string, ro
 		}
 	}
 	d.s.FillPlaceholderSpaces(machine, out[start:], index)
-	return out, known, complete
+	return out, known, complete, sourceComplete
 }
 
 func (d *logicalDevices) AppendSessions(dst []proto.Session, machine string) ([]proto.Session, bool) {

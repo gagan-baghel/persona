@@ -276,6 +276,10 @@ func (c *Component) resolveModelRecord(ctx context.Context, id string, r *ModelR
 		return assistantwire.ModelBinding{}, ModelRecord{}, err
 	}
 	result, err := e.evaluate(p, r, nil)
+	if err != nil {
+		return result.effective, result.record, err
+	}
+	result.effective, err = c.resolveConfiguredFamilyAlias(ctx, result.effective)
 	return result.effective, result.record, err
 }
 

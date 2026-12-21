@@ -1518,3 +1518,89 @@ func taskPlanRoutingNotes(tasks []PlanTask) string {
 	}
 	return b.String()
 }
+
+// confirmedExecution returns only an owner-confirmed launch for the current
+// assignment. A conversation's mode or a previous plan is never a task grant.
+func (s *Service) confirmedExecution(ctx context.Context, todo Todo) (*PlanTask, error) {
+	p, i, err := s.findPlanAssignment(ctx, todo, nil)
+	if err != nil || p == nil && todo.PlanID == "" {
+		return nil, err
+	}
+	if p == nil {
+		p, err = s.loadPlan(ctx, todo.PlanID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if i < 0 {
+		// A failed dispatch can leave only a reservation. A direct retry
+		// may proceed on its own authority, never on a reserved grant.
+		for _, t := range p.Tasks {
+			if t.ReservedTodoID == todo.ID && t.TodoID == "" && t.PermissionConfirmation == nil && t.ExecutionDecisionID == "" && !t.PermissionDeferred {
+				return nil, nil
+			}
+		}
+		return nil, permconfirm.ErrExecutionPermissionChanged
+	}
+	t := p.Tasks[i]
+	if err := permconfirm.CheckStartPreconditions(t.PermissionDeferred, t.PermissionConfirmation, t.Permission, t.CallerPermission); err != nil {
+		return nil, err
+	}
+	if t.PermissionConfirmation == nil && t.ExecutionDecisionID == "" {
+		return nil, nil
+	}
+	// Only a saved grant is tied to the planning owner. Unconfirmed
+	// continuations run under the current caller after a handoff.
+	if err := permconfirm.ValidateReplacementOwner(p.Conversation, todo.Origin, t.Supervisor, supervisorOf(todo), func() string {
+		lead, _ := s.defaultPlanSupervisor(ctx, p.Conversation, t.Parent)
+		return lead
+	}); err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// Replacements must pass the same target and permission checks as the original
+// launch. Do this before sending the stage prompt, including on session reuse.
+func (s *Service) checkReplacement(ctx context.Context, t *PlanTask, m Device, r assistantwire.ResolvedLaunchWire, fit models.StartAgent, cwd string) error {
+	if t == nil {
+		return nil
+	}
+	if t.ExecutionDecisionID != "" {
+		if err := s.checkExecutionStart(ctx, t, m, r, fit); err != nil {
+			return err
+		}
+	}
+	if err := permconfirm.ValidateTaskPermissionStart(t.PermissionConfirmation, t.Readonly, t.Permission, m.ID, m.Engine, cwd, t.backendHost(), r, fit); err != nil {
+		return err
+	}
+	if t.ExecutionDecisionID != "" && taskRunDir(*t) != cwd {
+		return permconfirm.ErrExecutionPermissionChanged
+	}
+	return nil
+}
+
+func (t *PlanTask) checkReplacementParams(params map[string]any) error {
+	if t == nil {
+		return nil
+	}
+	return permconfirm.CheckLaunchParams(t.ExecutionDecisionID, t.PermissionConfirmation, taskRunDir(*t), t.Permission, params)
+}
+
+// Some runtimes do not echo a native mode. A contradictory receipt on a
+// confirmed writer, however, must never publish the session as its successor.
+// Custody has already recorded the session, including for a late response.
+func (s *Service) checkStartedPermission(ctx context.Context, t *PlanTask, machine string, sess proto.Session) error {
+	if t == nil || t.PermissionConfirmation == nil && t.ExecutionDecisionID == "" || t.Permission == proto.ModePlan ||
+		sess.PermissionMode == "" || sess.PermissionMode == t.Permission {
+		return nil
+	}
+	if sess.SessionID != "" {
+		ictx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := s.call(ictx, machine, deviceSessionInterrupt, map[string]any{"session_id": sess.SessionID}, nil); err != nil {
+			return fmt.Errorf("%w (%s: %v)", permconfirm.ErrExecutionPermissionChanged, sess.SessionID, err)
+		}
+	}
+	return fmt.Errorf("%w (%s)", permconfirm.ErrExecutionPermissionChanged, sess.SessionID)
+}

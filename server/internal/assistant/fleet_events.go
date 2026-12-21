@@ -700,7 +700,7 @@ func (s *Service) fleetUpReset(ctx context.Context, resetSent bool) {
 		s.fleet.sidebar.Reset()
 		s.fleet.sent.Reset()
 	}
-	s.fleet.archived = nil
+	s.fleet.sent.ResetArchived()
 	s.fleet.sentMu.Unlock()
 	s.tellPendingInteractions(ctx)
 	// Reconnect reads only session reviews. Other phone cards still belong to their

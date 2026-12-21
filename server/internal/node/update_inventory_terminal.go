@@ -3,10 +3,7 @@ package node
 import (
 	"context"
 	"errors"
-	"flag"
-	"io"
 	"slices"
-	"strings"
 
 	"github.com/nwverse/persona/server/internal/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/host"
@@ -17,31 +14,8 @@ type updateTerminalSource struct {
 	activity updateCodexObservation
 }
 
-// Bind only explicit remote resumes. Accept the existing forms and the exact
-// startup option emitted by codex-start. Unknown overrides remain ambiguous.
 func updateRemoteResume(args []string) (endpoint, thread string) {
-	if len(args) < 2 || progName(args[0]) != "codex" {
-		return "", ""
-	}
-	if args[1] != "resume" {
-		endpoint, thread = codexstart.AttachedThread(args[1:])
-		if !validID(thread) || !updateRemoteEndpoint(endpoint) {
-			return "", ""
-		}
-		return endpoint, thread
-	}
-	f := flag.NewFlagSet("resume", flag.ContinueOnError)
-	f.SetOutput(io.Discard)
-	f.StringVar(&endpoint, "remote", "", "")
-	if err := f.Parse(args[2:]); err != nil || f.NArg() != 1 || !validID(f.Arg(0)) || !updateRemoteEndpoint(endpoint) {
-		return "", ""
-	}
-	return endpoint, f.Arg(0)
-}
-
-// The inventory also requires this endpoint to be configured and observed.
-func updateRemoteEndpoint(endpoint string) bool {
-	return strings.HasPrefix(endpoint, "unix://") || strings.HasPrefix(endpoint, "ws://")
+	return codexstart.InventoryResume(args, validID)
 }
 
 // Host status is display evidence only. The activity belongs to a configured

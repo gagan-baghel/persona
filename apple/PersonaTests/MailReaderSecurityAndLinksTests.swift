@@ -77,4 +77,15 @@ struct MailReaderSecurityAndLinksTests {
         #expect(qqURL.absoluteString == "https://mail.qq.com")
         #expect(!MailPlatformLink.isExactDeepLink(qqURL))
     }
+
+    @Test func threadSelectionPreservesPinnedOlderUIDAcrossThreadAdvancement() {
+        // Explicit older UID stays selected when a new message advances summary.uid in the same thread.
+        #expect(MailThreadSelection.reconciledPinnedUID(100, summaryUID: 102, effectiveUIDs: [100, 101, 102]) == 100)
+        // Latest-following mode stays nil when a new message arrives.
+        #expect(MailThreadSelection.reconciledPinnedUID(nil, summaryUID: 102, effectiveUIDs: [100, 101, 102]) == nil)
+        // Switching to another thread clears the stale pin.
+        #expect(MailThreadSelection.reconciledPinnedUID(100, summaryUID: 201, effectiveUIDs: [200, 201]) == nil)
+        // Pinning the same UID as summary.uid normalizes back to nil (follow latest).
+        #expect(MailThreadSelection.reconciledPinnedUID(100, summaryUID: 100, effectiveUIDs: [100]) == nil)
+    }
 }

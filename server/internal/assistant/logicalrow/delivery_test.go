@@ -70,3 +70,15 @@ func TestExpiredReceiptIsHistoryAlongsideLiveInput(t *testing.T) {
 		}
 	}
 }
+
+func TestLogicalDeliveryWhileInterrupted(t *testing.T) {
+	pending := []proto.UndeliveredMessage{{Reason: proto.UndeliveredAwaitingReceipt, State: proto.UndeliveredWaiting}}
+	s := proto.Session{Status: proto.StatusInterrupted, Undelivered: &pending}
+	if got := DeliveryState(&s); got != proto.StateWorking {
+		t.Fatalf("interrupted with pending delivery: %q", got)
+	}
+	s.Status = proto.StatusIdle
+	if got := DeliveryState(&s); got != "" {
+		t.Fatalf("unrelated raw state changed to %q", got)
+	}
+}

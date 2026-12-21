@@ -321,10 +321,8 @@ func (c modelCandidate) request(effective *assistantwire.ModelEffort) ai.Request
 	if c.requestedEffort == "" {
 		return ai.Request{}
 	}
-	return ai.Request{
-		DisableThinking: c.requestedEffort == "off" && c.config.ReasoningEffort != "",
-		OnEffort:        func(level string) { *effective = assistantwire.ModelEffort(level) },
-	}
+	req := ai.Request{OnEffort: func(level string) { *effective = assistantwire.ModelEffort(level) }}
+	return req.WithRequestedEffort(string(c.requestedEffort), c.config.ReasoningEffort)
 }
 
 // runCandidates makes c on each of chain in turn until one answers with something (that matches the schema, with
@@ -379,10 +377,6 @@ func (s *Component) runCandidates(ctx context.Context, purpose, who string, c Ch
 			if termDecision == PurposeRouteProbe {
 				client := s.countedClientWithHealth(purpose, "", cand.id, cand.config, candKey, false, 0, false, true, termToken)
 				out, outcome, err = s.attemptModel(callCtx, client, c, cand.request(&effort), min(c.Timeout, left), &usage)
-				if err == nil && c.schema == nil && strings.TrimSpace(out.Text) == "" {
-					outcome = "empty"
-					err = &rpc.Error{Code: assistantwire.CodeModelFailed, Message: "model.complete: the reply was empty"}
-				}
 			} else if termDecision == purposeRouteFallback {
 				outcome = "terminal_cooldown"
 				cdErr := s.terminalCooldown.CooldownError(termKey)
@@ -419,10 +413,10 @@ func (s *Component) runCandidates(ctx context.Context, purpose, who string, c Ch
 				}
 				client := s.countedClientWithHealth(purpose, "", cand.id, cand.config, candKey, isProbe, probeToken, degraded, false, 0)
 				out, outcome, err = s.attemptModel(callCtx, client, c, cand.request(&effort), min(c.Timeout, left), &usage)
-				if err == nil && c.schema == nil && strings.TrimSpace(out.Text) == "" {
-					outcome = "empty"
-					err = &rpc.Error{Code: assistantwire.CodeModelFailed, Message: "model.complete: the reply was empty"}
-				}
+			}
+			if err == nil && c.schema == nil && strings.TrimSpace(out.Text) == "" {
+				outcome = "empty"
+				err = &rpc.Error{Code: assistantwire.CodeModelFailed, Message: "model.complete: the reply was empty"}
 			}
 		}
 		s.host.Logf("assistant: %s model call%s candidate %d/%d %s via %s: %s in %s, %d request(s), %d input + %d output tokens",

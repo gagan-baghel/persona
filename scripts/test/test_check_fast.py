@@ -333,6 +333,16 @@ class CheckFastTableTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual([], [c for c in checks(path) if c.startswith("go-vet")])
 
+    def test_node_root_and_component_paths_share_the_node_go_group(self):
+        # check-fast's node component rule sees every node path through this one group, as assistant does; the
+        # narrowing decides whether that group's root package tests run (#33387).
+        checks = self.table.checks
+        for path in ("server/internal/node/node.go", "server/internal/node/agyswarm/swarm.go",
+                     "server/internal/node/agyswarm/testdata/case.json"):
+            with self.subTest(path=path):
+                self.assertIn("go-package:internal/node", checks(path))
+                self.assertIn("go-guards", checks(path))
+
     def test_check_fast_and_the_table_name_the_same_checks(self):
         text = (ROOT / "scripts/test/check-fast.sh").read_text()
         block = text[text.index('case "$_c" in'):]

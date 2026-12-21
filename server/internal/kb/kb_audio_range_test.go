@@ -964,3 +964,313 @@ func TestAudioRangeTombstoneAndTrimBeforeExistingChunkWrite(t *testing.T) {
 		t.Fatalf("trimmed chunk bytes changed: %v", err)
 	}
 }
+
+// TestAudioRangeMarkFinalPreservesDayAudioSeal covers P1: the range writer
+// shares index.json with day-audio sealing and must keep its upload fields.
+func TestAudioRangeMarkFinalPreservesDayAudioSeal(t *testing.T) {
+	st := newAudioRangeTestStore(t)
+	id := audioRangeTestID
+	if _, err := st.AudioPutRange(id, 0, audioPCM(0, 40)); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	marker := filepath.Join(st.dayAudioDir(recordingwire.ID(id)), recordingwire.DayAudioDeadlineFile)
+	if err := os.WriteFile(marker, []byte(now.Add(time.Hour).Format(time.RFC3339Nano)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, sealed, changed, err := st.sealDayAudioState(recordingwire.ID(id), now)
+	if err != nil || !changed || !sealed.UploadComplete {
+		t.Fatalf("sealDayAudioState = %+v changed=%v err=%v", sealed, changed, err)
+	}
+
+	indexPath := st.audioRangePath(id, audioRangeIndexFile)
+	beforeRaw, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before map[string]json.RawMessage
+	if err := json.Unmarshal(beforeRaw, &before); err != nil {
+		t.Fatal(err)
+	}
+	sealedBefore := string(before["sealed_at"])
+	if string(before["upload_complete"]) != "true" || sealedBefore == "" {
+		t.Fatalf("seal fields missing before MarkFinal: %s", beforeRaw)
+	}
+
+	if err := st.AudioMarkFinal(id); err != nil {
+		t.Fatalf("AudioMarkFinal after seal: %v", err)
+	}
+	afterRaw, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var after map[string]json.RawMessage
+	if err := json.Unmarshal(afterRaw, &after); err != nil {
+		t.Fatal(err)
+	}
+	if string(after["upload_complete"]) != "true" {
+		t.Fatalf("upload_complete lost: %s", afterRaw)
+	}
+	if string(after["sealed_at"]) != sealedBefore {
+		t.Fatalf("sealed_at changed from %s to %s", sealedBefore, after["sealed_at"])
+	}
+	var idx audioRangeIndex
+	if err := json.Unmarshal(afterRaw, &idx); err != nil || !idx.Final {
+		t.Fatalf("Core final mark missing: idx=%+v err=%v", idx, err)
+	}
+	staging, err := st.readDayAudioState(recordingwire.ID(id), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !staging.UploadComplete || !staging.SealedAt.Equal(sealed.SealedAt) {
+		t.Fatalf("AudioStaging after MarkFinal = %+v, want complete at %v", staging, sealed.SealedAt)
+	}
+}
+
+// TestAudioRangeReadOnlySyncDoesNotRewriteFinalIndex covers P2: a read-only
+// sync never creates a temporary file, replaces index.json or fsyncs a directory,
+// even when the in-memory dirty flag is set.
+func TestAudioRangeReadOnlySyncDoesNotRewriteFinalIndex(t *testing.T) {
+	st := newAudioRangeTestStore(t)
+	id := audioRangeTestID
+	if _, err := st.AudioPutRange(id, 0, audioPCM(0, 40)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AudioMarkFinal(id); err != nil {
+		t.Fatal(err)
+	}
+	indexPath := st.audioRangePath(id, audioRangeIndexFile)
+	beforeInfo, err := os.Stat(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeRaw, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	audioDir := st.audioRangeDir(id)
+	if err := os.Chmod(audioDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(audioDir, 0o700); err != nil {
+			t.Errorf("restore audio directory permissions: %v", err)
+		}
+	})
+
+	ro, err := OpenReadOnly(st.Dir)
+	if err != nil {
+		t.Fatalf("OpenReadOnly: %v", err)
+	}
+	dirSyncs := 0
+	ro.audioRangeSyncDir = func(string) error {
+		dirSyncs++
+		return nil
+	}
+	rec := ro.audioRangeRec(id)
+	rec.mu.Lock()
+	rec.final.Store(true)
+	rec.dirty = true
+	rec.mu.Unlock()
+
+	state, err := ro.AudioSync(id)
+	if err != nil {
+		t.Fatalf("read-only AudioSync: %v", err)
+	}
+	if !state.Final() {
+		t.Fatal("read-only AudioSync did not report final")
+	}
+	if dirSyncs != 0 {
+		t.Fatalf("read-only AudioSync synced %d directories", dirSyncs)
+	}
+	afterInfo, err := os.Stat(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(beforeInfo, afterInfo) {
+		t.Fatal("read-only AudioSync replaced index.json")
+	}
+	afterRaw, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(beforeRaw, afterRaw) {
+		t.Fatal("read-only AudioSync changed index.json bytes")
+	}
+	entries, err := os.ReadDir(audioDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".tmp") {
+			t.Fatalf("temporary index left behind: %s", entry.Name())
+		}
+	}
+}
+
+// TestAudioRangeMarkFinalZeroOrRemovedAudio covers P2: a live recording with no
+// chunks gets a durable final index, while absent directories belonging to gone
+// recordings are never recreated.
+func TestAudioRangeMarkFinalZeroOrRemovedAudio(t *testing.T) {
+	t.Run("live_zero_chunks", func(t *testing.T) {
+		st := newAudioRangeTestStore(t)
+		id := audioRangeTestID
+		if _, err := os.Stat(st.audioRangeDir(id)); !os.IsNotExist(err) {
+			t.Fatalf("audio directory exists before first chunk: %v", err)
+		}
+		if err := st.AudioMarkFinal(id); err != nil {
+			t.Fatalf("MarkFinal with zero chunks: %v", err)
+		}
+		if err := st.AudioMarkFinal(id); err != nil {
+			t.Fatalf("idempotent MarkFinal with zero chunks: %v", err)
+		}
+		idx := audioIndexOnDisk(t, st)
+		if !idx.Final || len(idx.Chunks) != 0 {
+			t.Fatalf("zero-chunk index = %+v, want final with no chunks", idx)
+		}
+		reopened, err := NewStore(st.Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := reopened.AudioAppend(id, 0, audioPCM(0, 1)); !errors.Is(err, recordingwire.ErrTranscriptionFinal) {
+			t.Fatalf("append after reopened zero-chunk final = %v", err)
+		}
+	})
+
+	t.Run("audio_gone_at", func(t *testing.T) {
+		st := newAudioRangeTestStore(t)
+		id := audioRangeTestID
+		if _, err := st.AudioPutRange(id, 0, audioPCM(0, 40)); err != nil {
+			t.Fatal(err)
+		}
+		meeting := `{"transcription":{"mode":"hub","state":"final","audio_gone_at":"2026-12-20T11:00:00Z"}}`
+		if err := os.WriteFile(st.path(KindRecording, id, meetingFile), []byte(meeting), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.AudioDelete(id); err != nil {
+			t.Fatal(err)
+		}
+		reopened, err := NewStore(st.Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := reopened.AudioMarkFinal(id); err != nil {
+			t.Fatalf("MarkFinal after audio gone: %v", err)
+		}
+		if _, err := os.Stat(reopened.audioRangeDir(id)); !os.IsNotExist(err) {
+			t.Fatalf("MarkFinal recreated removed audio directory: %v", err)
+		}
+	})
+
+	t.Run("audio_delete_after_terminal_meeting", func(t *testing.T) {
+		st := newAudioRangeTestStore(t)
+		id := audioRangeTestID
+		if _, err := st.AudioPutRange(id, 0, audioPCM(0, 40)); err != nil {
+			t.Fatal(err)
+		}
+		meeting := `{"transcription":{"mode":"hub","state":"final","final_at":"2026-12-20T10:05:00Z"}}`
+		if err := os.WriteFile(st.path(KindRecording, id, meetingFile), []byte(meeting), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.AudioDelete(id); err != nil {
+			t.Fatal(err)
+		}
+		reopened, err := NewStore(st.Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := reopened.AudioMarkFinal(id); err != nil {
+			t.Fatalf("MarkFinal after AudioDelete: %v", err)
+		}
+		if _, err := os.Stat(reopened.audioRangeDir(id)); !os.IsNotExist(err) {
+			t.Fatalf("MarkFinal recreated deleted audio directory: %v", err)
+		}
+	})
+
+	t.Run("missing_recording", func(t *testing.T) {
+		st, err := NewStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.AudioMarkFinal(audioRangeTestID); err != nil {
+			t.Fatalf("MarkFinal for a missing recording: %v", err)
+		}
+		if _, err := os.Stat(st.path(KindRecording, audioRangeTestID)); !os.IsNotExist(err) {
+			t.Fatalf("MarkFinal recreated a missing recording: %v", err)
+		}
+	})
+}
+
+// TestAudioStateReflectsPersistentFinalAuthority covers P2: state and sync
+// report the same closed-meeting/expired-day authority that refuses writes,
+// even when index.json has no Core final mark.
+func TestAudioStateReflectsPersistentFinalAuthority(t *testing.T) {
+	cases := []struct {
+		name    string
+		meeting string
+	}{
+		{"final_from", `{"transcription":{"mode":"hub","state":"finishing","final_from":"2026-12-20T10:00:00Z"}}`},
+		{"done", `{"transcription":{"mode":"hub","state":"final","final_at":"2026-12-20T10:05:00Z"}}`},
+		{"audio_gone_at", `{"transcription":{"mode":"hub","state":"final","audio_gone_at":"2026-12-20T11:00:00Z"}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newAudioRangeTestStore(t)
+			id := audioRangeTestID
+			if _, err := st.AudioPutRange(id, 0, audioPCM(0, 40)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(st.path(KindRecording, id, meetingFile), []byte(tc.meeting), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := NewStore(st.Dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, err := reopened.AudioState(id)
+			if err != nil || !state.Final() {
+				t.Fatalf("AudioState = final=%v err=%v, want authoritative final", state.Final(), err)
+			}
+			synced, err := reopened.AudioSync(id)
+			if err != nil || !synced.Final() {
+				t.Fatalf("AudioSync = final=%v err=%v, want authoritative final", synced.Final(), err)
+			}
+			raw, err := os.ReadFile(reopened.audioRangePath(id, audioRangeIndexFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := fields["final"]; ok {
+				t.Fatalf("test setup unexpectedly persisted a Core final mark: %s", raw)
+			}
+		})
+	}
+
+	t.Run("expired_day", func(t *testing.T) {
+		st := newAudioRangeTestStore(t)
+		id := audioRangeTestID
+		if _, err := st.AudioPutRange(id, 0, audioPCM(0, 40)); err != nil {
+			t.Fatal(err)
+		}
+		marker := filepath.Join(st.dayAudioDir(recordingwire.ID(id)), recordingwire.DayAudioDeadlineFile)
+		expired := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)
+		if err := os.WriteFile(marker, []byte(expired), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		reopened, err := NewStore(st.Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state, err := reopened.AudioState(id)
+		if err != nil || !state.Final() || len(state.Spans()) != 0 {
+			t.Fatalf("expired AudioState = %+v err=%v, want hidden final state", state, err)
+		}
+		synced, err := reopened.AudioSync(id)
+		if err != nil || !synced.Final() || len(synced.Spans()) != 0 {
+			t.Fatalf("expired AudioSync = %+v err=%v, want hidden final state", synced, err)
+		}
+	})
+}

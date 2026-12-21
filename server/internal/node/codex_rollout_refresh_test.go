@@ -807,6 +807,38 @@ func TestCodexListUsesCachedAppReadersDuringRolloutRefresh(t *testing.T) {
 	}
 }
 
+// The live scan reads through the shared metadata cache and prunes it at the
+// older relist. This is the root wiring regression for codexhistory.MetaCache.
+func TestRolloutScanPrunesDeletedMeta(t *testing.T) {
+	home := t.TempDir()
+	codex := filepath.Join(home, ".codex")
+	now := time.Now()
+	const (
+		kept = "a1111111-1111-1111-1111-111111111111"
+		gone = "a2222222-2222-2222-2222-222222222222"
+	)
+	writeRollout(t, home, kept, "/w", now, now)
+	writeRollout(t, home, gone, "/w", now, now)
+	expireRollouts(codex, true)
+	if got := rollouts(codex); len(got) != 2 {
+		t.Fatalf("rollouts before deletion: %d, want 2", len(got))
+	}
+	c := rolloutCacheFor(codex)
+	if n := c.metas.MetaCount(); n != 2 {
+		t.Fatalf("metas before deletion: %d, want 2", n)
+	}
+	if err := os.Remove(rolloutPath(codex, gone)); err != nil {
+		t.Fatal(err)
+	}
+	expireRollouts(codex, true)
+	if got := rollouts(codex); len(got) != 1 || got[0].id != kept {
+		t.Fatalf("rollouts after deletion: %+v", got)
+	}
+	if n := c.metas.MetaCount(); n != 1 {
+		t.Fatalf("metas after deletion: %d, want 1", n)
+	}
+}
+
 func assertCodexRefreshUnavailable(t *testing.T, row proto.Session) {
 	t.Helper()
 	if row.Status != proto.StatusUnknown || row.Capabilities == nil || *row.Capabilities != (proto.SessionCapabilities{}) {

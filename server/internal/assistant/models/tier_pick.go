@@ -300,7 +300,7 @@ func (s *Component) pickTierCandidateKeeping(ctx context.Context, p *ModelProfil
 	// A tier with one candidate is usually not chosen among. It is when a start refused a launch, when quota routing
 	// added candidates, or when the start names families it must not run on: the one candidate may be of them.
 	catalogChoice := slices.ContainsFunc(list, func(c TierCandidate) bool {
-		_, unlisted := s.unlistedTierCandidate(ctx, c)
+		_, unlisted := s.unlistedTierCandidate(ctx, facts.Machine, c)
 		return unlisted
 	})
 	if !s.keepTierCandidate(ctx, p, avail, facts.Keep, &pick, list) &&
@@ -425,12 +425,8 @@ func (p *TierPick) matchesExecution(index int) bool {
 
 // unlistedTierCandidate applies the same last-complete-catalog rule to a candidate and to an empty candidate's
 // provider default. Other launchers and unavailable catalogs stay unknown and preserve the existing health path.
-func (s *Component) unlistedTierCandidate(ctx context.Context, candidate TierCandidate) (string, bool) {
-	l, ok := s.ManagedNamed(ctx, candidate.Launcher)
-	if !ok {
-		return "", false
-	}
-	return UnlistedGatewayModel(l, candidate.Model)
+func (s *Component) unlistedTierCandidate(ctx context.Context, machine string, candidate TierCandidate) (string, bool) {
+	return s.UnlistedGatewayCandidate(ctx, machine, candidate.Launcher, candidate.Model)
 }
 
 // chooseTierCandidate judges every candidate of a tier with several on machine and takes the first usable one in
@@ -452,7 +448,7 @@ func (s *Component) chooseTierCandidate(ctx context.Context, avail *launcherAvai
 			check.Reason = "the previous Agent's candidate, switched away from"
 		} else {
 			var status launcherAvailabilityResult
-			if model, unlisted := s.unlistedTierCandidate(ctx, c); unlisted {
+			if model, unlisted := s.unlistedTierCandidate(ctx, machine, c); unlisted {
 				check.Model, check.ModelRejected = model, true
 				check.Reason = i18n.T(s.host.Lang(ctx), "assistant-model_profiles.err_tier_model_not_listed",
 					i18n.Args{"launcher": i18n.Verbatim(c.Launcher), "model": i18n.Verbatim(model)})

@@ -7,7 +7,7 @@ import (
 )
 
 func TestInterruptedHostKeepsRestartReason(t *testing.T) {
-	for _, s := range []string{proto.StateOffline, proto.StateUnknown} {
+	for _, s := range []string{"", proto.StateOffline, proto.StateUnknown} {
 		if got := viewHost(&proto.Session{Status: proto.StatusInterrupted, State: s}); got != agentview.HostInterrupted() {
 			t.Fatalf("lost the resumable restart reason for %q", s)
 		}
