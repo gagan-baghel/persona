@@ -244,11 +244,13 @@ func TestBatchPermissionPartialStartAndResume(t *testing.T) {
 	svc, database := setupPermService(t, hub)
 	planID := createPlanID(t, svc, []map[string]any{
 		{"title": "Trip", "prompt": "Plan a trip", "machine": "box", "launcher": "claude", "permission": proto.ModeBypass, "workspace": "scratch"},
-		{"title": "Journal", "prompt": "Write a journal", "machine": "box", "launcher": "codex", "permission": proto.ModeDefault, "workspace": "scratch"},
+		{"title": "Journal", "prompt": "Write a journal", "machine": "box", "launcher": "codex", "permission": proto.ModeBypass, "workspace": "scratch"},
 	})
+	// task_plan refuses a task its computer cannot start, so the card's own one-time mode makes the unsupported one.
+	edits := []map[string]any{{}, {"permission": proto.ModeDefault}}
 
 	// Preview must be dry-run only and identify ready + unsupported tasks.
-	raw := permHTTP(t, svc, http.MethodPost, "/api/v1/task-plans/"+planID+"/permission-preview", map[string]any{}, "", http.StatusOK)
+	raw := permHTTP(t, svc, http.MethodPost, "/api/v1/task-plans/"+planID+"/permission-preview", map[string]any{"tasks": edits}, "", http.StatusOK)
 	var review w.PlanPermissionReview
 	if err := json.Unmarshal(raw, &review); err != nil {
 		t.Fatal(err)
@@ -266,18 +268,18 @@ func TestBatchPermissionPartialStartAndResume(t *testing.T) {
 	hub.mu.Unlock()
 
 	// Without start_ready_only or without permissions -> 409.
-	permHTTP(t, svc, http.MethodPost, "/api/v1/task-plans/"+planID+"/permission-start", map[string]any{"permissions": review.Permissions}, "", http.StatusConflict)
-	permHTTP(t, svc, http.MethodPost, "/api/v1/task-plans/"+planID+"/permission-start", map[string]any{"start_ready_only": true}, "", http.StatusConflict)
+	permHTTP(t, svc, http.MethodPost, "/api/v1/task-plans/"+planID+"/permission-start", map[string]any{"tasks": edits, "permissions": review.Permissions}, "", http.StatusConflict)
+	permHTTP(t, svc, http.MethodPost, "/api/v1/task-plans/"+planID+"/permission-start", map[string]any{"tasks": edits, "start_ready_only": true}, "", http.StatusConflict)
 
 	// Partial start dispatches only the ready task.
-	permHTTP(t, svc, http.MethodPost, "/api/v1/task-plans/"+planID+"/permission-start", map[string]any{"permissions": review.Permissions, "start_ready_only": true}, "", http.StatusOK)
+	permHTTP(t, svc, http.MethodPost, "/api/v1/task-plans/"+planID+"/permission-start", map[string]any{"tasks": edits, "permissions": review.Permissions, "start_ready_only": true}, "", http.StatusOK)
 	waitWorkspaceCond(t, "first task start", func() bool { return len(hub.startedList()) == 1 })
 	if got := hub.startedList()[0]["permission_mode"]; got != proto.ModeBypass {
 		t.Fatalf("first task mode = %v, want %s", got, proto.ModeBypass)
 	}
 
 	// Replaying stale start_ready_only -> 409.
-	permHTTP(t, svc, http.MethodPost, "/api/v1/task-plans/"+planID+"/permission-start", map[string]any{"permissions": review.Permissions, "start_ready_only": true}, "", http.StatusConflict)
+	permHTTP(t, svc, http.MethodPost, "/api/v1/task-plans/"+planID+"/permission-start", map[string]any{"tasks": edits, "permissions": review.Permissions, "start_ready_only": true}, "", http.StatusConflict)
 
 	// Deferred task remains pending on the original plan; preview with edited mode succeeds.
 	row, err := database.TaskPlan(t.Context(), planID)

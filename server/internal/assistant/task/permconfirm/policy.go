@@ -72,8 +72,12 @@ func PermissionWorkspace(resolvedPath, resolvedMachine, taskMachine, cwd string,
 // passing and enforcing mode explicitly. Terminal Claude takes an explicit permission flag.
 // Generic runtimes can degrade auto to bypass, and terminal Codex uses local config for modes
 // other than plan and bypass.
+//
+// The launcher's listed modes count only through fit.SupportsPermissionMode: a runtime's list narrows its agent, but
+// Claude Code's modes are fixed (proto.Launcher.PermissionModes, dispatchcap's profile), and its start ignores a list
+// (ApplyResolvedToParams), so a list on a herdr-hosted Claude Code launcher must not refuse Full access here.
 func SupportsConfirmedMode(machineEngine string, launch assistantwire.ResolvedLaunchWire, fit models.StartAgent, mode string) bool {
-	if mode == "" || fit.Snapshot == "" || fit.Snapshot != fit.Agent || !fit.SupportsPermissionMode(mode) || fit.PermissionModes != 0 && !fit.PermissionModes.Has(mode) ||
+	if mode == "" || fit.Snapshot == "" || fit.Snapshot != fit.Agent || !fit.SupportsPermissionMode(mode) ||
 		proto.IsExternalLauncher(launch.LegacyLauncher) {
 		return false
 	}
@@ -362,6 +366,61 @@ func EvaluateResolvedPermission(
 		return
 	}
 	p.Effective, p.Reason = mode, ""
+}
+
+// RefuseUnstartable is task_plan's refusal, when the plan is submitted, of a task whose resolved target can never be
+// confirmed in the mode it would run: its preview's reason is unsupported, which the owner's Start card could only
+// show as a pending item that nobody can start or clear. The error names the capabilities (with their modes) the
+// target's launcher does take, so the calling model can correct the task; nothing is downgraded for it. An unverified
+// target is not refused: the owner may still confirm it on the card.
+func RefuseUnstartable(p assistantwire.TaskPermissionPreview) error {
+	if p.Reason != "unsupported" {
+		return nil
+	}
+	if len(p.AllowedModes) == 0 {
+		return fmt.Errorf("%s on %s runs %s, and Persona cannot confirm a start there in any permission mode, so the plan was not saved and no Start card was made; choose another machine or launcher",
+			p.Launcher, p.Machine, models.KindName(p.Agent))
+	}
+	return fmt.Errorf("%s on %s runs %s, which cannot start this task in %s (capability=%s), so the plan was not saved and no Start card was made; that launcher takes %s: ask for one of those capabilities, or choose another machine or launcher",
+		p.Launcher, p.Machine, models.KindName(p.Agent), p.Requested, modeCapability(p.Requested), acceptedCapabilities(p.AllowedModes))
+}
+
+// RefuseUnstartablePlan applies RefuseUnstartable to a plan's n tasks when the owner's Start card is what would start
+// them (card); preview(i) is task i's card preview.
+func RefuseUnstartablePlan(n int, card bool, preview func(int) assistantwire.TaskPermissionPreview) error {
+	for i := 0; card && i < n; i++ {
+		if err := RefuseUnstartable(preview(i)); err != nil {
+			return fmt.Errorf("task %d: %w", i+1, err)
+		}
+	}
+	return nil
+}
+
+// modeCapability is the task_plan capability that asks for mode.
+func modeCapability(mode string) string {
+	if mode == proto.ModePlan {
+		return "readonly"
+	}
+	return dispatchcap.ModeRequiredCeiling(mode)
+}
+
+// acceptedCapabilities lists modes by the capability that asks for each, in the order given: "workspace (default,
+// acceptEdits), full (bypassPermissions)".
+func acceptedCapabilities(modes []string) string {
+	var order []string
+	byCap := map[string][]string{}
+	for _, mode := range modes {
+		c := modeCapability(mode)
+		if _, seen := byCap[c]; !seen {
+			order = append(order, c)
+		}
+		byCap[c] = append(byCap[c], mode)
+	}
+	parts := make([]string, len(order))
+	for i, c := range order {
+		parts[i] = c + " (" + strings.Join(byCap[c], ", ") + ")"
+	}
+	return strings.Join(parts, ", ")
 }
 
 // UnverifiedPreview builds an unverified preview for a task whose target cannot be verified ahead of start.

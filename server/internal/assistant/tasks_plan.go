@@ -733,6 +733,9 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 			}
 		}
 	}
+	if err := permconfirm.RefuseUnstartablePlan(len(p.Tasks), scope == nil && !automatic, func(i int) assistantwire.TaskPermissionPreview { return s.previewTaskPermission(ctx, p.Tasks[i], "") }); err != nil {
+		return "", err // what the owner's Start card would show as a task nobody can start
+	}
 	var replacement *TaskPlan
 	if automatic && pending != nil {
 		p.ID, p.CreatedAt, p.UpdatedAt = pending.ID, pending.CreatedAt, pending.UpdatedAt
@@ -1015,19 +1018,16 @@ func (s *Service) pendingPlanForRelease(ctx context.Context, release *TaskPlan) 
 	}
 	return pending
 }
-
 func failedAutomaticRelease(plan *TaskPlan) bool {
 	return plan.State == planStarted && len(plan.Tasks) > 0 && !slices.ContainsFunc(plan.Tasks, func(t PlanTask) bool {
 		return !t.automaticStartFailed || t.TodoID != "" || t.Skipped || t.CoveredBy != nil
 	})
 }
-
 func canReusePendingCard(t PlanTask) bool {
 	return t.Brief != nil && t.Brief.Request != nil && t.Brief.Request.Conversation != "" && t.Brief.Request.MessageID != "" &&
 		t.TodoID == "" && t.ReuseTodo == "" && t.Continues == "" && t.Parent == "" && t.InboxItem == "" && t.Schedule == "" &&
 		t.OwnerStep == "" && t.RequestGate == "" && len(t.MemoryTopic) == 0 && (t.ConfirmOutbound == nil || !*t.ConfirmOutbound)
 }
-
 func samePendingWork(pending, release PlanTask) bool {
 	retry := pending.automaticStartFailed
 	exclusions := distinctReasonMap(release)
