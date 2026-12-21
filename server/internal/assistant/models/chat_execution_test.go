@@ -196,6 +196,36 @@ func TestChatChannelOnlyManaged(t *testing.T) {
 	}
 }
 
+func TestChatModelSelectionCanUseAnotherConnection(t *testing.T) {
+	caps := MergeRuntimeCaps(BuiltinRuntimeCaps(), nil)
+	channels := RunnableRuntimes(map[string]proto.ChannelSupply{
+		"first":  {Name: "first", Kind: proto.ChannelManaged, Endpoints: []proto.WireProtocol{proto.ProtocolAnthropicMessages}, Models: []proto.ChannelModel{{Canonical: "m1"}}},
+		"second": {Name: "second", Kind: proto.ChannelManaged, Endpoints: []proto.WireProtocol{proto.ProtocolAnthropicMessages}, Models: []proto.ChannelModel{{Canonical: "m2"}}},
+		"third":  {Name: "third", Kind: proto.ChannelManaged, Endpoints: []proto.WireProtocol{proto.ProtocolOpenAIResponses}, Models: []proto.ChannelModel{{Canonical: "codex-only"}}},
+	}, caps)
+	d := ExecDecl{Runtimes: caps, Channels: channels}
+	base := proto.ExecutionSpec{Runtime: "claude", Channel: "first", Model: "m1", Effort: "high"}
+	for name, tc := range map[string]struct {
+		patch      proto.ExecutionSpec
+		wantEffort string
+	}{
+		"model-only":          {patch: proto.ExecutionSpec{Model: "m2"}, wantEffort: "high"},
+		"shortcut":            {patch: proto.ExecutionSpec{Runtime: "claude", Model: "m2"}, wantEffort: "high"},
+		"shortcut-new-effort": {patch: proto.ExecutionSpec{Runtime: "claude", Model: "m2", Effort: "low"}, wantEffort: "low"},
+	} {
+		v := d.chatResolve("", base, tc.patch)
+		if v.Blocked() || v.Spec.Runtime != "claude" || v.Spec.Channel != "second" || v.Spec.Model != "m2" || v.Spec.Effort != tc.wantEffort {
+			t.Fatalf("%s: %+v", name, v)
+		}
+	}
+	if v := d.chatResolve("", base, proto.ExecutionSpec{Runtime: "claude", Channel: "first", Model: "m2"}); !v.Blocked() {
+		t.Fatalf("explicit channel must stay blocked: %+v", v)
+	}
+	if v := d.chatResolve("", base, proto.ExecutionSpec{Runtime: "claude", Model: "codex-only"}); !v.Blocked() {
+		t.Fatalf("explicit runtime must not switch to another runtime: %+v", v)
+	}
+}
+
 func TestChatListedCustomStaysOnLauncher(t *testing.T) {
 	ctx := WithLauncherPurpose(t.Context(), "assistant")
 	c, f := pickFixtureM8(t)

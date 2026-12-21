@@ -577,7 +577,7 @@ func (s *Service) directionTreeWake(ctx context.Context, now time.Time) (directi
 	}
 	var privacyIDs []string
 	for _, task := range tb.todos {
-		privacyIDs = append(privacyIDs, task.Origin, task.ConversationID)
+		privacyIDs = append(privacyIDs, fleetinventory.TaskPrivacyIDs(task.Origin, task.ConversationID, task.Agents, func(a TodoAgent) string { return a.SessionID })...)
 	}
 	for key := range tb.sessions {
 		privacyIDs = append(privacyIDs, key[1])
@@ -621,7 +621,7 @@ func (s *Service) directionTreeWake(ctx context.Context, now time.Time) (directi
 			for cid := range closedIDs {
 				if ct := s.todos.todos[cid]; ct != nil {
 					cp := copyTodoLocked(ct)
-					privacyIDs = append(privacyIDs, cp.Origin, cp.ConversationID)
+					privacyIDs = append(privacyIDs, fleetinventory.TaskPrivacyIDs(cp.Origin, cp.ConversationID, cp.Agents, func(a TodoAgent) string { return a.SessionID })...)
 					if _, inTree := tb.todos[cid]; !inTree {
 						tb.index(listedTodo{Todo: cp})
 					}

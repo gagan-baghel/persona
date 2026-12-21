@@ -49,15 +49,6 @@ func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 // runeCount is the UTF-8 rune count.
 func runeCount(s string) int { return utf8.RuneCountInString(s) }
 
-// trimRunes trims space then cuts to n runes.
-func trimRunes(s string, n int) string {
-	s = strings.TrimSpace(s)
-	if utf8.RuneCountInString(s) <= n {
-		return s
-	}
-	return string([]rune(s)[:n])
-}
-
 // cutRunes trims and prefix-cuts to n runes.
 func cutRunes(s string, n int) string {
 	s = strings.TrimSpace(s)
@@ -120,5 +111,8 @@ func timeInMeeting(started, at time.Time) string {
 // sameMachine is the alias-aware machine identity predicate. The host supplies
 // its canonical comparator; the default compares exact non-empty strings.
 type machineComparer func(a, b string) bool
+
+// MachineComparer is the exported alias for WithSameMachine.
+type MachineComparer = machineComparer
 
 func defaultSameMachine(a, b string) bool { return a != "" && a == b }

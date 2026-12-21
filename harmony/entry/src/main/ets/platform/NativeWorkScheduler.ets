@@ -239,10 +239,23 @@ export class NativeWorkSchedulerController {
   }
 
   async consumeReconcileNeededOnResume(context: common.Context): Promise<ReconcileResumeFlag | undefined> {
-    const flag = await this.peekReconcileNeededOnResume(context);
-    if (!flag) return undefined;
-    await this.clearReconcileNeededOnResume(context);
-    return flag;
+    try {
+      return await widgetSharedStore.update<ReconcileResumeFlag | undefined>(
+        context,
+        [WIDGET_STORE_RECONCILE_FLAG_KEY],
+        (current: Record<string, string>) => {
+          const flag = parseReconcileFlag(current[WIDGET_STORE_RECONCILE_FLAG_KEY] || '');
+          const writes: Record<string, string> = {};
+          if (flag) {
+            writes[WIDGET_STORE_RECONCILE_FLAG_KEY] = '';
+          }
+          return { writes: writes, result: flag };
+        },
+        WIDGET_STORE_NAME
+      );
+    } catch (_) {
+      return undefined;
+    }
   }
 
   async readBackgroundHealth(context: common.Context): Promise<WorkSchedulerHealthState> {
@@ -274,8 +287,13 @@ export class NativeWorkSchedulerController {
   ): Promise<void> {
     if (!shouldCancel) return;
     this.cancelPeriodicRefresh(context);
-    await this.clearReconcileNeededOnResume(context);
-    await this.clearBackgroundHealth(context);
+    try {
+      const writes: Record<string, string> = {};
+      writes[WIDGET_STORE_RECONCILE_FLAG_KEY] = '';
+      writes[WIDGET_STORE_BG_HEALTH_KEY] = '';
+      writes[WIDGET_STORE_LAST_BG_REFRESH_KEY] = '';
+      await widgetSharedStore.putMany(context, writes, WIDGET_STORE_NAME);
+    } catch (_) {}
   }
 }
 

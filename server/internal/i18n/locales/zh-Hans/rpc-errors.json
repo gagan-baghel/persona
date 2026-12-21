@@ -259,6 +259,7 @@
   "engine_resume_unavailable": "这个会话是在 {engine} 里跑的，要在 {engine} 里接着它，可这台电脑上的 {engine} 没在运行（或没装），这次没有发送。",
   "engine_not_enabled": "这台电脑没有启用 {engine}，不能在 {engine} 里新开会话，这次没有发送。在 设置 › 机器 › 引擎 里启用它，或者换一个引擎。",
   "engine_none": "这台电脑没启用终端引擎，不能从手机新开或接着会话，这次没有发送。在 设置 › 机器 › 这台电脑 › 引擎 里启用一个（herdr、Herdr App、Orca、Paseo、Cindy 或 T3 Code）再试。",
+  "terminal_unsupported": "这个会话不支持终端，请打开对话。",
   "engine_unsupported": "这台电脑上的 {engine} 做不了这件事，更新它也许可以。",
   "orca_unsupported": "这个 Orca 对话做不了这件事，什么都没有改。",
   "launcher_incompatible": "该启动器不支持运行此类对话。请在设置 › 模型配置中选择兼容的启动器。",

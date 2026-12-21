@@ -14,7 +14,7 @@
 import type { Terminal as XTerm } from "@xterm/xterm";
 import type { FitAddon as XFit } from "@xterm/addon-fit";
 import type { SearchAddon as XSearch } from "@xterm/addon-search";
-import { api, errorText, isAbort, sessionPath } from "../../../lib/api";
+import { api, ApiError, errorText, isAbort, sessionPath } from "../../../lib/api";
 import { openLink } from "../../../lib/links";
 import { appSocketReady, getSession, getState, onAppSocket, onHubEvent, send } from "../../../lib/store";
 import { sessionEngineName } from "../../../lib/engine-names";
@@ -120,6 +120,8 @@ export interface FeedView extends TerminalRendererState {
   /** What is shown may be old: the status bar is up and the screen dimmed. */
   stale: boolean;
   failure: string | null;
+  /** Screen access itself was refused, not just streaming or control. */
+  unavailable?: boolean;
   /** A paste of several lines waiting for "Paste". */
   pasting: string | null;
   /** Files being sent to the computer to be pasted by path ("Uploading …"), null when none are. */
@@ -417,7 +419,7 @@ export class TerminalFeed {
     const v = this.view as unknown as Record<string, unknown>;
     if (!Object.entries(p).some(([k, x]) => v[k] !== x)) return;
     const next = { ...this.view, ...p };
-    next.screenKeys = next.mode === "poll" && !this.paneAddress;
+    next.screenKeys = next.mode === "poll" && !this.paneAddress && !next.unavailable;
     next.typing = typingIn(next);
     // The key bar's ctrl / alt / shift go with the keys: its caps are disabled once typing stops, and a disabled cap
     // gets no pointerup, so a modifier held, tapped or locked then would chord the first key typed when it comes back.
@@ -1039,6 +1041,7 @@ export class TerminalFeed {
           if (!this.disposed) this.readNow();
         } catch (e) {
           this.keyQueue.clear();
+          if (this.stopIfUnsupported(e)) return;
           if (!this.disposed && !isAbort(e)) toast(t("session-terminal-feed.keys_not_sent", { error: errorText(e) }), "error");
         }
       }
@@ -1527,6 +1530,7 @@ export class TerminalFeed {
   /** "Reconnect": a fresh subscription (a whole screen to start from), or a read now. One still unanswered goes first,
    * at the hub too, so this one has it ask the node again (the same subscription again would only be told what it has). */
   retry() {
+    if (this.disposed) return;
     this.nextTry = 0;
     if (this.view.mode === "stream") {
       if (this.live()) {
@@ -1777,6 +1781,7 @@ export class TerminalFeed {
       const end = historyEnd(r);
       this.patch({ older: rows.length ? [...rows, ...this.view.older] : this.view.older, hasOlder: end === "more", atLimit: end === "limit", dropped: end === "dropped" });
     } catch (e) {
+      if (this.stopIfUnsupported(e)) return;
       if (!this.disposed && !isAbort(e)) toast(t("session-terminal-feed.older_failed", { error: errorText(e) }), "error");
     } finally {
       if (!this.disposed) {
@@ -1885,6 +1890,13 @@ export class TerminalFeed {
     return this.view.control === "fitted" && this.view.fit ? this.view.fit : this.grid;
   }
 
+  private stopIfUnsupported(error: unknown) {
+    if (this.disposed || !(error instanceof ApiError) || error.code !== "unsupported") return false;
+    this.patch({ unavailable: true, control: "declined", why: "unsupported", fit: null });
+    this.dispose();
+    return true;
+  }
+
   private async poll() {
     const ctrl = new AbortController();
     this.polling = ctrl;
@@ -1908,7 +1920,7 @@ export class TerminalFeed {
       this.nextTry = now + pollDelay(document.hidden || !this.shown ? undefined : r.refresh_ms, this.pollChangedAt, now);
       this.patch({ offline: r.status === "offline", loaded: true, pollFast: pollDelay(r.refresh_ms, now, now) < POLL_MS });
     } catch (e) {
-      if (isAbort(e) || this.disposed) return;
+      if (isAbort(e) || ctrl.signal.aborted || this.disposed || this.stopIfUnsupported(e)) return;
       this.failed(errorText(e));
       this.patch({ loaded: true });
     } finally {

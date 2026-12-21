@@ -173,8 +173,8 @@ func (h *Hub) releaseExecutionPoolSlot(owner string, id assistantwire.ExecutionP
 	var out assistantwire.ExecutionPoolReleaseResult
 	err := h.callBus(ctx, owner, assistantwire.MethodExecutionPoolRelease, assistantwire.ExecutionPoolReleaseParams{
 		ReservationID: id,
-		MachineID:     machine,
-		SessionID:     sid,
+		MachineID:     wireids.MachineID(machine),
+		SessionID:     wireids.SessionID(sid),
 	}, &out)
 	if err != nil && !errors.Is(err, errBusOffline) {
 		h.logf("pool release %s on %s: %v", id, owner, err)

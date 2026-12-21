@@ -22,6 +22,20 @@ type attendeeFacts struct {
 	AgentClosed      bool
 	IsAssistant      bool
 	PermissionBypass bool
+	// Space is the conversation's work/health space ("" for none). Core
+	// refuses every assistant conversation that belongs to a space.
+	Space string
+	// HealthSpace is the explicit health-space marker for hosts that project
+	// the space kind rather than its slug.
+	HealthSpace bool
+	// Origin and OpenedBy are the assistant conversation's origin fields.
+	// Replies from these conversations leave the apps, and a conversation
+	// opened by another extension never attends.
+	Origin   string
+	OpenedBy string
+	// RecordingID is the meeting being fed. A room is exempt from the guest
+	// refusal only when the session book says it belongs to this recording.
+	RecordingID string
 	// Agent capability gate (meeting_attendee.go): a non-assistant Agent with
 	// a source kind but no send capability cannot take messages.
 	SourceKind string
@@ -31,6 +45,15 @@ type attendeeFacts struct {
 
 // AttendeeFacts is the exported alias.
 type AttendeeFacts = attendeeFacts
+
+// attendeeNeverOrigins mirrors the Core origins whose replies leave the apps.
+func attendeeNeverOrigin(origin string) bool {
+	switch origin {
+	case "lark_agent", "channel", "extension", "inbox":
+		return true
+	}
+	return false
+}
 
 // AttendeeVerdict applies the exact attendeeVerdict precedence from
 // meeting_attendee.go: not ours -> not_allowed; offline/missing ->
@@ -44,10 +67,10 @@ func AttendeeVerdict(f attendeeFacts) string {
 		return VerdictUnavailable
 	}
 	if f.IsAssistant {
-		if f.Guest {
+		switch {
+		case f.Guest, f.Space != "", f.HealthSpace, attendeeNeverOrigin(f.Origin), f.OpenedBy != "":
 			return VerdictNotAllowed
-		}
-		if f.Unknown {
+		case f.Unknown:
 			return VerdictUnavailable
 		}
 	}
@@ -93,18 +116,41 @@ func ResolveAttendee(explicitMachine, explicitSession, mainMachine, mainSession 
 
 // CheckAttendee reads the room book and turn state to produce facts for a
 // target. The caller supplies the row-derived booleans; SessionPort supplies
-// guest/room and running answers.
-func (s *Service) CheckAttendee(ctx context.Context, t attendeeTarget, f attendeeFacts) (string, error) {
-	if s.sessions != nil && t.Session != "" {
-		if tools, guest, err := s.sessions.GuestOf(ctx, t.Machine, t.Session); err == nil {
-			_ = tools
+// guest/room and running answers. recordingID is the meeting being fed; it may
+// also be supplied as f.RecordingID. Lookup failures are fail-closed: an
+// assistant whose guest/room state cannot be read is Unknown (unavailable),
+// and a room is exempt only for the recording that owns it.
+func (s *Service) CheckAttendee(ctx context.Context, t attendeeTarget, f attendeeFacts, recordingID ...string) (string, error) {
+	currentRecording := f.RecordingID
+	if len(recordingID) > 0 && recordingID[0] != "" {
+		currentRecording = recordingID[0]
+	}
+	if f.IsAssistant {
+		if s.sessions == nil {
+			f.Unknown = true
+		} else if t.Session != "" {
+			_, guest, err := s.sessions.GuestOf(ctx, t.Machine, t.Session)
 			f.Guest = guest
+			if err != nil {
+				f.Unknown = true
+			}
+			rec, room, err := s.sessions.RoomOf(ctx, t.Machine, t.Session)
+			switch {
+			case err != nil:
+				f.Unknown = true
+			case room:
+				if currentRecording != "" && rec == currentRecording {
+					// This meeting's own room is exempt from the guest refusal.
+					f.Guest = false
+				} else {
+					// Another meeting's room, or no recording context: never an
+					// attendee of this meeting.
+					f.Guest = true
+				}
+			}
 		}
-		if room, found, err := s.sessions.RoomOf(ctx, t.Machine, t.Session); err == nil && found && room != "" {
-			// The target is this meeting's own room: the room exemption makes
-			// the guest flag false and room compaction feeds running.
-			f.Guest = false
-		}
+	}
+	if s.sessions != nil && t.Session != "" {
 		if running, err := s.sessions.SessionTurnRunning(ctx, t.Machine, t.Session); err == nil {
 			f.Running = running
 		} else {

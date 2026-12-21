@@ -259,6 +259,7 @@
   "engine_resume_unavailable": "This session ran in {engine}, and continuing it needs {engine}, which isn’t running on this computer (or isn’t installed). Nothing was sent.",
   "engine_not_enabled": "{engine} isn’t turned on for this computer, so no session can start in it. Nothing was sent. Turn it on in Settings › Machines › Engine, or pick another engine.",
   "engine_none": "This computer has no terminal engine turned on, so no session can start or continue here. Nothing was sent. Turn one on (herdr, Herdr App, Orca, Paseo, Cindy or T3 Code) in Settings › Machines › this computer › Engine and try again.",
+  "terminal_unsupported": "This session doesn’t support terminal access. Open the chat instead.",
   "engine_unsupported": "{engine} on this computer can’t do this. Updating it may help.",
   "orca_unsupported": "This Orca chat can’t do that, so nothing was changed.",
   "launcher_incompatible": "This launcher can’t run this kind of conversation. Choose a compatible launcher in Settings › Model configuration.",

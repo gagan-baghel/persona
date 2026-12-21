@@ -3250,7 +3250,7 @@
   },
   {
     "name": "conversation_read",
-    "description": "Read by id or 8-char prefix. 2 turns (max 10). Page by offset.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Read or search.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -3276,6 +3276,12 @@
         },
         "include_segments": {
           "type": "boolean"
+        },
+        "segment": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
         },
         "max_bytes": {
           "type": "integer"
@@ -3559,6 +3565,22 @@
               "why"
             ],
             "properties": {
+              "task_type": {
+                "type": "string",
+                "enum": [
+                  "architecture",
+                  "complex_plan",
+                  "plan",
+                  "research",
+                  "development",
+                  "frontend",
+                  "review",
+                  "visual",
+                  "diagnose",
+                  "unknown"
+                ],
+                "description": "Kind."
+              },
               "read_scopes": {
                 "type": "object",
                 "description": "New worker MCP reads only. Use connector:id, ext:id or group:id. No DMs or local scripts.",
@@ -3886,7 +3908,7 @@
                   "research",
                   "coordinate"
                 ],
-                "description": "research to check another PR (no delivery_pr)"
+                "description": "Research only."
               },
               "completion_mode": {
                 "type": "string",
@@ -3940,7 +3962,7 @@
               },
               "continues": {
                 "type": "string",
-                "description": "prior todo+continues_why"
+                "description": "Prior todo"
               },
               "scope_revision": {
                 "type": "string"
@@ -3990,18 +4012,18 @@
               },
               "audience": {
                 "type": "string",
-                "description": "autonomous=caller; human=owner",
                 "enum": [
                   "human",
                   "autonomous"
-                ]
+                ],
+                "description": "Caller/owner."
               },
               "direction_id": {
                 "type": "string"
               },
               "part_of": {
                 "type": "string",
-                "description": "matter root; own acceptance"
+                "description": "Matter root"
               },
               "after": {
                 "type": "array",
@@ -4012,7 +4034,7 @@
               },
               "todo_id": {
                 "type": "string",
-                "description": "own todo, no live Agent"
+                "description": "Own todo"
               },
               "inbox_item": {
                 "type": "string",
@@ -4028,8 +4050,7 @@
                   "standard",
                   "fast",
                   "ultrafast"
-                ],
-                "description": "standard/fast/ultrafast speed"
+                ]
               },
               "effort": {
                 "type": "string"

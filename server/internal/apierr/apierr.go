@@ -997,7 +997,7 @@ var reasonKeys = map[string]map[string]string{
 		"agent_exited":   "rpc-errors.not_running_agent_exited",
 	},
 	"pane_foreground_unknown":  {"unreadable": "rpc-errors.pane_foreground_unreadable"},
-	"unsupported":              {"engine_unsupported": "rpc-errors.engine_unsupported"},
+	"unsupported":              {"engine_unsupported": "rpc-errors.engine_unsupported", "terminal_unsupported": "rpc-errors.terminal_unsupported"},
 	proto.CodeModesUnsupported: {"session_modes_unavailable": "rpc-errors.session_modes_unavailable"},
 	proto.CodeLauncherIncompatible: {
 		"agy_companion_launcher_unsupported":  "rpc-errors.agy_companion_launcher_unsupported",

@@ -99,25 +99,32 @@ export class NativeNetResilience {
   }
 
   private startNetConnection(): void {
+    let netCon: connection.NetConnection | undefined = undefined;
     try {
-      const netCon = connection.createNetConnection();
+      netCon = connection.createNetConnection();
       this.netCon = netCon;
-      netCon.on('netAvailable', (_handle: connection.NetHandle): void => {
-        if (!this.started || this.netCon !== netCon) return;
+      const boundCon = netCon;
+      boundCon.on('netAvailable', (_handle: connection.NetHandle): void => {
+        if (!this.started || this.netCon !== boundCon) return;
         this.handleNetAvailable();
       });
-      netCon.on('netLost', (_handle: connection.NetHandle): void => {
-        if (!this.started || this.netCon !== netCon) return;
+      boundCon.on('netLost', (_handle: connection.NetHandle): void => {
+        if (!this.started || this.netCon !== boundCon) return;
         this.handleNetLost();
       });
-      netCon.on('netCapabilitiesChange', (info: connection.NetCapabilityInfo): void => {
-        if (!this.started || this.netCon !== netCon) return;
+      boundCon.on('netCapabilitiesChange', (info: connection.NetCapabilityInfo): void => {
+        if (!this.started || this.netCon !== boundCon) return;
         const nextBearer = classifyNetBearers(info?.netCap?.bearerTypes);
         this.handleCapabilitiesChange(nextBearer);
       });
-      netCon.register((_error): void => {});
+      boundCon.register((_error): void => {});
     } catch (_) {
       this.netCon = undefined;
+      if (netCon) {
+        try {
+          netCon.unregister((_error): void => {});
+        } catch (_u) {}
+      }
     }
   }
 
@@ -321,22 +328,45 @@ export class NativeNetResilience {
     if (!qosList || qosList.length === 0) return;
     const first = qosList[0];
     const rttMs = typeof first?.rttMs === 'number' ? first.rttMs : 0;
+    let nextScene = this.scene;
     if (rttMs >= 800 && this.scene === 'normal') {
-      this.scene = 'congestion';
-      const nextPreferred = resolveRcpSessionPathPreference(this.scene, this.bearer, true);
-      if (nextPreferred !== this.preferredPath) {
-        this.preferredPath = nextPreferred;
-      }
+      nextScene = 'congestion';
+    } else if (rttMs > 0 && rttMs < 400 && this.scene === 'congestion') {
+      nextScene = 'normal';
+    } else {
+      return;
+    }
+    this.scene = nextScene;
+    const nextPreferred = resolveRcpSessionPathPreference(this.scene, this.bearer, true);
+    if (nextPreferred !== this.preferredPath) {
+      this.preferredPath = nextPreferred;
+      this.enqueueEvent({
+        kind: 'quality_change',
+        online: this.online,
+        bearer: this.bearer,
+        previousBearer: this.bearer,
+        shouldReconnect: false,
+        shouldProbeDirect: false,
+        pathTypeChanged: false,
+        scene: this.scene,
+        preferredPath: nextPreferred
+      });
     }
   }
 
   private mergeEvents(existing: NetResilienceEvent, incoming: NetResilienceEvent): NetResilienceEvent {
-    // Lost overrides reconnect/probe signals; trailing quality_change must never downgrade a
-    // coalesced handover_complete / bearer_change / available event within the debounce window.
+    // Lost overrides reconnect/probe signals; advisory quality_change / handover_start events
+    // must never downgrade a coalesced transition, and handover_complete takes precedence over
+    // a trailing available burst so listeners still refresh routes.
     const shouldReconnect = incoming.kind === 'lost' ? false : (existing.shouldReconnect || incoming.shouldReconnect);
     const shouldProbeDirect = incoming.kind === 'lost' ? false : (existing.shouldProbeDirect || incoming.shouldProbeDirect);
-    const preserveKind = incoming.kind === 'quality_change' &&
-      (existing.kind === 'handover_complete' || existing.kind === 'bearer_change' || existing.kind === 'available');
+    const incomingAdvisory = incoming.kind === 'quality_change' || incoming.kind === 'handover_start';
+    const existingTransition = existing.kind === 'lost' ||
+      existing.kind === 'handover_complete' ||
+      existing.kind === 'bearer_change' ||
+      existing.kind === 'available';
+    const preserveKind = (incomingAdvisory && existingTransition) ||
+      (existing.kind === 'handover_complete' && incoming.kind === 'available');
     return {
       kind: preserveKind ? existing.kind : incoming.kind,
       online: incoming.online,

@@ -229,11 +229,15 @@ export function bilingualSlottedMarkdown(
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
     const trimmedSource = b.source.trim();
-    if (trimmedSource.startsWith('```') || trimmedSource.startsWith('~~~')) {
+    if (b.kind === 'code' || trimmedSource.startsWith('```') || trimmedSource.startsWith('~~~')) {
       out += b.prefix + b.source;
       continue;
     }
-    out += b.prefix + b.source + ' ' + TRANSLATION_SLOT_OPEN + b.id + TRANSLATION_SLOT_CLOSE;
+    let cut = b.source.length;
+    while (cut > 0 && (b.source[cut - 1] === '\n' || b.source[cut - 1] === '\r')) {
+      cut--;
+    }
+    out += b.prefix + b.source.slice(0, cut) + ' ' + TRANSLATION_SLOT_OPEN + b.id + TRANSLATION_SLOT_CLOSE + b.source.slice(cut);
   }
   return out + suffix;
 }
@@ -713,7 +717,9 @@ export class ReplyTranslationController {
           answer = await this.transport.poll(run.id, cursor);
           if (!this.isLive(run)) return;
           pollFailures = 0;
-          this.goneRestarts = 0;
+          if (answer.events && answer.events.length > 0) {
+            this.goneRestarts = 0;
+          }
         } catch (err) {
           if (!this.isLive(run)) return;
           const code = readFailureCode(err as Object);
@@ -771,12 +777,28 @@ export class ReplyTranslationController {
         const nextBlocks = ev.blocks ? ev.blocks.slice() : [];
         const nextSuffix = ev.suffix || '';
         if (!sameTranslationLayout(this.blocks, this.suffix, nextBlocks, nextSuffix)) {
-          const validIds = new Set<string>();
+          const prevById = new Map<string, ReplyTranslationBlock>();
+          if (this.blocks) {
+            for (let j = 0; j < this.blocks.length; j++) {
+              prevById.set(this.blocks[j].id, this.blocks[j]);
+            }
+          }
+          const nextById = new Map<string, ReplyTranslationBlock>();
           for (let j = 0; j < nextBlocks.length; j++) {
-            validIds.add(nextBlocks[j].id);
+            nextById.set(nextBlocks[j].id, nextBlocks[j]);
           }
           for (const id of Array.from(this.slots.keys())) {
-            if (!validIds.has(id)) {
+            const nextBlock = nextById.get(id);
+            const prevBlock = prevById.get(id);
+            const blockChanged =
+              !nextBlock ||
+              (prevBlock !== undefined && (
+                prevBlock.kind !== nextBlock.kind ||
+                prevBlock.prefix !== nextBlock.prefix ||
+                prevBlock.source !== nextBlock.source ||
+                (prevBlock.cont || '') !== (nextBlock.cont || '')
+              ));
+            if (blockChanged) {
               this.slots.delete(id);
             }
           }
@@ -808,6 +830,7 @@ export class ReplyTranslationController {
         this.notice = ev.error || ev.code || '';
       } else if (ev.type === 'done' || ev.type === 'error') {
         terminal = ev;
+        break;
       }
     }
     if (events.length > 0) {

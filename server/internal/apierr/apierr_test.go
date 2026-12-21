@@ -1171,3 +1171,14 @@ func TestAgyEligibilityRefusalLocalization(t *testing.T) {
 		}
 	}
 }
+
+func TestTerminalUnsupportedCall(t *testing.T) {
+	w := langWriter{httptest.NewRecorder(), "en"}
+	Call(w, &rpc.Error{Code: "unsupported", Message: "unsupported: messages only",
+		Data: json.RawMessage(`{"reason":"terminal_unsupported","retryable":false}`)})
+	var body map[string]any
+	if json.Unmarshal(w.Body.Bytes(), &body) != nil || w.Code != http.StatusConflict || body["code"] != "unsupported" ||
+		body["retryable"] != false || body["detail"] != "unsupported: messages only" || !strings.Contains(fmt.Sprint(body["error"]), "terminal") {
+		t.Fatalf("terminal refusal: %d %s", w.Code, w.Body)
+	}
+}

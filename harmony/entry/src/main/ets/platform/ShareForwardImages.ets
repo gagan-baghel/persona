@@ -16,7 +16,7 @@ export async function shareForwardImages(context:common.UIAbilityContext,ready:C
   for(const name of fileIo.listFileSync(dir)){
     if(!/^[a-f\d-]+-\d+\.png$/i.test(name))continue;
     const path=dir+'/'+name;
-    if(Date.now()-fileIo.statSync(path).mtime*1000>86400000)try{fileIo.unlinkSync(path);}catch(_){}
+    try{if(Date.now()-fileIo.statSync(path).mtime*1000>86400000)fileIo.unlinkSync(path);}catch(_){}
   }
   const width=1080,height=1552,margin=54,step=44;
   const canvas=new OffscreenCanvasRenderingContext2D(width,height,new RenderingContextSettings(true),LengthMetricsUnit.PX);
@@ -33,7 +33,7 @@ export async function shareForwardImages(context:common.UIAbilityContext,ready:C
       const f=fileIo.openSync(path,fileIo.OpenMode.CREATE|fileIo.OpenMode.WRITE_ONLY|fileIo.OpenMode.TRUNC);
       try{fileIo.writeSync(f.fd,png);}finally{fileIo.closeSync(f);}
       paths.push(path);
-    }finally{await packer.release();await pixels.release();}
+    }finally{try{await packer.release();}catch(_){}try{await pixels.release();}catch(_){}}
     reset();
   };
   const line=async(value:string):Promise<void>=>{
@@ -57,14 +57,24 @@ export async function shareForwardImages(context:common.UIAbilityContext,ready:C
       for(const photo of ready.images.filter(f=>f.item===Wire.text(ref,'msg'))){
         if(!valid())throw new Error('request_updated');
         const bytes=new util.Base64Helper().decodeSync(photo.data);
-        const input=image.createImageSource(bytes.buffer as ArrayBuffer);
-        const bitmap=await input.createPixelMap();
+        const raw=bytes.byteOffset===0 && bytes.byteLength===bytes.buffer.byteLength
+          ? bytes.buffer as ArrayBuffer
+          : bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength);
+        const input=image.createImageSource(raw);
+        let bitmap:image.PixelMap|undefined=undefined;
         try{
-          const info=await bitmap.getImageInfo(),scale=Math.min((width-2*margin)/info.size.width,(height-2*margin)/info.size.height,1);
-          const h=info.size.height*scale;
-          if(top+h>height-margin)await page();
-          canvas.drawImage(bitmap,margin,top,info.size.width*scale,h);top+=h+12;used=true;
-        }finally{await bitmap.release();await input.release();}
+          bitmap=await input.createPixelMap();
+          const info=await bitmap.getImageInfo();
+          if(info.size.width>0 && info.size.height>0){
+            const scale=Math.min((width-2*margin)/info.size.width,(height-2*margin)/info.size.height,1);
+            const h=info.size.height*scale;
+            if(top+h>height-margin)await page();
+            canvas.drawImage(bitmap,margin,top,info.size.width*scale,h);top+=h+12;used=true;
+          }
+        }finally{
+          if(bitmap){try{await bitmap.release();}catch(_){}}
+          try{await input.release();}catch(_){}
+        }
       }
       top+=24;
     }

@@ -418,7 +418,7 @@ func (s *Service) HandleBus(ctx context.Context, method string, decode func(any)
 		if err := decode(&p); err != nil {
 			return nil, err
 		}
-		return assistantwire.ExecutionPoolReleaseResult{Released: s.releaseStartedPoolSlot(ctx, p.ReservationID, p.MachineID, p.SessionID)}, nil
+		return assistantwire.ExecutionPoolReleaseResult{Released: s.releaseStartedPoolSlot(ctx, p.ReservationID, p.MachineID.String(), p.SessionID.String())}, nil
 	}
 	return nil, fmt.Errorf("unknown execution pool bus method %q", method)
 }

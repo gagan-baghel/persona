@@ -1,6 +1,7 @@
 package meetingroom
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -82,12 +83,17 @@ func TestAskCapacityAndBusy(t *testing.T) {
 		t.Fatal("running count")
 	}
 
-	// Capacity cap at 100 kept asks.
+	// Capacity cap at 100 kept asks. Settling each answer keeps the separate
+	// two-in-flight gate from stopping the fill at the third question.
 	b2 := newAskBook()
 	for i := 0; i < maxAsks; i++ {
 		ax, _ := ParseAsk(AskRequest{ID: uuidFor(i), Question: "q" + itoa(i)})
-		if _, _, _, err := b2.start(ax, now); err != nil {
+		_, ch, _, err := b2.start(ax, now)
+		if err != nil {
 			t.Fatalf("ask %d: %v", i, err)
+		}
+		if ch != nil {
+			b2.finish(ax.ID, ch)
 		}
 	}
 	extra, _ := ParseAsk(AskRequest{ID: "99999999-9999-4999-8999-999999999999", Question: "overflow"})
@@ -164,5 +170,63 @@ func TestAskAnswerAndFailGuards(t *testing.T) {
 	}
 	if a2.State != AskFailed || a2.Error != AskErrorModelTimeout {
 		t.Fatalf("fail state = %s %s", a2.State, a2.Error)
+	}
+}
+
+func TestAskLimitsAreScopedByRecording(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	b := newAskBook()
+	start := func(recordingID, id, question string) (chan struct{}, error) {
+		a, err := ParseAsk(AskRequest{ID: id, RecordingID: recordingID, Question: question})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, ch, _, err := b.start(a, now)
+		return ch, err
+	}
+
+	ch1, err := start("rec-a", "aaaaaaaa-0000-4000-8000-000000000001", "first")
+	if err != nil || ch1 == nil {
+		t.Fatalf("first: ch=%v err=%v", ch1, err)
+	}
+	ch2, err := start("rec-a", "aaaaaaaa-0000-4000-8000-000000000002", "second")
+	if err != nil || ch2 == nil {
+		t.Fatalf("second: ch=%v err=%v", ch2, err)
+	}
+	if _, err := start("rec-a", "aaaaaaaa-0000-4000-8000-000000000003", "third"); !errors.Is(err, ErrAskBusy) {
+		t.Fatalf("third same recording err = %v, want ErrAskBusy", err)
+	}
+	other, err := start("rec-b", "bbbbbbbb-0000-4000-8000-000000000001", "other meeting")
+	if err != nil || other == nil {
+		t.Fatalf("other recording must have its own concurrency budget: ch=%v err=%v", other, err)
+	}
+
+	b.finish("aaaaaaaa-0000-4000-8000-000000000001", ch1)
+	ch3, err := start("rec-a", "aaaaaaaa-0000-4000-8000-000000000003", "third")
+	if err != nil || ch3 == nil {
+		t.Fatalf("after one answer finished: ch=%v err=%v", ch3, err)
+	}
+	b.finish("aaaaaaaa-0000-4000-8000-000000000002", ch2)
+	b.finish("aaaaaaaa-0000-4000-8000-000000000003", ch3)
+	b.finish("bbbbbbbb-0000-4000-8000-000000000001", other)
+
+	// The 100-question ceiling is also per recording.
+	full := newAskBook()
+	for i := 0; i < maxAsks; i++ {
+		id := uuidFor(i)
+		a, _ := ParseAsk(AskRequest{ID: id, RecordingID: "rec-full", Question: "q" + itoa(i)})
+		_, ch, _, err := full.start(a, now)
+		if err != nil {
+			t.Fatalf("fill %d: %v", i, err)
+		}
+		full.finish(id, ch)
+	}
+	extra, _ := ParseAsk(AskRequest{ID: "99999999-9999-4999-8999-999999999999", RecordingID: "rec-full", Question: "overflow"})
+	if _, _, _, err := full.start(extra, now); !errors.Is(err, ErrAsksFull) {
+		t.Fatalf("full recording err = %v, want ErrAsksFull", err)
+	}
+	otherRecording, _ := ParseAsk(AskRequest{ID: "99999999-9999-4999-8999-999999999998", RecordingID: "rec-space", Question: "elsewhere"})
+	if _, _, created, err := full.start(otherRecording, now); err != nil || !created {
+		t.Fatalf("another recording must keep its own 100-ask budget: created=%v err=%v", created, err)
 	}
 }

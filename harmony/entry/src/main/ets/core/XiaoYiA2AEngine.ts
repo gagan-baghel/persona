@@ -245,30 +245,30 @@ export function classifyA2AIntent(prompt: string): A2AClassifiedIntent {
   const lowered = clean.toLowerCase();
 
   // Add to-do
-  const todoMatch = /^(?:add\s+(?:a\s+)?to-?do|new\s+to-?do|新建待办|记个待办|加个待办|添加待办|待办|ToDoを追加|タスクを追加)\s*[:：]?\s*(.+)$/i.exec(clean);
+  const todoMatch = /^(?:add\s+(?:a\s+)?to-?do|new\s+to-?do|新建待办|记个待办|加个待办|添加待办|待办|ToDoを追加|タスクを追加)\s*[:：]?\s*([\s\S]+)$/i.exec(clean);
   if (todoMatch && todoMatch[1].trim()) {
     return { kind: 'add_todo', arg: todoMatch[1].trim() };
   }
 
   // Log water
   if (/^(?:log\s+water|drink\s+water|记喝水|喝了一杯水|喝水|记录喝水|水分を記録)/i.test(clean)) {
-    const mlMatch = /(\d{1,4})\s*(?:ml|毫升|ミリリットル)?/i.exec(clean);
+    const mlMatch = /(-?\d+)\s*(?:ml|毫升|ミリリットル)?/i.exec(clean);
     const parsedMl = mlMatch ? Number(mlMatch[1]) : undefined;
-    const validMl = parsedMl !== undefined && parsedMl >= 1 && parsedMl <= 3000 ? parsedMl : undefined;
+    const validMl = parsedMl !== undefined && Number.isInteger(parsedMl) && parsedMl >= 1 && parsedMl <= 3000 ? parsedMl : undefined;
     return { kind: 'log_water', arg: '', amountMl: validMl };
   }
 
   // Knowledge search
-  const kbMatch = /^(?:search\s+(?:persona\s+)?knowledge|find\s+note|搜索知识库|查知识库|在知识库(?:里|中)?(?:搜索|查)|ナレッジ検索)\s*[:：]?\s*(.+)$/i.exec(clean);
+  const kbMatch = /^(?:search\s+(?:persona\s+)?knowledge|find\s+note|搜索知识库|查知识库|在知识库(?:里|中)?(?:搜索|查)|ナレッジ検索)\s*[:：]?\s*([\s\S]+)$/i.exec(clean);
   if (kbMatch && kbMatch[1].trim()) {
     return { kind: 'search_kb', arg: kbMatch[1].trim() };
   }
 
   // Dispatch to Agent
-  const agentMatch = /^(?:send\s+to\s+agent|ask\s+claude|have\s+(?:an\s+)?agent|让\s*agent\s*(?:去做)?|交给\s*agent|エージェントに依頼)\s*[:：]?\s*(.+)$/i.exec(clean);
+  const agentMatch = /^(?:send\s+to\s+agent|ask\s+claude|have\s+(?:an\s+)?agent|让\s*agent\s*(?:去做)?|交给\s*agent|エージェントに依頼)\s*[:：]?\s*([\s\S]+)$/i.exec(clean);
   if (agentMatch && agentMatch[1].trim()) {
     const rawArg = agentMatch[1].trim();
-    const scoped = /^on\s+([^:：\n]+?)\s*[:：]\s*(.+)$/i.exec(rawArg);
+    const scoped = /^on\s+([^:：\n]+?)\s*[:：]\s*([\s\S]+)$/i.exec(rawArg);
     if (scoped && scoped[1].trim() && scoped[2].trim()) {
       return { kind: 'send_agent', arg: scoped[2].trim(), machineName: scoped[1].trim() };
     }
@@ -276,23 +276,23 @@ export function classifyA2AIntent(prompt: string): A2AClassifiedIntent {
   }
 
   // Voice quick-capture into personal draft (match BEFORE generic todo capture; include empty directives)
-  const draftMatch = /^(?:(?:voice|quick)\s+(?:note|memo|capture)\s+(?:as\s+|to\s+)?draft|capture\s+(?:as\s+|to\s+)?draft|save\s+draft|语音速记(?:为|到)?草稿|速记(?:为|到)?草稿|记为草稿|下書きに保存|メモを下書き)(?:\s*[:：]\s*|\s+|$)(.*)$/i.exec(clean);
+  const draftMatch = /^(?:(?:voice|quick)\s+(?:note|memo|capture)\s+(?:as\s+|to\s+)?draft|capture\s+(?:as\s+|to\s+)?draft|save\s+draft|语音速记(?:为|到)?草稿|速记(?:为|到)?草稿|记为草稿|下書きに保存|メモを下書き)(?:\s*[:：]\s*|\s+|$)([\s\S]*)$/i.exec(clean);
   if (draftMatch) {
     return { kind: 'voice_capture', arg: (draftMatch[1] || '').trim(), captureTarget: 'draft' };
   }
 
   // Voice quick-capture into personal to-do
-  const voiceTodoMatch = /^(?:voice\s+(?:note|memo|capture)|quick\s+capture|语音速记|速记(?:待办)?|音声メモ)(?:\s*[:：]\s*|\s+)(.+)$/i.exec(clean);
+  const voiceTodoMatch = /^(?:voice\s+(?:note|memo|capture)|quick\s+capture|语音速记|速记(?:待办)?|音声メモ)(?:\s*[:：]\s*|\s+)([\s\S]+)$/i.exec(clean);
   if (voiceTodoMatch && voiceTodoMatch[1].trim()) {
     return { kind: 'voice_capture', arg: voiceTodoMatch[1].trim(), captureTarget: 'todo' };
   }
 
   // Manage meeting join/skip (strictly gated by lock-screen & module.recording)
-  const skipMeetingMatch = /^(?:skip\s+(?:next\s+)?meeting|跳过(?:下一场|这场)?会议|次の会議をスキップ)(?:\s*[:：]\s*|\s+|$)(.*)$/i.exec(clean);
+  const skipMeetingMatch = /^(?:skip\s+(?:next\s+)?meeting|跳过(?:下一场|这场)?会议|次の会議をスキップ)(?:\s*[:：]\s*|\s+|$)([\s\S]*)$/i.exec(clean);
   if (skipMeetingMatch) {
     return { kind: 'manage_meeting', arg: (skipMeetingMatch[1] || '').trim(), meetingAction: 'skip' };
   }
-  const joinMeetingMatch = /^(?:join\s+(?:next\s+)?meeting|加入(?:下一场|这场)?会议|参加(?:下一场|这场)?会议|次の会議に参加|入会(?=$|\s|[:：]))(?:\s*[:：]\s*|\s+|$)(.*)$/i.exec(clean);
+  const joinMeetingMatch = /^(?:join\s+(?:next\s+)?meeting|加入(?:下一场|这场)?会议|参加(?:下一场|这场)?会议|次の会議に参加|入会(?=$|\s|[:：]))(?:\s*[:：]\s*|\s+|$)([\s\S]*)$/i.exec(clean);
   if (joinMeetingMatch) {
     return { kind: 'manage_meeting', arg: (joinMeetingMatch[1] || '').trim(), meetingAction: 'join' };
   }
@@ -558,7 +558,7 @@ export class XiaoYiA2AEngine {
   private async handlePerceptionSuggest(req: A2ARequestSnapshot, sink: A2ATaskSink): Promise<void> {
     sink.updateStatus(req.taskId, A2ATaskState.WORKING);
     let status: XiaoYiStatusSummary | undefined = undefined;
-    let recordingAllowed: boolean = true;
+    let recordingAllowed: boolean = false;
     let authError = false;
 
     let timerId: number = -1;
@@ -573,9 +573,9 @@ export class XiaoYiA2AEngine {
       });
       const recWork = this.bridge.isRecordingAllowed
         ? this.bridge.isRecordingAllowed().then((allowed: boolean) => {
-            recordingAllowed = allowed;
+            recordingAllowed = allowed === true;
           }).catch(() => {
-            // Keep default when allowance cannot be read.
+            // Fail closed when recording allowance cannot be read.
           })
         : Promise.resolve();
       await Promise.race<void>([
@@ -822,7 +822,7 @@ export class XiaoYiA2AEngine {
       }
 
       if (intent.kind === 'start_recording') {
-        const allowed = this.bridge.isRecordingAllowed ? await this.bridge.isRecordingAllowed() : true;
+        const allowed = this.bridge.isRecordingAllowed ? await this.bridge.isRecordingAllowed() : false;
         if (handle.cancelled) return;
         if (!allowed) {
           const refusal = recordingModuleRefusalText(req.locale);
@@ -995,7 +995,7 @@ export class XiaoYiA2AEngine {
       }
 
       const artifactId = req.taskId + ':answer';
-      let emittedLen = 0;
+      let emittedText = '';
       let chunkCount = 0;
       let emittedFinalChunk = false;
 
@@ -1005,17 +1005,44 @@ export class XiaoYiA2AEngine {
         existingBinding ? existingBinding.machineId : '',
         (fullText: string, done: boolean) => {
           if (handle.cancelled) return;
-          const delta = fullText.length >= emittedLen ? fullText.slice(emittedLen) : '';
-          if (delta) {
-            emittedLen = fullText.length;
-            const slices = splitTextChunks(delta, MAX_CHUNK_CHARS);
+          const isPrefix = fullText.startsWith(emittedText);
+          if (isPrefix) {
+            const delta = fullText.slice(emittedText.length);
+            if (delta) {
+              emittedText = fullText;
+              const slices = splitTextChunks(delta, MAX_CHUNK_CHARS);
+              for (let i = 0; i < slices.length; i++) {
+                const isLast = done && i === slices.length - 1;
+                sink.addArtifact(req.taskId, {
+                  artifactId: artifactId,
+                  name: 'persona_answer',
+                  parts: [{ text: slices[i], mediaType: 'text/plain' }],
+                  append: chunkCount > 0,
+                  lastChunk: isLast
+                });
+                chunkCount++;
+                if (isLast) emittedFinalChunk = true;
+              }
+            } else if (done && chunkCount > 0 && !emittedFinalChunk) {
+              sink.addArtifact(req.taskId, {
+                artifactId: artifactId,
+                name: 'persona_answer',
+                parts: [{ text: '', mediaType: 'text/plain' }],
+                append: true,
+                lastChunk: true
+              });
+              emittedFinalChunk = true;
+            }
+          } else if (fullText) {
+            emittedText = fullText;
+            const slices = splitTextChunks(fullText, MAX_CHUNK_CHARS);
             for (let i = 0; i < slices.length; i++) {
               const isLast = done && i === slices.length - 1;
               sink.addArtifact(req.taskId, {
                 artifactId: artifactId,
                 name: 'persona_answer',
                 parts: [{ text: slices[i], mediaType: 'text/plain' }],
-                append: chunkCount > 0,
+                append: i > 0,
                 lastChunk: isLast
               });
               chunkCount++;
@@ -1043,10 +1070,25 @@ export class XiaoYiA2AEngine {
       handle.machineId = askResult.machineId;
       handle.sessionId = askResult.sessionId;
       if (req.contextId && askResult.machineId && askResult.sessionId) {
-        await this.bridge.setContextConversation(req.contextId, askResult.machineId, askResult.sessionId);
+        try {
+          await this.bridge.setContextConversation(req.contextId, askResult.machineId, askResult.sessionId);
+        } catch (_) {
+          // Best-effort context binding persistence; never drop a completed answer.
+        }
+        if (handle.cancelled) return;
       }
 
       if (askResult.askUserPrompt) {
+        if (chunkCount > 0 && !emittedFinalChunk) {
+          sink.addArtifact(req.taskId, {
+            artifactId: artifactId,
+            name: 'persona_answer',
+            parts: [{ text: '', mediaType: 'text/plain' }],
+            append: true,
+            lastChunk: true
+          });
+          emittedFinalChunk = true;
+        }
         const extras: Record<string, Object> = {};
         extras['prompt'] = askResult.askUserPrompt;
         sink.addArtifact(req.taskId, {
@@ -1075,17 +1117,37 @@ export class XiaoYiA2AEngine {
           });
         }
       } else if (!emittedFinalChunk) {
-        const remaining = askResult.answer && askResult.answer.length > emittedLen
-          ? askResult.answer.slice(emittedLen)
-          : '';
-        if (remaining) {
-          const slices = splitTextChunks(remaining, MAX_CHUNK_CHARS);
+        const finalAnswer = askResult.answer || '';
+        if (finalAnswer && finalAnswer.startsWith(emittedText)) {
+          const remaining = finalAnswer.slice(emittedText.length);
+          if (remaining) {
+            const slices = splitTextChunks(remaining, MAX_CHUNK_CHARS);
+            for (let i = 0; i < slices.length; i++) {
+              sink.addArtifact(req.taskId, {
+                artifactId: artifactId,
+                name: 'persona_answer',
+                parts: [{ text: slices[i], mediaType: 'text/plain' }],
+                append: true,
+                lastChunk: i === slices.length - 1
+              });
+            }
+          } else {
+            sink.addArtifact(req.taskId, {
+              artifactId: artifactId,
+              name: 'persona_answer',
+              parts: [{ text: '', mediaType: 'text/plain' }],
+              append: true,
+              lastChunk: true
+            });
+          }
+        } else if (finalAnswer) {
+          const slices = splitTextChunks(finalAnswer, MAX_CHUNK_CHARS);
           for (let i = 0; i < slices.length; i++) {
             sink.addArtifact(req.taskId, {
               artifactId: artifactId,
               name: 'persona_answer',
               parts: [{ text: slices[i], mediaType: 'text/plain' }],
-              append: true,
+              append: i > 0,
               lastChunk: i === slices.length - 1
             });
           }

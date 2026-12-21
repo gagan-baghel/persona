@@ -2,6 +2,7 @@ package meetingroom
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -175,5 +176,20 @@ func TestHandoffTextRendering(t *testing.T) {
 	def := BuildHandoffText(HandoffText{Title: "T"})
 	if !strings.Contains(def, "Read this meeting and tell me") {
 		t.Fatal("default handoff text")
+	}
+}
+
+func TestParseHandoffRejectsOverlongText(t *testing.T) {
+	atLimit := strings.Repeat("界", maxHandoffTextRunes)
+	in, err := ParseHandoff(handoffInput{Machine: "m", Session: "s", Text: atLimit})
+	if err != nil {
+		t.Fatalf("exactly at limit: %v", err)
+	}
+	if in.Text != atLimit {
+		t.Fatal("text at the limit must be preserved")
+	}
+	over := atLimit + "界"
+	if _, err := ParseHandoff(handoffInput{Machine: "m", Session: "s", Text: over}); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("overlong error = %v, want ErrInvalidRequest (400)", err)
 	}
 }

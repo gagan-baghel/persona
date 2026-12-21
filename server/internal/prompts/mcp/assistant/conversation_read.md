@@ -1,4 +1,4 @@
-Read by id or 8-char prefix. 2 turns (max 10). Page by offset.{{template "shared/mcp_language" .}}
+Read or search.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -20,6 +20,12 @@ Read by id or 8-char prefix. 2 turns (max 10). Page by offset.{{template "shared
     },
     "include_segments": {
       "type": "boolean"
+    },
+    "segment": {
+      "type": "string"
+    },
+    "query": {
+      "type": "string"
     },
     "max_bytes": {
       "type": "integer"
