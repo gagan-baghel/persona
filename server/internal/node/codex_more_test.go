@@ -34,7 +34,9 @@ func TestCodexRemoteSharedNotifications(t *testing.T) {
 		{"thread/queue/changed", "", nil},
 		{"item/plan/delta", `,"itemId":"plan1","delta":"Plan"`, func(th remoteThread) bool { return th.partial == "Plan" }},
 		{"item/plan/delta", `,"itemId":"plan1","delta":" text"`, func(th remoteThread) bool { return th.partial == "Plan text" }},
-		{"turn/plan/updated", `,"plan":[{"step":"Verify","status":"inProgress"}]`, nil},
+		{"turn/plan/updated", `,"turnId":"t1","plan":[{"step":"Run tests","status":"inProgress"}]`, func(th remoteThread) bool {
+			return th.checklist.plan != nil && th.checklist.plan.Current == "Run tests"
+		}},
 		{"thread/closed", "", func(th remoteThread) bool {
 			return th.status == proto.StatusDone && th.turn == "" && th.partial == "" && th.buffer == nil
 		}},

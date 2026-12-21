@@ -307,6 +307,9 @@ var egoProbe struct {
 // returned value with the machine-wide screen/peripheral fields (ScreenSharing, displays, screen video/input, phone
 // screen) and the Checked timestamp, because those probes are shared with the Cua/computer status and stay in core.
 func Status(ctx context.Context) proto.Browser {
+	if browserOS == "linux" {
+		return cdpStatus(ctx)
+	}
 	b := proto.Browser{}
 	app := egoApp()
 	if app != "" {
@@ -570,6 +573,9 @@ const browserMost = 60000
 // with `task` and `page` (its tab p1) at hand; look takes the page's snapshot instead. A screenshot of the page comes
 // back beside the output.
 func browserCall(ctx context.Context, params json.RawMessage) (*proto.ComputerResult, error) {
+	if browserOS == "linux" {
+		return cdpBrowserCall(ctx, params)
+	}
 	var p struct {
 		Session    string `json:"session"`
 		Script     string `json:"script"`

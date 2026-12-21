@@ -208,6 +208,176 @@ func TestAllEndpointsMethodAndWire(t *testing.T) {
 	}
 }
 
+// putRecording sends one authenticated whole-state PUT for id.
+func putRecording(t *testing.T, h http.Handler, id string, req putRequest) {
+	t.Helper()
+	if req.Capture == nil {
+		req.Capture = &captureWire{Kind: KindLark}
+	}
+	rec := doJSON(t, h, http.MethodPut, "/capture/recordings/"+id, testToken, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT %s status %d body=%s", id, rec.Code, rec.Body.String())
+	}
+}
+
+// activeListed checks both active projections for id.
+func activeListed(t *testing.T, s *Service, h http.Handler, id string) (inSnapshot, inHTTP bool) {
+	t.Helper()
+	for _, got := range s.SnapshotActive(KindLark) {
+		if got == id {
+			inSnapshot = true
+			break
+		}
+	}
+	rec := doJSON(t, h, http.MethodGet, "/capture/active?kind=lark", testToken, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("active status %d body=%s", rec.Code, rec.Body.String())
+	}
+	var active activeResponse
+	decodeBody(t, rec, &active)
+	for _, got := range active.Active {
+		if got.ID == id {
+			inHTTP = true
+			break
+		}
+	}
+	return inSnapshot, inHTTP
+}
+
+func TestActiveSkipsTerminalRecordings(t *testing.T) {
+	s, _, _ := newTestService(t)
+	h := s.Handler()
+
+	putRecording(t, h, "rec-live", putRequest{Title: "live"})
+	putRecording(t, h, "rec-stopped", putRequest{Title: "stopped"})
+	rec := doJSON(t, h, http.MethodPost, "/capture/recordings/rec-stopped/stop", testToken, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stop status %d body=%s", rec.Code, rec.Body.String())
+	}
+	putRecording(t, h, "rec-complete", putRequest{Complete: true})
+	endedAt := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	putRecording(t, h, "rec-ended", putRequest{EndedAt: &endedAt})
+
+	// handleStop also sets complete and endedAt, so pin the stopped-only
+	// clause independently to keep each terminal condition covered.
+	s.recMu.Lock()
+	st := s.getLocked("rec-stopped-only", true, time.Now().UTC())
+	st.capture.Kind = KindLark
+	st.stopped = true
+	s.recMu.Unlock()
+
+	ids := []string{"rec-live", "rec-stopped", "rec-stopped-only", "rec-complete", "rec-ended"}
+	for _, id := range ids {
+		release, err := s.admit(KindLark, id)
+		if err != nil {
+			t.Fatalf("admit %s: %v", id, err)
+		}
+		t.Cleanup(release)
+	}
+	if got := s.SnapshotActive(KindLark); len(got) != 1 || got[0] != "rec-live" {
+		t.Fatalf("SnapshotActive = %v, want [rec-live]", got)
+	}
+
+	rec = doJSON(t, h, http.MethodGet, "/capture/active?kind=lark", testToken, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("active status %d body=%s", rec.Code, rec.Body.String())
+	}
+	var active activeResponse
+	decodeBody(t, rec, &active)
+	if len(active.Active) != 1 || active.Active[0].ID != "rec-live" {
+		t.Fatalf("active = %+v, want only rec-live", active.Active)
+	}
+
+	rec = doJSON(t, h, http.MethodGet, "/capture/active?kind=other", testToken, nil)
+	decodeBody(t, rec, &active)
+	if len(active.Active) != 0 {
+		t.Fatalf("kind filter leaked terminal records: %+v", active.Active)
+	}
+}
+
+func TestPutWholeStateReopensEndedRecordingUnlessStopped(t *testing.T) {
+	t.Run("ended recording reopens", func(t *testing.T) {
+		s, _, _ := newTestService(t)
+		h := s.Handler()
+		const id = "rec-reopen"
+		release, err := s.admit(KindLark, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(release)
+
+		endedAt := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+		putRecording(t, h, id, putRequest{Complete: true, EndedAt: &endedAt})
+		if inSnapshot, inHTTP := activeListed(t, s, h, id); inSnapshot || inHTTP {
+			t.Fatalf("ended recording listed before reopen: snapshot=%v http=%v", inSnapshot, inHTTP)
+		}
+
+		// A later whole-state retry from the re-invited session has no end and
+		// is not complete, so it must clear the previous terminal timestamp.
+		putRecording(t, h, id, putRequest{Complete: false})
+		s.recMu.RLock()
+		st := s.recs[id]
+		endedCleared := st.endedAt.IsZero()
+		complete := st.complete
+		s.recMu.RUnlock()
+		if !endedCleared || complete {
+			t.Fatalf("reopen state: endedAt zero=%v complete=%v, want true/false", endedCleared, complete)
+		}
+		if inSnapshot, inHTTP := activeListed(t, s, h, id); !inSnapshot || !inHTTP {
+			t.Fatalf("reopened recording missing: snapshot=%v http=%v", inSnapshot, inHTTP)
+		}
+	})
+
+	t.Run("stopped recording stays terminal", func(t *testing.T) {
+		s, _, docs := newTestService(t)
+		h := s.Handler()
+		const id = "rec-stopped-late-put"
+		release, err := s.admit(KindLark, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(release)
+
+		putRecording(t, h, id, putRequest{})
+		rec := doJSON(t, h, http.MethodPost, "/capture/recordings/"+id+"/stop", testToken, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("stop status %d body=%s", rec.Code, rec.Body.String())
+		}
+		s.recMu.RLock()
+		wantEnded := s.recs[id].endedAt
+		s.recMu.RUnlock()
+
+		// Late recorder traffic cannot undo the hub stop or clear its end.
+		putRecording(t, h, id, putRequest{Complete: false})
+		s.recMu.RLock()
+		st := s.recs[id]
+		stopped, complete := st.stopped, st.complete
+		endedPreserved := st.endedAt.Equal(wantEnded)
+		s.recMu.RUnlock()
+		if !stopped || !complete || !endedPreserved {
+			t.Fatalf("stopped state after late PUT: stopped=%v complete=%v endedAt preserved=%v",
+				stopped, complete, endedPreserved)
+		}
+		if inSnapshot, inHTTP := activeListed(t, s, h, id); inSnapshot || inHTTP {
+			t.Fatalf("stopped recording relisted after late PUT: snapshot=%v http=%v", inSnapshot, inHTTP)
+		}
+		if len(docs.puts) == 0 {
+			t.Fatal("missing persisted PUT")
+		}
+		persisted := docs.puts[len(docs.puts)-1]
+		if !persisted.Complete {
+			t.Fatal("late PUT persisted complete=false for a stopped recording")
+		}
+		if wantEnded.IsZero() {
+			if !persisted.EndedAt.IsZero() {
+				t.Fatalf("persisted endedAt=%v, want zero", persisted.EndedAt)
+			}
+		} else if !persisted.EndedAt.Equal(wantEnded) {
+			t.Fatalf("persisted endedAt=%v, want %v", persisted.EndedAt, wantEnded)
+		}
+	})
+}
+
 func TestStopMissingReturnsNotFound(t *testing.T) {
 	s, _, _ := newTestService(t)
 	rec := doJSON(t, s.Handler(), http.MethodPost, "/capture/recordings/missing/stop", testToken, nil)

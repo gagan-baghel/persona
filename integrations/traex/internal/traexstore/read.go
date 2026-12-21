@@ -96,21 +96,19 @@ func assistantPreview(ev *rollout.Event) string {
 		return ""
 	}
 	if ev.Item != nil {
-		it := ev.Item
-		if it.Status == "in_progress" || it.Status == "inProgress" {
-			return ""
+		if t := itemAssistantPreview(ev.Item, ev.PayloadType); t != "" {
+			return t
 		}
-		switch it.Type {
-		case "AgentMessage", "agentMessage", rollout.PayloadAgentMessage:
-			if t := previewItemText(it); strings.TrimSpace(t) != "" {
-				return t
+	}
+	if ev.HistoryMutation != nil {
+		last := ""
+		for _, dc := range ev.HistoryMutation.DisplayCompletions {
+			if t := itemAssistantPreview(dc.Item, ""); t != "" {
+				last = t
 			}
-		case rollout.PayloadMessage, "":
-			if it.Role == "assistant" || ev.PayloadType == rollout.PayloadAgentMessage {
-				if t := previewItemText(it); strings.TrimSpace(t) != "" {
-					return t
-				}
-			}
+		}
+		if last != "" {
+			return last
 		}
 	}
 	if ev.Message != nil {
@@ -121,6 +119,25 @@ func assistantPreview(ev *rollout.Event) string {
 			}
 			if strings.TrimSpace(ev.Message.LastAgentMessage) != "" {
 				return ev.Message.LastAgentMessage
+			}
+		}
+	}
+	return ""
+}
+
+func itemAssistantPreview(it *rollout.Item, payloadType string) string {
+	if it == nil || it.Status == "in_progress" || it.Status == "inProgress" {
+		return ""
+	}
+	switch it.Type {
+	case "AgentMessage", "agentMessage", rollout.PayloadAgentMessage:
+		if t := previewItemText(it); strings.TrimSpace(t) != "" {
+			return t
+		}
+	case rollout.PayloadMessage, "":
+		if it.Role == "assistant" || payloadType == rollout.PayloadAgentMessage {
+			if t := previewItemText(it); strings.TrimSpace(t) != "" {
+				return t
 			}
 		}
 	}

@@ -217,3 +217,61 @@ test('connect tears down and reconnects immediately when sending hello returns f
   assert.equal(closeCalls, 1)
   assert.equal(outcome.info.serverId, 's-after-hello-fail')
 })
+
+test('connect and stop clear stale lastError so subsequent reconnect failures are reported and logged', async (t) => {
+  const home = fakeHome(t)
+  const logs = []
+  let attempt = 0
+  let resolveDone
+  const done = new Promise((resolve) => { resolveDone = resolve })
+  const client = new PaseoClient({
+    home,
+    retryMin: 10,
+    retryMax: 20,
+    pingEvery: 60_000,
+    silentFor: 120_000,
+    log: (msg) => { logs.push(msg) },
+    dial: async () => {
+      attempt++
+      const ws = fakeWs()
+      if (attempt === 1) {
+        setImmediate(() => {
+          ws.emit('message', JSON.stringify({ type: 'hello.rejected', reason: 'invalid_token' }))
+          ws.emit('close', 4401, 'invalid_token')
+        })
+      } else if (attempt === 2) {
+        setImmediate(() => {
+          ws.emit('close', 1006, '')
+        })
+      } else if (attempt === 3) {
+        setImmediate(() => {
+          ws.emit('close', 4003, 'password_changed')
+          resolveDone()
+        })
+      }
+      return ws
+    },
+  })
+  t.after(() => client.stop())
+
+  client.start()
+  let timer
+  await Promise.race([
+    done,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('timed out waiting for reconnect attempts')), 500)
+      timer.unref?.()
+    }),
+  ]).finally(() => clearTimeout(timer))
+
+  assert.equal(attempt, 3)
+  assert.equal(client.lastError, 'Paseo refused the connection (4003 password_changed)')
+  assert.deepEqual(logs, [
+    'paseo: Paseo refused the connection (invalid_token); trying again',
+    'paseo: the connection to Paseo dropped (1006); trying again',
+    'paseo: Paseo refused the connection (4003 password_changed); trying again',
+  ])
+
+  client.stop()
+  assert.equal(client.lastError, '')
+})

@@ -45,6 +45,60 @@ func (s inputStore) LogicalConversation(context.Context, string, string) (*db.Lo
 	return s.conv, nil
 }
 
+type conversationReadHost struct{ fakeHost }
+
+func (conversationReadHost) LogicalConversation(ctx context.Context, st ports.LogicalConversationStore, machine, session string) (*db.LogicalConversation, error) {
+	if machine != "origin" || session != "logical" {
+		return nil, errors.New("unexpected logical conversation")
+	}
+	return st.LogicalConversation(ctx, machine, session)
+}
+
+func TestReadConversationSegments(t *testing.T) {
+	base := platformtest.NewBase(t)
+	s := New(conversationReadHost{fakeHost{base}}, nil)
+	c := proto.Session{MachineID: "origin", SessionID: "logical", Agent: "codex"}
+	base.HandleCalls(func(_ context.Context, machine, method string, params any) (any, error) {
+		p := params.(map[string]any)
+		if machine != c.MachineID || method != assistantwire.DeviceSessionItems || p["session_id"] != c.SessionID || p["turns"] != 2 || p["lazy_images"] != true {
+			t.Fatalf("transcript request: %s %s %v", machine, method, p)
+		}
+		return json.RawMessage(`{"items":[{"text":"answer"}]}`), nil
+	})
+	store := &struct {
+		*platformtest.MemStore
+		ports.LogicalConversationStore
+	}{base.MemStore(), unreadStore{}}
+	base.SetStore(store)
+	read := func(include bool, want string) {
+		t.Helper()
+		items, notice, got, err := s.ReadConversation(t.Context(), c, 0, include, "", "")
+		if err != nil || len(items) != 1 || items[0].Text != "answer" || got != want || notice != "" {
+			t.Fatalf("items=%v notice=%q segments=%q err=%v, want %q", items, notice, got, err, want)
+		}
+	}
+	read(false, "")
+	if _, _, got, err := s.ReadConversation(t.Context(), c, 0, true, "", ""); !errors.Is(err, errStoreRead) || got != "" {
+		t.Fatalf("store error replaced with a synthetic segment: %q, %v", got, err)
+	}
+	store.LogicalConversationStore = inputStore{}
+	read(true, "\n\n"+`{"segments":[{"ordinal":1,"state":"active","machine_id":"origin","session_id":"logical","engine":"codex"}]}`)
+
+	conv := &db.LogicalConversation{Epoch: 7, Segments: []logwire.Segment{
+		{Ordinal: 2, State: "active", MachineID: "other", SessionID: "next", Engine: "codex", Launcher: "work", Model: "large"},
+		{Ordinal: 1, State: "retired", MachineID: "origin", SessionID: "first", Engine: "claude", SourceHistory: "private"},
+	}}
+	store.LogicalConversationStore = inputStore{conv: conv}
+	const segments = `"segments":[{"ordinal":1,"state":"retired","machine_id":"origin","session_id":"first","engine":"claude"},` +
+		`{"ordinal":2,"state":"active","machine_id":"other","session_id":"next","engine":"codex","launcher":"work","model":"large"}]}`
+	read(true, "\n\n"+`{"epoch":7,`+segments)
+	conv.ClearFloorOrdinal = 2
+	read(true, "\n\n"+`{"epoch":7,"clear_floor_ordinal":2,`+segments)
+	if conv.Segments[0].Ordinal != 2 {
+		t.Fatal("read reordered the store's segments")
+	}
+}
+
 type frozenInputHost struct {
 	fakeHost
 	t *testing.T

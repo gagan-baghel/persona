@@ -54,6 +54,7 @@ type regReq struct {
 
 type holdReq struct {
 	hold bool
+	kind string
 	done chan error
 }
 
@@ -511,7 +512,7 @@ func (e *edge) switchTo(r switchReq) error {
 
 // unconfirmed restores the preceding build unless the serving candidate has committed.
 func (e *edge) unconfirmed() error {
-	build := e.confirmBuild
+	build, gen := e.confirmBuild, e.confirmHandoverGen
 	e.clearConfirm()
 	if e.ctx.Err() != nil || e.o.RestoreUpdate == nil {
 		return nil
@@ -530,8 +531,6 @@ func (e *edge) unconfirmed() error {
 	}
 	e.o.Logf("hub edge: the update to build %d was not confirmed within %s: going back", build, e.o.ConfirmWait)
 	e.retry, e.retryBinary, e.failures = nil, "", 0
-	gen := e.confirmHandoverGen
-	e.confirmHandoverGen = 0
 	e.setRollbackWithHandover(binary, e.previousBuild, gen)
 	return e.restart(binary)
 }
@@ -733,8 +732,11 @@ func (e *edge) handleExtEvent(ev extEvent) error {
 
 func (e *edge) handleHold(h holdReq) error {
 	// An external deploy stops its old container after Hold and before
-	// SwitchSlot. Check the serving slot while it can still answer.
-	if old := e.current(); h.hold && e.o.ExternalSlots && old != nil {
+	// SwitchSlot. Check the serving slot while it can still answer, except for
+	// an explicit deployment: like the later switch phases, it may interrupt
+	// work owned by the retiring slot. Planned and legacy holds send no
+	// KindDeploy and keep the conservative idle gate.
+	if old := e.current(); h.hold && e.o.ExternalSlots && old != nil && h.kind != KindDeploy {
 		if err := e.checkIdle(old); err != nil {
 			return err
 		}

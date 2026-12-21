@@ -206,4 +206,44 @@ func TestPageRoutinePendingStartWithPriorAndSupersedingDurableRuns(t *testing.T)
 			})
 		}
 	})
+
+	t.Run("fresh_retry_within_15m_not_superseded_by_earlier_failed_attempt", func(t *testing.T) {
+		ctx := context.Background()
+		c, h, _ := newPendingGrantTestFixture(t, routine, pageID)
+		now := time.Now().UTC()
+		origAt := now.Add(-5 * time.Minute)
+		failedAt := origAt.Add(2 * time.Second)
+
+		sc, err := h.sched.LockedSchedule(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sc.Tasks = []schedule.Task{{
+			ID: routine, Title: "Daily", Prompt: "Refresh.", Repeat: schedule.RepeatDaily,
+			Time: "09:00", Enabled: true, PageID: pageID, FreshEachRun: true,
+			RunMachineID: "server", RunSessionID: "sess-failed", LastSessionID: "sess-failed", LastRun: origAt,
+		}}
+		sc.Runs = []schedule.ScheduleRun{{
+			ID: "run_failed", Kind: "routine", RefID: routine, At: failedAt, Of: origAt,
+			Status: schedule.RunFailed, MachineID: "server", SessionID: "sess-failed", Conversation: "new",
+		}}
+		sc.Mu.Unlock()
+
+		startID := c.Begin(ctx, "server", routine, routine, "")
+		if startID == "" {
+			t.Fatal("Begin returned empty start id")
+		}
+		if err := c.Bind(ctx, startID, "server", "sess-retry"); err != nil {
+			t.Fatalf("Bind: %v", err)
+		}
+
+		// The fresh retry must be authorized despite the earlier failed attempt having At > task.LastRun.
+		if _, _, _, _, err := c.Grant(ctx, "server", "sess-retry", routine, pageID, "patch", pageID, false); err != nil {
+			t.Fatalf("Grant(sess-retry) = %v, want nil", err)
+		}
+		// The earlier failed attempt must still be denied while the retry is pending.
+		if _, _, _, _, err := c.Grant(ctx, "server", "sess-failed", routine, pageID, "", "", true); err == nil || !strings.Contains(err.Error(), "not_current_run") {
+			t.Fatalf("Grant(sess-failed) = %v, want not_current_run", err)
+		}
+	})
 }

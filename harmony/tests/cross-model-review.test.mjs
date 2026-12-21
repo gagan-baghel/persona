@@ -1284,7 +1284,7 @@ test('UI components satisfy ArkTS strict typing, anti-rubber-stamp, role gating,
   const menuStateSrc = readEts('models/SessionReviewMenuState.ets');
   const interactionFormSrc = readEts('components/InteractionDecisionForm.ets');
   const todoFormSrc = readEts('components/PhoneTodoDetailForm.ets');
-  const assistantCardsSrc = readEts('components/AssistantCards.ets');
+  const assistantCardsSrc = readEts('components/AssistantCards.ets') + '\n' + readEts('components/AssistantPlanCard.ets');
   const todoPageSrc = readEts('components/TodoWorkspacePage.ets');
   const coreTasksSrc = readEts('components/CoreTasksView.ets');
   const conversationSrc = readEts('components/Conversation.ets');

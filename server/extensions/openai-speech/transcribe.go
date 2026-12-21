@@ -377,24 +377,36 @@ func (j *transcriptionJob) onAudio(raw []byte) {
 	}
 }
 
+func (j *transcriptionJob) trimLiveSilence() {
+	if len(j.buf) > j.preRollBytes {
+		drop := (len(j.buf) - j.preRollBytes) &^ 1
+		j.buf = append(j.buf[:0:0], j.buf[drop:]...)
+		j.bufStart += int64(drop / 2)
+	}
+	if j.inPos-j.lastAck >= ackEverySamples {
+		j.lastAck = j.inPos
+		j.enqueue(workItem{kind: workAck, at: samplesToSec(j.inPos)})
+	}
+}
+
 func (j *transcriptionJob) stepLive(quietSamples int64) {
 	if j.vad.utterSpeech == 0 {
 		// Pure silence before speech onset: retain only preRollBytes so Whisper never
 		// receives long silent stretches and live ack keeps advancing.
-		if len(j.buf) > j.preRollBytes {
-			drop := (len(j.buf) - j.preRollBytes) &^ 1
-			j.buf = append(j.buf[:0:0], j.buf[drop:]...)
-			j.bufStart += int64(drop / 2)
-		}
-		if j.inPos-j.lastAck >= ackEverySamples {
-			j.lastAck = j.inPos
-			j.enqueue(workItem{kind: workAck, at: samplesToSec(j.inPos)})
-		}
+		j.trimLiveSilence()
+		return
+	}
+
+	minSpeechSamples := durationToSamples(minLiveSpeech)
+	if j.vad.utterSpeech < minSpeechSamples && quietSamples >= j.vadSilenceSamples {
+		// Brief non-speech transient (click/tap/cough) followed by a full pause:
+		// discard it instead of buffering silence until live_window_s expires.
+		j.vad.clearUtterance()
+		j.trimLiveSilence()
 		return
 	}
 
 	bufSamples := int64(len(j.buf) / 2)
-	minSpeechSamples := durationToSamples(minLiveSpeech)
 	shouldSplit := bufSamples >= j.liveWindowSamples ||
 		(j.vad.utterSpeech >= minSpeechSamples && quietSamples >= j.vadSilenceSamples)
 	if shouldSplit {

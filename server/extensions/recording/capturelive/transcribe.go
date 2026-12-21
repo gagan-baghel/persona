@@ -201,11 +201,11 @@ func (s *Service) broadcast(id string, ev feedEvent) {
 	}
 	s.feedMu.Unlock()
 	for _, f := range feeds {
-		_ = f.writeEvent(ev)
+		// Fan-out writes must not emit to the sink per connection; the single
+		// emit below reports this event once for the whole broadcast.
+		_ = f.writeJSONFrame(ev)
 	}
-	if s.eventSink != nil {
-		s.eventSink(id, ev)
-	}
+	s.emitEventSink(id, ev)
 }
 
 // encodeTimeline is a small helper used by tests and future timeline apply.

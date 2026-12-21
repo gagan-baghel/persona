@@ -752,4 +752,68 @@ func TestBotmuxStaleDashboardDoesNotPoisonLiveCapsOrBackoff(t *testing.T) {
 			t.Fatalf("stale transport error poisoned global turnsBackoffUntil=%v", globalBackoff)
 		}
 	})
+
+	t.Run("sessionTurns_stale_dashboard_lookup_failure_does_not_backoff_live_dashboard", func(t *testing.T) {
+		liveSrv := newFakeBotmuxTurnsServer(t)
+		liveSrv.token = "tok-live"
+		liveTurn := transcript.BotmuxTurn{TurnID: "live-1", Seq: 1}
+
+		h := newHost("", nil)
+		h.SetOwner(bmxOwner)
+		h.run = func(_ context.Context, _ ...string) ([]byte, error) {
+			switchToLive(h, liveSrv, liveTurn)
+			return nil, errors.New("stale dashboard lookup failed")
+		}
+
+		got, _ := h.SessionTurns(ctx, bmxSIDa)
+		if len(got) != 1 || got[0].TurnID != liveTurn.TurnID {
+			t.Fatalf("stale dashboard lookup failure lost live cached turns: %+v", got)
+		}
+		h.mu.Lock()
+		globalBackoff := h.turnsBackoffUntil
+		h.mu.Unlock()
+		if !globalBackoff.IsZero() {
+			t.Fatalf("stale dashboard lookup failure poisoned global turnsBackoffUntil=%v", globalBackoff)
+		}
+	})
+
+	t.Run("sessionTurns_stale_auth_refresh_lookup_failure_does_not_backoff_live_dashboard", func(t *testing.T) {
+		oldSrv := newFakeBotmuxTurnsServer(t)
+		oldSrv.turnsStatus = http.StatusUnauthorized
+		liveSrv := newFakeBotmuxTurnsServer(t)
+		liveSrv.token = "tok-live"
+		liveTurn := transcript.BotmuxTurn{TurnID: "live-1", Seq: 1}
+
+		h := oldSrv.makeHost("")
+		h.base, h.token = oldSrv.srv.URL, oldSrv.token
+		h.run = func(_ context.Context, _ ...string) ([]byte, error) {
+			switchToLive(h, liveSrv, liveTurn)
+			return nil, errors.New("stale dashboard refresh failed")
+		}
+
+		got, _ := h.SessionTurns(ctx, bmxSIDa)
+		if len(got) != 1 || got[0].TurnID != liveTurn.TurnID {
+			t.Fatalf("stale auth refresh lookup failure lost live cached turns: %+v", got)
+		}
+		h.mu.Lock()
+		globalBackoff := h.turnsBackoffUntil
+		h.mu.Unlock()
+		if !globalBackoff.IsZero() {
+			t.Fatalf("stale auth refresh lookup failure poisoned global turnsBackoffUntil=%v", globalBackoff)
+		}
+	})
+
+	t.Run("sessionTurns_cold_dashboard_lookup_failure_still_backs_off", func(t *testing.T) {
+		h := newHost("", nil)
+		h.run = func(_ context.Context, _ ...string) ([]byte, error) {
+			return nil, errors.New("botmux not running")
+		}
+		_, _ = h.SessionTurns(ctx, bmxSIDa)
+		h.mu.Lock()
+		globalBackoff := h.turnsBackoffUntil
+		h.mu.Unlock()
+		if globalBackoff.IsZero() {
+			t.Fatal("cold dashboard lookup failure with unchanged empty state did not set turnsBackoffUntil")
+		}
+	})
 }

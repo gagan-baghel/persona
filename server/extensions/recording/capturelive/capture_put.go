@@ -44,11 +44,30 @@ func (s *Service) handlePut(w http.ResponseWriter, r *http.Request, id string) {
 	if !req.StartedAt.IsZero() {
 		st.startedAt = req.StartedAt.UTC()
 	}
-	if req.EndedAt != nil {
-		st.endedAt = req.EndedAt.UTC()
+	if st.stopped {
+		// A hub stop is terminal. Mirror the Core stoppedUpload rule: a late
+		// recorder upload cannot mark the recording incomplete or erase its
+		// end timestamp. Normalize req too, because persistPut stores it after
+		// the projection lock is released.
+		st.complete = true
+		req.Complete = true
+		if req.EndedAt != nil {
+			st.endedAt = req.EndedAt.UTC()
+		} else if !st.endedAt.IsZero() {
+			endedAt := st.endedAt
+			req.EndedAt = &endedAt
+		}
+	} else {
+		// Every non-stopped PUT is a whole-state upload: a nil ended_at clears
+		// a previous end so a re-invited/retrying session becomes active again.
+		if req.EndedAt != nil {
+			st.endedAt = req.EndedAt.UTC()
+		} else {
+			st.endedAt = time.Time{}
+		}
+		st.complete = req.Complete
 	}
 	st.duration = req.Duration
-	st.complete = req.Complete
 	st.attendance = req.Attendance
 	if req.Capture != nil {
 		st.capture = *req.Capture

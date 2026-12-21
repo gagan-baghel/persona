@@ -40,6 +40,26 @@ type codexClaim struct {
 	live    bool
 }
 
+func (n *Node) runtimeCodexChecklist(row *proto.Session, sourceID string, src codexSource, pass *codexListPass) {
+	path := src.path
+	if history := n.codexAppHistoryPath(src, pass); history != "" {
+		path = history
+	}
+	var rolloutAt time.Time
+	if path != "" {
+		if stat, err := pass.stat(path); err == nil {
+			meta := n.meta(path, stat)
+			rolloutAt = meta.codexPlanAt
+			if !rolloutAt.IsZero() && (row.Plan == nil || !row.Plan.At.After(rolloutAt)) {
+				row.Plan = meta.plan
+			}
+		}
+	}
+	if _, thread, err := n.codexOwner(sourceID); err == nil {
+		thread.checklist.apply(row, rolloutAt)
+	}
+}
+
 // codexThreads is the session each named Codex thread is, as the runtime answering for the session lists it:
 // thread → session; nil when no session names one. Two sessions naming one thread (an agent closed and another that
 // took its conversation over): the one that is not offline, then the one used last, then the lower id, so the answer

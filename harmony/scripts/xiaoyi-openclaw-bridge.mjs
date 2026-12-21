@@ -742,28 +742,31 @@ export class PersonaHubClient {
       (m) => m && m.id && m.trust !== 'pending' && !m.pending_confirm && !m.pending
     );
     const query = String(machineName || '').trim();
-    let pickedMachine;
+    let candidateMachines;
     if (query) {
       const lowered = query.toLowerCase();
-      pickedMachine = machines.find((m) => m.id === query) ||
+      const pickedMachine = machines.find((m) => m.id === query) ||
         machines.find((m) => String(m.name || '').toLowerCase() === lowered) ||
         machines.find((m) => String(m.name || '').toLowerCase().includes(lowered) || String(m.id).toLowerCase().includes(lowered));
       if (!pickedMachine) throw new Error(`Could not find a computer named ${query}.`);
       if (pickedMachine.online === false) throw new Error(`${pickedMachine.name || pickedMachine.id} is offline.`);
+      candidateMachines = [pickedMachine];
     } else {
-      pickedMachine = machines.find((m) => m.online !== false);
-      if (!pickedMachine) throw new Error('No computer is online right now.');
+      candidateMachines = machines.filter((m) => m.online !== false);
+      if (candidateMachines.length === 0) throw new Error('No computer is online right now.');
     }
 
+    const machineById = new Map(candidateMachines.map((m) => [m.id, m]));
     const sessions = (Array.isArray(sessionsRes.sessions) ? sessionsRes.sessions : []).filter((s) => {
       if (!s) return false;
       const mId = s.machine_id || s.machine || '';
-      if (mId !== pickedMachine.id || s.assistant) return false;
+      if (!machineById.has(mId) || s.assistant) return false;
+      if (s.archived || s.deleted || s.hidden_by_directory || s.starting || s.awaiting_first_message) return false;
       const status = String(s.status || '').toLowerCase();
       const state = String(s.state || '').toLowerCase();
       if (status === 'offline' || state === 'offline') return false;
-      const readOnly = Boolean(s.read_only) || s.source_kind === 'identity_conflict';
-      const canSend = !readOnly && (!s.source_kind || Boolean(s.capabilities?.send));
+      const readOnly = Boolean(s.read_only) || Boolean(s.read_only_reason) || s.source_kind === 'identity_conflict';
+      const canSend = !readOnly && s.capabilities?.send !== false && (!s.source_kind || Boolean(s.capabilities?.send));
       return canSend;
     }).sort((a, b) => {
       const ta = Date.parse(a.updated_at || '');
@@ -787,9 +790,11 @@ export class PersonaHubClient {
       pickedSession = sessions[0];
     }
     if (!pickedSession) {
-      throw new Error(`No active session found on ${pickedMachine.name || pickedMachine.id}. Open Persona to start one.`);
+      const fallbackMachine = candidateMachines[0];
+      throw new Error(`No active session found on ${fallbackMachine.name || fallbackMachine.id}. Open Persona to start one.`);
     }
 
+    const pickedMachine = machineById.get(pickedSession.machine_id || pickedSession.machine) || candidateMachines[0];
     const sessionId = pickedSession.session_id || pickedSession.id;
     const sessionTitle = pickedSession.title || pickedSession.name || sessionId;
     const machineLabel = pickedMachine.name || pickedMachine.id;

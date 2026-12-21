@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -296,6 +297,290 @@ func TestSilentRefreshDoesNotNotify(t *testing.T) {
 	if len(note.minutesWritten) != 2 {
 		t.Fatalf("explicit non-silent ask should notify, events=%d", len(note.minutesWritten))
 	}
+}
+
+func TestAskMinutesSilentGuardsAndNonSilentPreservation(t *testing.T) {
+	t.Run("rejects day recording without mutating meta", func(t *testing.T) {
+		ctx := context.Background()
+		st := newFakeStore()
+		model := newFakeModel()
+		svc := newTestService(t, st, model, &fakeNotifier{})
+		const dayID = "00000000-0000-4000-8000-000000000071"
+		seedEnglishDay(t, st, dayID, 1, []map[string]any{
+			{"start": 0, "end": 60, "text": "hello day", "n": 1},
+		})
+		revBefore := st.revision(kbdoc.DomainID(dayID))
+
+		_, err := svc.AskMinutesSilent(ctx, dayID, true)
+		if err == nil {
+			t.Fatal("AskMinutesSilent on day recording succeeded, want error")
+		}
+		if gotRev := st.revision(kbdoc.DomainID(dayID)); gotRev != revBefore {
+			t.Fatalf("AskMinutesSilent on day recording mutated meta revision %d -> %d", revBefore, gotRev)
+		}
+		meta := st.meta(kbdoc.DomainID(dayID))
+		if state, _ := meta["minutes_state"].(string); state != "" {
+			t.Fatalf("day minutes_state mutated to %q, want empty", state)
+		}
+	})
+
+	t.Run("returns ErrTranscriptExpired for trimmed recording without mutating meta", func(t *testing.T) {
+		ctx := context.Background()
+		st := newFakeStore()
+		model := newFakeModel()
+		svc := newTestService(t, st, model, &fakeNotifier{})
+		const recID = "00000000-0000-4000-8000-000000000072"
+		seedMeeting(t, st, recID, func(m map[string]any) {
+			m["trimmed_at"] = fixedNow.Add(24 * time.Hour).Format(time.RFC3339Nano)
+		})
+		revBefore := st.revision(kbdoc.DomainID(recID))
+
+		_, err := svc.AskMinutesSilent(ctx, recID, true)
+		if !errors.Is(err, sw.ErrTranscriptExpired) {
+			t.Fatalf("AskMinutesSilent on trimmed recording err = %v, want ErrTranscriptExpired", err)
+		}
+		if gotRev := st.revision(kbdoc.DomainID(recID)); gotRev != revBefore {
+			t.Fatalf("AskMinutesSilent on trimmed recording mutated meta revision %d -> %d", revBefore, gotRev)
+		}
+	})
+
+	t.Run("does not downgrade an already-pending non-silent request", func(t *testing.T) {
+		ctx := context.Background()
+		st := newFakeStore()
+		model := newFakeModel()
+		model.defaultForPurpose[sw.PurposeMeetingMinutes] = validMinutesAnswer
+		note := &fakeNotifier{}
+		svc := newTestService(t, st, model, note)
+		const recID = "00000000-0000-4000-8000-000000000073"
+		seedMeeting(t, st, recID, func(m map[string]any) {
+			m["minutes_asked"] = true
+			m["minutes_asks"] = float64(1)
+			m["minutes_quiet"] = float64(0)
+			m["minutes_state"] = "pending"
+		})
+
+		res, err := svc.AskMinutesSilent(ctx, recID, true)
+		if err != nil {
+			t.Fatalf("AskMinutesSilent: %v", err)
+		}
+		if res.Quiet {
+			t.Fatalf("res.Quiet = true, want false when a non-silent ask was already pending")
+		}
+		if len(note.minutesWritten) != 1 {
+			t.Fatalf("OnMinutesWritten calls = %d, want 1", len(note.minutesWritten))
+		}
+	})
+
+	t.Run("does not suppress notification when manual ask arrives mid-generation", func(t *testing.T) {
+		ctx := context.Background()
+		st := newFakeStore()
+		const recID = "00000000-0000-4000-8000-000000000074"
+		seedMeeting(t, st, recID, func(m map[string]any) {
+			m["minutes_state"] = "ready"
+			m["minutes_rev"] = float64(1)
+			m["minutes_version"] = float64(1)
+		})
+		hook := minutesHookModel{fn: func(ctx context.Context, purpose, system, user string, maxTokens int) ([]byte, error) {
+			// Simulate a concurrent manual AskMinutes bumping minutes_asks while
+			// the silent refresh's model call is in flight.
+			did := kbdoc.DomainID(recID)
+			meta := st.meta(did)
+			meta["minutes_asked"] = true
+			meta["minutes_asks"] = meta["minutes_asks"].(float64) + 1
+			raw, err := json.MarshalIndent(meta, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.Commit(ctx, kbdoc.Commit{
+				DomainID:     did,
+				BaseRevision: st.revision(did),
+				Docs:         []kbdoc.DocPart{{Kind: kbdoc.DocMeta, Content: append(raw, '\n')}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return []byte(validMinutesAnswer), nil
+		}}
+		note := &fakeNotifier{}
+		svc := sw.New(st, hook,
+			sw.WithClock(func() time.Time { return fixedNow }),
+			sw.WithNotifier(sw.Notifier{OnMinutesWritten: note.onMinutesWritten}),
+		)
+
+		res, err := svc.AskMinutesSilent(ctx, recID, true)
+		if err != nil {
+			t.Fatalf("AskMinutesSilent: %v", err)
+		}
+		if res.Quiet {
+			t.Fatalf("res.Quiet = true, want false after concurrent manual ask")
+		}
+		if len(note.minutesWritten) != 1 {
+			t.Fatalf("OnMinutesWritten calls = %d, want 1", len(note.minutesWritten))
+		}
+	})
+
+	t.Run("aborts commit if retention trims recording mid-generation", func(t *testing.T) {
+		ctx := context.Background()
+		st := newFakeStore()
+		const recID = "00000000-0000-4000-8000-000000000075"
+		seedMeeting(t, st, recID, nil)
+		hook := minutesHookModel{fn: func(ctx context.Context, purpose, system, user string, maxTokens int) ([]byte, error) {
+			did := kbdoc.DomainID(recID)
+			meta := st.meta(did)
+			meta["trimmed_at"] = fixedNow.Add(24 * time.Hour).Format(time.RFC3339Nano)
+			raw, err := json.MarshalIndent(meta, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.Commit(ctx, kbdoc.Commit{
+				DomainID:     did,
+				BaseRevision: st.revision(did),
+				Docs:         []kbdoc.DocPart{{Kind: kbdoc.DocMeta, Content: append(raw, '\n')}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return []byte(validMinutesAnswer), nil
+		}}
+		svc := sw.New(st, hook, sw.WithClock(func() time.Time { return fixedNow }))
+
+		_, err := svc.AskMinutes(ctx, recID)
+		if !errors.Is(err, sw.ErrTranscriptExpired) {
+			t.Fatalf("AskMinutes after mid-flight trim err = %v, want ErrTranscriptExpired", err)
+		}
+		if got := st.partBytes(kbdoc.DomainID(recID), kbdoc.DocMinutes); len(got) != 0 {
+			t.Fatalf("minutes.json written after mid-flight trim: %s", string(got))
+		}
+	})
+
+	t.Run("preserves push expectation when first automatic generation is pending", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			id    string
+			state string
+		}{
+			{name: "pending with zero counters", id: "00000000-0000-4000-8000-000000000076", state: "pending"},
+			{name: "unplanned first generation", id: "00000000-0000-4000-8000-000000000077", state: ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx := context.Background()
+				st := newFakeStore()
+				model := newFakeModel()
+				model.defaultForPurpose[sw.PurposeMeetingMinutes] = validMinutesAnswer
+				note := &fakeNotifier{}
+				svc := newTestService(t, st, model, note)
+				seedMeeting(t, st, tc.id, func(m map[string]any) {
+					if tc.state != "" {
+						m["minutes_state"] = tc.state
+					}
+					m["minutes_asks"] = float64(0)
+					m["minutes_quiet"] = float64(0)
+				})
+
+				res, err := svc.AskMinutesSilent(ctx, tc.id, true)
+				if err != nil {
+					t.Fatalf("AskMinutesSilent: %v", err)
+				}
+				if res.Quiet {
+					t.Fatalf("res.Quiet = true, want false when first automatic generation is pending")
+				}
+				if len(note.minutesWritten) != 1 {
+					t.Fatalf("OnMinutesWritten calls = %d, want 1", len(note.minutesWritten))
+				}
+			})
+		}
+	})
+
+	t.Run("overlapping quiet refreshes stay silent regardless of commit order", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			id          string
+			secondFirst bool
+		}{
+			{name: "first-armed commits first", id: "00000000-0000-4000-8000-000000000078", secondFirst: false},
+			{name: "second-armed commits first", id: "00000000-0000-4000-8000-000000000079", secondFirst: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx := context.Background()
+				st := newFakeStore()
+				seedMeeting(t, st, tc.id, func(m map[string]any) {
+					m["minutes_state"] = "ready"
+					m["minutes_rev"] = float64(1)
+					m["minutes_version"] = float64(1)
+					m["minutes_asks"] = float64(1)
+				})
+
+				var callSeq atomic.Int32
+				aInModel := make(chan struct{})
+				bInModel := make(chan struct{})
+				releaseA := make(chan struct{})
+				releaseB := make(chan struct{})
+
+				hook := minutesHookModel{fn: func(ctx context.Context, purpose, system, user string, maxTokens int) ([]byte, error) {
+					switch callSeq.Add(1) {
+					case 1:
+						close(aInModel)
+						<-releaseA
+					case 2:
+						close(bInModel)
+						<-releaseB
+					}
+					return []byte(validMinutesAnswer), nil
+				}}
+				note := &fakeNotifier{}
+				svc := sw.New(st, hook,
+					sw.WithClock(func() time.Time { return fixedNow }),
+					sw.WithNotifier(sw.Notifier{OnMinutesWritten: note.onMinutesWritten}),
+				)
+
+				type outcome struct {
+					res *sw.MinutesResult
+					err error
+				}
+				resA := make(chan outcome, 1)
+				resB := make(chan outcome, 1)
+
+				go func() {
+					res, err := svc.AskMinutesSilent(ctx, tc.id, true)
+					resA <- outcome{res, err}
+				}()
+				<-aInModel
+
+				go func() {
+					res, err := svc.AskMinutesSilent(ctx, tc.id, true)
+					resB <- outcome{res, err}
+				}()
+				<-bInModel
+
+				var outA, outB outcome
+				if tc.secondFirst {
+					close(releaseB)
+					outB = <-resB
+					close(releaseA)
+					outA = <-resA
+				} else {
+					close(releaseA)
+					outA = <-resA
+					close(releaseB)
+					outB = <-resB
+				}
+
+				if outA.err != nil {
+					t.Fatalf("first silent refresh err = %v", outA.err)
+				}
+				if outB.err != nil {
+					t.Fatalf("second silent refresh err = %v", outB.err)
+				}
+				if !outA.res.Quiet || !outB.res.Quiet {
+					t.Fatalf("Quiet flags = (%v, %v), want (true, true)", outA.res.Quiet, outB.res.Quiet)
+				}
+				if len(note.minutesWritten) != 0 {
+					t.Fatalf("OnMinutesWritten calls = %d, want 0 for overlapping quiet refreshes", len(note.minutesWritten))
+				}
+				if quiet, _ := st.meta(kbdoc.DomainID(tc.id))["minutes_quiet"].(float64); quiet != 0 {
+					t.Fatalf("minutes_quiet after both settled = %v, want 0", quiet)
+				}
+			})
+		}
+	})
 }
 
 // TestMinutesSpeakerChangeReRender verifies a speaker relabel on the segments

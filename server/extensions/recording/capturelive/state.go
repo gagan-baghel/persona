@@ -63,6 +63,14 @@ func newRecordingState(id string, now time.Time) *recordingState {
 	}
 }
 
+// active reports whether this is still a live capture. It mirrors the Core
+// writers.ActiveCaptures contract: stopped, complete, or ended recordings
+// remain in recs for snapshots and idempotent stops but must not be projected
+// as active during restart recovery.
+func (st *recordingState) active() bool {
+	return !st.stopped && !st.complete && st.endedAt.IsZero()
+}
+
 // get returns the state for id, creating it on first access when create is
 // true. Callers must hold s.recMu.Lock or use the locked helpers.
 func (s *Service) getLocked(id string, create bool, now time.Time) *recordingState {

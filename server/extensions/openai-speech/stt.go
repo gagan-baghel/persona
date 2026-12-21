@@ -163,19 +163,26 @@ func parseSTTResponse(raw []byte, contentType string, statusCode int, chunkStart
 		return sttResult{duration: chunkDur}, nil
 	}
 
-	mediaType, _, _ := mime.ParseMediaType(contentType)
-	if trimmed[0] != '{' && mediaType == "text/plain" {
-		// Some minimal servers ignore verbose_json and return text/plain.
+	plainTextResult := func() sttResult {
 		text := strings.TrimSpace(string(trimmed))
 		out := sttResult{duration: chunkDur}
 		if text != "" {
 			out.sentences = []sttSentence{{start: chunkStart, end: chunkStart + chunkDur, text: text}}
 		}
-		return out, nil
+		return out
+	}
+
+	mediaType, _, _ := mime.ParseMediaType(contentType)
+	if trimmed[0] != '{' && mediaType == "text/plain" {
+		// Some minimal servers ignore verbose_json and return text/plain.
+		return plainTextResult(), nil
 	}
 
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		if mediaType == "text/plain" {
+			return plainTextResult(), nil
+		}
 		return sttResult{}, &failure{service: serviceASR, kind: failFailed, status: statusCode, err: fmt.Errorf("decode transcription response: %w", err)}
 	}
 	if obj == nil {

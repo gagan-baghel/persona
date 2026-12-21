@@ -22,6 +22,89 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
+func TestCodexRemoteChecklistInSessionList(t *testing.T) {
+	n := remoteTestNode(t)
+	home := t.TempDir()
+	_, remote := connectRemoteFixture(t, n, home, "sample", remoteRaw)
+	id := n.registerCodex(home, remoteRaw, "")
+	send := func(method, params string) {
+		t.Helper()
+		remote.message(codexMessage{Method: method, Params: json.RawMessage(fmt.Sprintf(params, remoteRaw))})
+	}
+	row := func() proto.Session {
+		t.Helper()
+		for _, session := range n.sessionList(t.Context(), false) {
+			if session.SessionID == id {
+				return session
+			}
+		}
+		t.Fatalf("Codex thread %s missing from session snapshot", id)
+		return proto.Session{}
+	}
+	send("turn/started", `{"threadId":%q,"turn":{"id":"turn-1","status":"inProgress"}}`)
+	send("turn/plan/updated", `{"threadId":%q,"turnId":"turn-1","plan":[
+		{"step":"Inspect parser","status":"inProgress"},{"step":"Add mapping","status":"pending"},{"step":"Run tests","status":"pending"}]}`)
+	initial := row()
+	if plan := initial.Plan; plan == nil || plan.Done != 0 || plan.Total != 3 || plan.Current != "Inspect parser" {
+		t.Fatalf("initial live checklist = %+v", plan)
+	}
+	at := initial.Plan.At
+	send("turn/plan/updated", `{"threadId":%q,"turnId":"turn-1","plan":[
+		{"step":"Inspect parser","status":"inProgress"},{"step":"Add mapping","status":"pending"},{"step":"Run tests","status":"pending"}]}`)
+	if plan := row().Plan; plan == nil || !plan.At.Equal(at) {
+		t.Fatalf("duplicate checklist changed progress time: %+v", plan)
+	}
+	send("turn/plan/updated", `{"threadId":%q,"turnId":"turn-1","plan":[
+		{"step":"Inspect parser","status":"completed"},{"step":"Add mapping","status":"inProgress"},{"step":"Run tests","status":"pending"}]}`)
+	advanced := row()
+	if plan := advanced.Plan; plan == nil || plan.Done != 1 || plan.Total != 3 || plan.Current != "Add mapping" ||
+		listKey([]proto.Session{initial}) == listKey([]proto.Session{advanced}) {
+		t.Fatalf("advanced live checklist = %+v", plan)
+	}
+	send("turn/plan/updated", `{"threadId":%q,"turnId":"older-turn","plan":[]}`)
+	send("turn/plan/updated", `{"threadId":%q,"turnId":"turn-1","plan":null}`)
+	send("item/completed", `{"threadId":%q,"turnId":"turn-1","item":{"id":"proposal","type":"plan","text":"Proposed changes"}}`)
+	if plan := row().Plan; plan == nil || plan.Current != "Add mapping" {
+		t.Fatalf("unrelated events changed checklist: %+v", plan)
+	}
+	send("turn/plan/updated", `{"threadId":%q,"turnId":"turn-1","plan":[
+		{"step":"Inspect parser","status":"completed"},{"step":"Add mapping","status":"completed"},{"step":"Run tests","status":"completed"}]}`)
+	if plan := row().Plan; plan == nil || plan.Done != 3 || plan.Total != 3 || plan.Current != "" {
+		t.Fatalf("completed checklist = %+v", plan)
+	}
+	send("turn/plan/updated", `{"threadId":%q,"turnId":"turn-1","plan":[]}`)
+	if plan := row().Plan; plan != nil {
+		t.Fatalf("explicit clear left a checklist: %+v", plan)
+	}
+	send("turn/completed", `{"threadId":%q,"turn":{"id":"turn-1","status":"completed"}}`)
+	send("turn/plan/updated", `{"threadId":%q,"turnId":"turn-1","plan":[{"step":"Run tests","status":"inProgress"}]}`)
+	if plan := row().Plan; plan != nil {
+		t.Fatalf("late notification from a closed turn restored the checklist: %+v", plan)
+	}
+}
+
+func TestCodexChecklistRolloutReconciliation(t *testing.T) {
+	var live codexChecklist
+	if !live.update(json.RawMessage(`{"plan":[{"step":"Inspect parser","status":"inProgress"}]}`)) {
+		t.Fatal("valid live checklist rejected")
+	}
+	newer := live.at.Add(time.Second)
+	row := proto.Session{}
+	live.apply(&row, newer)
+	if row.Plan != nil {
+		t.Fatal("older live notification resurrected a rollout clear")
+	}
+	if !live.update(json.RawMessage(`{"plan":[]}`)) {
+		t.Fatal("valid live clear rejected")
+	}
+	older := live.at.Add(-time.Second)
+	row.Plan = &proto.PlanInfo{Total: 1, Current: "Inspect parser", At: older}
+	live.apply(&row, older)
+	if row.Plan != nil {
+		t.Fatal("older rollout resurrected a live clear")
+	}
+}
+
 func TestCodexRemoteIdentityAndOnlyReadDiscovery(t *testing.T) {
 	n := remoteTestNode(t)
 	h1, h2 := t.TempDir(), t.TempDir()

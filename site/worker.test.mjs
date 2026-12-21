@@ -555,22 +555,24 @@ test("/extensions/catalog.json is the slim catalog, most downloaded first", asyn
   assert.deepEqual(mk.categories, ["Finance"]);
   assert.deepEqual(gh.tags, ["阅读"]);
   assert.equal(d.extensions[0].packages, undefined, "package URLs are not part of the page's data");
-  assert.equal(gh.source, "https://github.com/nwverse/persona-extensions/tree/main/extensions/github", "the homepage, inside the market");
+  assert.equal(gh.source, "https://github.com/nwverse/persona/tree/main/extensions/github", "the homepage, mapped into the monorepo");
 });
 
-test("every extension links to its source in the market repository, and nowhere else", async () => {
+test("every extension links to its source in the monorepo, and nowhere else", async () => {
   edge();
   upstream(() => Response.json(index([
     entry("weather", "天气", {}, { homepage: undefined }),
     entry("github", "GitHub", {}, { homepage: "https://github.com/nwverse/persona-extensions/blob/main/extensions/github/README.md" }),
+    entry("monorepo", "Monorepo", {}, { homepage: "https://github.com/nwverse/persona/blob/main/extensions/monorepo/README.md" }),
     entry("evil", "Elsewhere", {}, { homepage: "https://example.com/extensions/evil" }),
   ])));
   const d = await (await catalog()).json();
   const source = Object.fromEntries(d.extensions.map((e) => [e.id, e.source]));
   assert.deepEqual(source, {
-    weather: "https://github.com/nwverse/persona-extensions/tree/main/extensions/weather",
-    github: "https://github.com/nwverse/persona-extensions/blob/main/extensions/github/README.md",
-    evil: "https://github.com/nwverse/persona-extensions/tree/main/extensions/evil",
+    weather: "https://github.com/nwverse/persona/tree/main/extensions/weather",
+    github: "https://github.com/nwverse/persona/blob/main/extensions/github/README.md",
+    monorepo: "https://github.com/nwverse/persona/blob/main/extensions/monorepo/README.md",
+    evil: "https://github.com/nwverse/persona/tree/main/extensions/evil",
   });
 });
 

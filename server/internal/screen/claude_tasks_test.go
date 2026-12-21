@@ -134,3 +134,41 @@ func TestClaudeBackgroundTasksSelectsTrailingRowsNearModeLine(t *testing.T) {
 		t.Fatalf("two live tasks = %q, want [\"Agent: review module A\" \"Agent: review module B\"]", got)
 	}
 }
+
+func TestClaudeBackgroundTasksIgnoresEffortIndicatorRows(t *testing.T) {
+	withShellAndEffort := "" +
+		"  ◐ Bash: sleep 40\n" +
+		"                                                        ◐ medium · /effort\n" +
+		"──────────────────────────────────────────────────────────────────────────\n" +
+		"❯ \n" +
+		"  ⏵⏵ bypass permissions on · 1 shell\n"
+	if got := ClaudeBackgroundTasks(withShellAndEffort); !slices.Equal(got, []string{"Bash: sleep 40"}) {
+		t.Fatalf("shell + effort indicator = %q, want [\"Bash: sleep 40\"]", got)
+	}
+
+	effortOnly := "" +
+		"                                                        ◐ high · /effort\n" +
+		"❯ \n" +
+		"  ⏵⏵ bypass permissions on · 1 shell\n"
+	if got := ClaudeBackgroundTasks(effortOnly); !slices.Equal(got, []string{"background task"}) {
+		t.Fatalf("effort indicator only = %q, want [\"background task\"]", got)
+	}
+
+	pickerRow := "" +
+		"  ◐ Agent: review module A\n" +
+		"   ◐ Medium effort (default) ←/→ to adjust\n" +
+		"❯ \n" +
+		"  ⏵⏵ bypass permissions on · 1 local agent\n"
+	if got := ClaudeBackgroundTasks(pickerRow); !slices.Equal(got, []string{"Agent: review module A"}) {
+		t.Fatalf("agent + model picker effort = %q, want [\"Agent: review module A\"]", got)
+	}
+
+	taskMentioningEffort := "" +
+		"  ◐ Bash: echo medium · /effort\n" +
+		"                                                        ◐ medium · /effort\n" +
+		"❯ \n" +
+		"  ⏵⏵ bypass permissions on · 1 shell\n"
+	if got := ClaudeBackgroundTasks(taskMentioningEffort); !slices.Equal(got, []string{"Bash: echo medium · /effort"}) {
+		t.Fatalf("bash mentioning /effort = %q, want [\"Bash: echo medium · /effort\"]", got)
+	}
+}

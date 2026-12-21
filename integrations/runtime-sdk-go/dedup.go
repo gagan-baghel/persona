@@ -16,13 +16,14 @@ const (
 )
 
 type sendDedupEntry struct {
-	key     string
-	at      time.Time
-	done    chan struct{}
-	res     SendResult
-	err     error
-	unknown bool
-	settled bool
+	key          string
+	at           time.Time
+	done         chan struct{}
+	res          SendResult
+	err          error
+	unknown      bool
+	retryWaiters bool
+	settled      bool
 }
 
 // sendDedup deduplicates inbound session.send / session.send_unseen calls by
@@ -67,32 +68,43 @@ func (d *sendDedup) do(
 		return fn(ctx)
 	}
 
-	d.mu.Lock()
-	if existing, ok := d.entries[clientMsgID]; ok {
-		canSupersede := existing.settled && unseen && existing.unknown
-		expired := existing.settled && d.now().Sub(existing.at) > d.ttl
-		if canSupersede || expired {
-			d.deleteLocked(clientMsgID)
-		} else {
-			d.mu.Unlock()
-			select {
-			case <-existing.done:
-				return existing.res, existing.err
-			case <-ctx.Done():
-				return SendResult{}, ctx.Err()
+	var entry *sendDedupEntry
+	for {
+		d.mu.Lock()
+		if existing, ok := d.entries[clientMsgID]; ok {
+			canSupersede := existing.settled && unseen && existing.unknown
+			expired := existing.settled && d.now().Sub(existing.at) > d.ttl
+			if canSupersede || expired {
+				d.deleteLocked(clientMsgID)
+			} else {
+				done := existing.done
+				d.mu.Unlock()
+				select {
+				case <-done:
+					if existing.retryWaiters {
+						if err := ctx.Err(); err != nil {
+							return SendResult{}, err
+						}
+						continue
+					}
+					return existing.res, existing.err
+				case <-ctx.Done():
+					return SendResult{}, ctx.Err()
+				}
 			}
 		}
-	}
 
-	entry := &sendDedupEntry{
-		key:  clientMsgID,
-		at:   d.now(),
-		done: make(chan struct{}),
+		entry = &sendDedupEntry{
+			key:  clientMsgID,
+			at:   d.now(),
+			done: make(chan struct{}),
+		}
+		d.entries[clientMsgID] = entry
+		d.order = append(d.order, clientMsgID)
+		d.trimLocked(clientMsgID)
+		d.mu.Unlock()
+		break
 	}
-	d.entries[clientMsgID] = entry
-	d.order = append(d.order, clientMsgID)
-	d.trimLocked(clientMsgID)
-	d.mu.Unlock()
 
 	var (
 		res     SendResult
@@ -105,6 +117,7 @@ func (d *sendDedup) do(
 		}
 		d.mu.Lock()
 		entry.err = errors.New("runtimesdk: send handler panicked")
+		entry.retryWaiters = true
 		entry.settled = true
 		if d.entries[clientMsgID] == entry {
 			d.deleteLocked(clientMsgID)
@@ -115,11 +128,13 @@ func (d *sendDedup) do(
 
 	res, err = fn(ctx)
 	unknown := isDeliveredUnknown(err)
+	leaderCanceled := err != nil && !unknown && ctx.Err() != nil && (errors.Is(err, ctx.Err()) || errors.Is(err, ErrCancelled))
 
 	d.mu.Lock()
 	entry.res = res
 	entry.err = err
 	entry.unknown = unknown
+	entry.retryWaiters = leaderCanceled
 	entry.settled = true
 	settled = true
 	if err != nil && !unknown && d.entries[clientMsgID] == entry {

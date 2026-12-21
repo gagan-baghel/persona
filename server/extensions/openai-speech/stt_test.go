@@ -243,3 +243,37 @@ func TestTranscribeWAVAndProbeRejectHTTP200JSONErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestParseSTTResponseTextPlainStartingWithBrace(t *testing.T) {
+	t.Run("non-json text/plain starting with brace falls back to plain text", func(t *testing.T) {
+		res, err := parseSTTResponse([]byte("{laughter} Hello world\n"), "text/plain; charset=utf-8", http.StatusOK, 4.0, 2.0)
+		if err != nil {
+			t.Fatalf("expected plain-text fallback, got err: %v", err)
+		}
+		if len(res.sentences) != 1 || res.sentences[0].text != "{laughter} Hello world" || res.sentences[0].start != 4.0 || res.sentences[0].end != 6.0 {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+	})
+
+	t.Run("text/plain carrying valid JSON error object is still rejected", func(t *testing.T) {
+		for _, tc := range []struct {
+			body     string
+			wantKind string
+		}{
+			{`{"error":{"message":"Invalid API key"}}`, failForbidden},
+			{`{"detail":"Model not found"}`, failFailed},
+		} {
+			_, err := parseSTTResponse([]byte(tc.body), "text/plain", http.StatusOK, 0, 1.0)
+			if err == nil || kindOf(err) != tc.wantKind {
+				t.Errorf("body %s: err=%v (kind=%s), want %s", tc.body, err, kindOf(err), tc.wantKind)
+			}
+		}
+	})
+
+	t.Run("application/json non-json starting with brace still fails decode", func(t *testing.T) {
+		_, err := parseSTTResponse([]byte("{laughter} Hello world"), "application/json", http.StatusOK, 0, 1.0)
+		if err == nil || kindOf(err) != failFailed {
+			t.Fatalf("expected decode failure for application/json, got err=%v", err)
+		}
+	})
+}

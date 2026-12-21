@@ -160,7 +160,12 @@ func (h OfflinePreserveHost) bind(ctx context.Context, p *OfflinePreserver, miss
 	if err != nil {
 		return false
 	}
-	notedSpaces, err := h.notedSpaces(ctx, missing)
+	logical, _, err := h.logical(false)
+	if err != nil {
+		return false
+	}
+	spaceIDs, _ := relatedSpaceIDs(logical, missing...)
+	notedSpaces, err := h.notedSpaces(ctx, spaceIDs)
 	if err != nil {
 		return false
 	}
@@ -175,7 +180,6 @@ func (h OfflinePreserveHost) bind(ctx context.Context, p *OfflinePreserver, miss
 	fleetViews := h.fleetViews()
 	seen := h.seen(missing)
 	feedAt := h.feedAt(missing)
-	logical, _, _ := h.logical(true)
 	p.WithLedgers(h.store, deleted, func(id string) bool { return archived[id] }, notedSpaces, logical,
 		func(ctx context.Context, machine, id string) bool {
 			_, guest, err := h.guest(ctx, machine, id)

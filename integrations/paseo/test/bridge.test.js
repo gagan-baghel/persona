@@ -3573,7 +3573,7 @@ test('sessions.history omits undated snapshots instead of fabricating now() and 
   assert.deepEqual(ids, ['paseo-hist-valid-1', 'paseo-hist-valid-2', 'paseo-hist-created-only'])
   const createdRow = res.rows[2]
   assert.equal(createdRow.active_at, undefined)
-  assert.equal(createdRow.updated_at, undefined)
+  assert.equal(createdRow.updated_at, '2026-01-05T08:00:00.000Z')
   assert.equal(createdRow.started_at, '2026-01-05T08:00:00.000Z')
 })
 
@@ -3602,10 +3602,12 @@ test('sessions.history reports complete:false when catalog pagination stops with
   assert.deepEqual(res.rows.map((r) => r.session_id), ['paseo-hist-trunc-1'])
 })
 
-test('sessions.history degraded fallback sets real active_at and omits undated live rows', async (t) => {
+test('sessions.history degraded fallback sets real active_at, falls back updated_at to started_at, and omits undated live rows', async (t) => {
   const node = await startFakeNode(t, { features: FEATURES })
   const dated = agentSnapshot({ id: 'hist-deg-dated', provider: 'grok', cwd: TMP, title: 'Dated live', status: 'idle',
     createdAt: '2026-01-10T11:00:00Z', updatedAt: '2026-01-10T08:00:00Z' })
+  const createdOnly = agentSnapshot({ id: 'hist-deg-created-only', provider: 'grok', cwd: TMP, title: 'Created-only live', status: 'idle',
+    createdAt: '2026-01-06T09:00:00Z', updatedAt: 'not-a-date' })
   const undated = agentSnapshot({ id: 'hist-deg-undated', provider: 'grok', cwd: TMP, title: 'Undated live', status: 'idle',
     createdAt: '', updatedAt: '' })
   const stubPaseo = {
@@ -3618,6 +3620,8 @@ test('sessions.history degraded fallback sets real active_at and omits undated l
   t.after(() => bridge.stop())
   bridge.state.agents.set(dated.id, { agent: dated, project: HIST_PROJECT })
   bridge.state.bySession.set(`paseo-${dated.id}`, dated.id)
+  bridge.state.agents.set(createdOnly.id, { agent: createdOnly, project: HIST_PROJECT })
+  bridge.state.bySession.set(`paseo-${createdOnly.id}`, createdOnly.id)
   bridge.state.agents.set(undated.id, { agent: undated, project: HIST_PROJECT })
   bridge.state.bySession.set(`paseo-${undated.id}`, undated.id)
   bridge.start()
@@ -3625,8 +3629,12 @@ test('sessions.history degraded fallback sets real active_at and omits undated l
   await node.ready
   const res = await call(node, 'sessions.history', { since: HIST_SINCE, until: '2030-01-01T00:00:00Z', limit: 200 })
   assert.equal(res.complete, false)
-  assert.deepEqual(res.rows.map((r) => r.session_id), ['paseo-hist-deg-dated'])
+  assert.deepEqual(res.rows.map((r) => r.session_id), ['paseo-hist-deg-dated', 'paseo-hist-deg-created-only'])
   assert.equal(res.rows[0].active_at, '2026-01-10T08:00:00.000Z')
+  assert.equal(res.rows[0].updated_at, '2026-01-10T08:00:00.000Z')
+  assert.equal(res.rows[1].active_at, undefined)
+  assert.equal(res.rows[1].updated_at, '2026-01-06T09:00:00.000Z')
+  assert.equal(res.rows[1].started_at, '2026-01-06T09:00:00.000Z')
 })
 
 test('stop during onPaseo setup does not restart the runtime or leak settleProviders and watch timers', async (t) => {

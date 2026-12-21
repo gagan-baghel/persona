@@ -4,6 +4,7 @@ import { createRequire, registerHooks, stripTypeScriptTypes } from 'node:module'
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { planTray } from './support/assistant-plan-tray.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -512,7 +513,7 @@ test('Wave 80 (W80-R1-F02): startPlan validates confirm_unverified boundary and 
 });
 
 test('Wave 80: AssistantCards governed interactive confirm/undo UI wiring and 4-locale strings', () => {
-  const cardsSrc = readText(path.join(etsRoot, 'components', 'AssistantCards.ets'));
+  const cardsSrc = readText(path.join(etsRoot, 'components', 'AssistantPlanCard.ets'));
   assert.match(cardsSrc, /isOwnerConfirmablePreview/);
   assert.match(cardsSrc, /ownerConfirmModeForRow/);
   assert.match(cardsSrc, /private confirm\(item: Record<string, Object>, index: number\): void/);
@@ -600,21 +601,6 @@ test('Wave 80 (R3-F01): scrollSearchContainers uses cooperative deadline before 
 });
 
 test('Wave 80b: pinned task-tray Start routes through permission-start, ready-only, edits, and confirm_unverified', async () => {
-  const cards = readText(path.join(etsRoot, 'components', 'AssistantCards.ets'));
-  const names = [
-    'pinnedTrayPlan',
-    'trayPlanAction',
-    'startReviewedPlan',
-    'planReviewFor',
-    'trayPlanAllBlocked',
-    'trayPlanCanStart',
-    'trayPlanStartLabel'
-  ];
-  const members = names.map((name) => {
-    const match = cards.match(new RegExp('^  (?:private |@Computed get )' + name + '\\([^]*?^  }', 'm'));
-    assert.ok(match, `missing method ${name} in AssistantCards.ets`);
-    return match[0].replace('@Computed get ', 'get ');
-  }).join('\n');
   const fakeTr = (key) => {
     const map = {
       perm_start_ready_only: 'Start {n} ready',
@@ -624,15 +610,6 @@ test('Wave 80b: pinned task-tray Start routes through permission-start, ready-on
     };
     return map[key] || key;
   };
-  const Harness = new Function(
-    'Wire',
-    'parsePlanPermissionReview',
-    'computePlanStartReadiness',
-    'previewToWireObject',
-    'tr',
-    'return ' + stripTypeScriptTypes('class Tray {\n' + members + '\n}')
-  )(Wire, parsePlanPermissionReview, computePlanStartReadiness, previewToWireObject, fakeTr);
-
   // Instrument startPlan() to capture and await the exact promise deterministically (no fixed-delay sleep)
   function trackStartCalls(feed) {
     const pending = [];
@@ -670,7 +647,7 @@ test('Wave 80b: pinned task-tray Start routes through permission-start, ready-on
 
   function makeTray(feed, entry) {
     const scope = 'hub:work/conv-1';
-    const tray = new Harness();
+    const { tray, footer, render } = planTray(Wire, fakeTr);
     Object.assign(tray, {
       active: true,
       trayOpen: true,
@@ -681,7 +658,9 @@ test('Wave 80b: pinned task-tray Start routes through permission-start, ready-on
       expandedEntry: entry.key(),
       feed
     });
-    return { tray, scope };
+    tray.pinnedPlanActions(entry, scope);
+    assert.equal(footer.pinnedTrayPlan, entry);
+    return { footer, start: () => render()['tray.plan.start'] };
   }
 
   // 1) Multi-task plan: row 0 unverified owner_confirmable, row 1 ready (before and after confirming row 0)
@@ -713,20 +692,20 @@ test('Wave 80b: pinned task-tray Start routes through permission-start, ready-on
       data: twoTaskPlan,
       key: () => 'plan:plan-a'
     };
-    const { tray, scope } = makeTray(feed, entry);
+    const { footer, start } = makeTray(feed, entry);
     if (confirmFirst) {
       feed.setPlanOwnerConfirmed('plan-a', 0, 'rev-a');
       feed.planPermissionOverrides = { 'plan-a': { '1': 'auto' } };
-      assert.equal(tray.trayPlanAllBlocked(entry), false);
-      assert.equal(tray.trayPlanCanStart(entry), true);
-      assert.equal(tray.trayPlanStartLabel(entry), 'Start 2 tasks');
+      assert.equal(footer.trayPlanAllBlocked(entry), false);
+      assert.equal(start().isEnabled, true);
+      assert.equal(start().label, 'Start 2 tasks');
     } else {
-      assert.equal(tray.trayPlanAllBlocked(entry), false);
-      assert.equal(tray.trayPlanCanStart(entry), true);
-      assert.equal(tray.trayPlanStartLabel(entry), 'Start 1 ready');
+      assert.equal(footer.trayPlanAllBlocked(entry), false);
+      assert.equal(start().isEnabled, true);
+      assert.equal(start().label, 'Start 1 ready');
     }
     const tracker = trackStartCalls(feed);
-    tray.trayPlanAction(entry, scope, 'start');
+    start().tap();
     assert.equal(tracker.count(), 1);
     await tracker.waitAll();
     const startCall = repository.calls.find((c) => c.path.endsWith('/permission-start'));
@@ -765,27 +744,27 @@ test('Wave 80b: pinned task-tray Start routes through permission-start, ready-on
       data: twoTaskPlan,
       key: () => 'plan:plan-a'
     };
-    const { tray, scope } = makeTray(feed, entry);
+    const { footer, start } = makeTray(feed, entry);
     const tracker = trackStartCalls(feed);
-    assert.equal(tray.trayPlanAllBlocked(entry), true);
-    assert.equal(tray.trayPlanCanStart(entry), false);
-    tray.trayPlanAction(entry, scope, 'start');
+    assert.equal(footer.trayPlanAllBlocked(entry), true);
+    assert.equal(start().isEnabled, false);
+    start().tap();
     assert.equal(tracker.count(), 0, 'all-blocked tray start must not invoke startPlan');
     assert.equal(repository.calls.filter((c) => c.method === 'POST').length, 0, 'all-blocked tray start must not POST');
 
     // Stale confirmation revision must stay blocked and send 0 POSTs
     feed.setPlanOwnerConfirmed('plan-a', 0, 'rev-stale');
-    assert.equal(tray.trayPlanAllBlocked(entry), true);
-    assert.equal(tray.trayPlanCanStart(entry), false);
-    tray.trayPlanAction(entry, scope, 'start');
+    assert.equal(footer.trayPlanAllBlocked(entry), true);
+    assert.equal(start().isEnabled, false);
+    start().tap();
     assert.equal(tracker.count(), 0, 'stale confirmation must not invoke startPlan');
 
     // Matching revision unlocks row 0 only (row 1 stays blocked -> start_ready_only: true)
     feed.setPlanOwnerConfirmed('plan-a', 0, 'rev-a');
-    assert.equal(tray.trayPlanAllBlocked(entry), false);
-    assert.equal(tray.trayPlanCanStart(entry), true);
-    assert.equal(tray.trayPlanStartLabel(entry), 'Start 1 ready');
-    tray.trayPlanAction(entry, scope, 'start');
+    assert.equal(footer.trayPlanAllBlocked(entry), false);
+    assert.equal(start().isEnabled, true);
+    assert.equal(start().label, 'Start 1 ready');
+    start().tap();
     assert.equal(tracker.count(), 1);
     await tracker.waitAll();
     const startCall = repository.calls.find((c) => c.path.endsWith('/permission-start'));
@@ -811,12 +790,12 @@ test('Wave 80b: pinned task-tray Start routes through permission-start, ready-on
     };
     feed.setPlanOwnerConfirmed('plan-a', 0, 'rev-a');
     const entry = { id: 'plan-a', kind: 'plan', bucket: 'needs', data: twoTaskPlan, key: () => 'plan:plan-a' };
-    const { tray, scope } = makeTray(feed, entry);
+    const { footer, start } = makeTray(feed, entry);
     const tracker = trackStartCalls(feed);
-    assert.equal(tray.trayPlanAllBlocked(entry), false);
-    assert.equal(tray.trayPlanCanStart(entry), true);
-    assert.equal(tray.trayPlanStartLabel(entry), 'Start 1 ready');
-    tray.trayPlanAction(entry, scope, 'start');
+    assert.equal(footer.trayPlanAllBlocked(entry), false);
+    assert.equal(start().isEnabled, true);
+    assert.equal(start().label, 'Start 1 ready');
+    start().tap();
     assert.equal(tracker.count(), 1);
     await tracker.waitAll();
     const startCall = repository.calls.find((c) => c.path.endsWith('/permission-start'));
@@ -844,10 +823,10 @@ test('Wave 80b: pinned task-tray Start routes through permission-start, ready-on
       data: twoTaskPlan,
       key: () => 'plan:plan-a'
     };
-    const { tray, scope } = makeTray(feed, entry);
+    const { start } = makeTray(feed, entry);
     const tracker = trackStartCalls(feed);
-    assert.equal(tray.trayPlanCanStart(entry), false, `mode=${mode}: tray start must be disabled`);
-    tray.trayPlanAction(entry, scope, 'start');
+    assert.equal(start().isEnabled, false, `mode=${mode}: tray start must be disabled`);
+    start().tap();
     assert.equal(tracker.count(), 0, `mode=${mode}: must not invoke startPlan`);
     assert.equal(repository.calls.filter((c) => c.method === 'POST').length, 0, `mode=${mode}: must send 0 POSTs`);
   }
@@ -867,11 +846,11 @@ test('Wave 80b: pinned task-tray Start routes through permission-start, ready-on
       data: twoTaskPlan,
       key: () => 'plan:plan-a'
     };
-    const { tray, scope } = makeTray(feed, entry);
+    const { footer, start } = makeTray(feed, entry);
     const tracker = trackStartCalls(feed);
-    assert.equal(tray.trayPlanAllBlocked(entry), false);
-    assert.equal(tray.trayPlanCanStart(entry), true);
-    tray.trayPlanAction(entry, scope, 'start');
+    assert.equal(footer.trayPlanAllBlocked(entry), false);
+    assert.equal(start().isEnabled, true);
+    start().tap();
     assert.equal(tracker.count(), 1);
     await tracker.waitAll();
     const startCall = repository.calls.find((c) => c.path.endsWith('/start'));
@@ -885,6 +864,8 @@ test('Wave 80b: pinned task-tray Start routes through permission-start, ready-on
     const entry = { id: 'plan-a', kind: 'plan', bucket: 'needs', data: twoTaskPlan, key: () => 'plan:plan-a' };
     const minimalFeed = {
       planState: () => 'open',
+      planCanEdit: () => true,
+      planCanDismiss: () => true,
       planCanStart: () => true,
       planHasDeferredTasks: () => false,
       planPermissionPreview: () => {
@@ -893,10 +874,10 @@ test('Wave 80b: pinned task-tray Start routes through permission-start, ready-on
       rememberPlan: () => false,
       startPlan: () => Promise.resolve(true)
     };
-    const { tray } = makeTray(minimalFeed, entry);
-    assert.equal(tray.trayPlanAllBlocked(entry), false);
-    assert.equal(tray.trayPlanCanStart(entry), true);
-    assert.equal(tray.trayPlanStartLabel(entry), 'Start 2 tasks');
+    const { footer, start } = makeTray(minimalFeed, entry);
+    assert.equal(footer.trayPlanAllBlocked(entry), false);
+    assert.equal(start().isEnabled, true);
+    assert.equal(start().label, 'Start 2 tasks');
   }
 });
 

@@ -41,6 +41,11 @@ var claudePromptRe = lazyre.New(`(?m)^[ \t]*❯(?:[ \t].*)?$`)
 
 var claudeTaskRowRe = lazyre.New(`(?m)^\s*[◐◓◑◒]\s+(.+?)\s*$`)
 
+// claudeEffortRowRe matches Claude Code's effort status indicator ("◐ medium · /effort")
+// and model-picker effort row ("◐ Medium effort (default) ←/→ to adjust") that share
+// the circle glyph with background-task rows.
+var claudeEffortRowRe = lazyre.New(`(?i)^(?:[^:\n]*·\s+/effort|/effort|[^:\n]*\beffort\b.*←/→\s+to\s+adjust)$`)
+
 // ClaudeSpinnerRunning reports a spinner line Claude shows while a turn runs
 // ("· Zesting…", "✻ Zesting… (3s · ↓ 120 tokens)"), not the finished line
 // ("✻ Brewed for 4s · done 2:14 AM").
@@ -77,7 +82,17 @@ func ClaudeBackgroundTasks(plain string) []string {
 		}
 		count += n
 	}
-	rows := claudeTaskRowRe.FindAllStringSubmatch(plain, -1)
+	if count == 0 {
+		return []string{}
+	}
+	matches := claudeTaskRowRe.FindAllStringSubmatch(plain, -1)
+	rows := make([]string, 0, len(matches))
+	for _, m := range matches {
+		if claudeEffortRowRe.MatchString(m[1]) {
+			continue
+		}
+		rows = append(rows, m[1])
+	}
 	if len(rows) > count {
 		rows = rows[len(rows)-count:]
 	}
@@ -85,7 +100,7 @@ func ClaudeBackgroundTasks(plain string) []string {
 	for i := range count {
 		desc := "background task"
 		if i < len(rows) {
-			desc = rows[i][1]
+			desc = rows[i]
 		}
 		tasks = append(tasks, desc)
 	}

@@ -2,6 +2,8 @@ package runtimesdk
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -202,5 +204,235 @@ func TestSendDedupPanicEvictsEntryAndAllowsRetry(t *testing.T) {
 	})
 	if err != nil || !res.OK {
 		t.Fatalf("retry after panic: res=%+v err=%v, want OK=true nil", res, err)
+	}
+}
+
+type observeDoneCtx struct {
+	context.Context
+	once   sync.Once
+	onDone func()
+}
+
+func (c *observeDoneCtx) Done() <-chan struct{} {
+	c.once.Do(func() {
+		if c.onDone != nil {
+			c.onDone()
+		}
+	})
+	return c.Context.Done()
+}
+
+func TestSendDedupLiveWaiterRetriesWhenLeaderCancelled(t *testing.T) {
+	d := newSendDedup(time.Minute, 10, time.Now)
+
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	defer cancelLeader()
+	leaderStarted := make(chan struct{})
+	waiterBlocked := make(chan struct{})
+
+	var calls atomic.Int32
+	leaderDone := make(chan error, 1)
+	go func() {
+		_, err := d.do(leaderCtx, "m-cancel", false, func(ctx context.Context) (SendResult, error) {
+			calls.Add(1)
+			close(leaderStarted)
+			<-ctx.Done()
+			return SendResult{}, ctx.Err()
+		})
+		leaderDone <- err
+	}()
+	<-leaderStarted
+
+	waiterCtx, cancelWaiter := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelWaiter()
+	obsCtx := &observeDoneCtx{
+		Context: waiterCtx,
+		onDone:  func() { close(waiterBlocked) },
+	}
+
+	type sendOutcome struct {
+		res SendResult
+		err error
+	}
+	waiterDone := make(chan sendOutcome, 1)
+	go func() {
+		res, err := d.do(obsCtx, "m-cancel", false, func(ctx context.Context) (SendResult, error) {
+			calls.Add(1)
+			return SendResult{OK: true}, nil
+		})
+		waiterDone <- sendOutcome{res: res, err: err}
+	}()
+
+	<-waiterBlocked
+	cancelLeader()
+
+	if err := <-leaderDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("leader err = %v, want context.Canceled", err)
+	}
+	out := <-waiterDone
+	if out.err != nil || !out.res.OK {
+		t.Fatalf("live waiter after cancelled leader: res=%+v err=%v, want OK=true nil", out.res, out.err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("handler calls = %d, want 2", got)
+	}
+}
+
+func TestSendDedupLiveWaiterRetriesWhenLeaderPanics(t *testing.T) {
+	d := newSendDedup(time.Minute, 10, time.Now)
+
+	leaderStarted := make(chan struct{})
+	waiterBlocked := make(chan struct{})
+	var calls atomic.Int32
+
+	leaderDone := make(chan bool, 1)
+	go func() {
+		recovered := false
+		defer func() {
+			if recover() != nil {
+				recovered = true
+			}
+			leaderDone <- recovered
+		}()
+		_, _ = d.do(context.Background(), "m-panic-wait", false, func(context.Context) (SendResult, error) {
+			calls.Add(1)
+			close(leaderStarted)
+			<-waiterBlocked
+			panic("boom")
+		})
+	}()
+	<-leaderStarted
+
+	waiterCtx, cancelWaiter := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelWaiter()
+	obsCtx := &observeDoneCtx{
+		Context: waiterCtx,
+		onDone:  func() { close(waiterBlocked) },
+	}
+
+	res, err := d.do(obsCtx, "m-panic-wait", false, func(context.Context) (SendResult, error) {
+		calls.Add(1)
+		return SendResult{OK: true}, nil
+	})
+	if !<-leaderDone {
+		t.Fatal("expected leader panic")
+	}
+	if err != nil || !res.OK {
+		t.Fatalf("live waiter after panicked leader: res=%+v err=%v, want OK=true nil", res, err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("handler calls = %d, want 2", got)
+	}
+}
+
+func TestSendDedupSendUnseenDoesNotSupersedePendingUnknown(t *testing.T) {
+	d := newSendDedup(time.Minute, 10, time.Now)
+
+	unknownData, err := json.Marshal(SendErrorData{Delivered: "unknown"})
+	if err != nil {
+		t.Fatalf("marshal SendErrorData: %v", err)
+	}
+	unknownErr := NewRPCError(ErrCodeInternal, "delivery unknown", unknownData)
+
+	leaderStarted := make(chan struct{})
+	waiterBlocked := make(chan struct{})
+	var calls atomic.Int32
+
+	leaderDone := make(chan error, 1)
+	go func() {
+		_, err := d.do(context.Background(), "m-unknown", false, func(context.Context) (SendResult, error) {
+			calls.Add(1)
+			close(leaderStarted)
+			<-waiterBlocked
+			return SendResult{}, unknownErr
+		})
+		leaderDone <- err
+	}()
+	<-leaderStarted
+
+	waiterCtx, cancelWaiter := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelWaiter()
+	obsCtx := &observeDoneCtx{
+		Context: waiterCtx,
+		onDone:  func() { close(waiterBlocked) },
+	}
+
+	// A send_unseen joining an in-flight attempt must inherit its outcome
+	// instead of launching a second unverified send when it settles unknown.
+	_, err = d.do(obsCtx, "m-unknown", true, func(context.Context) (SendResult, error) {
+		calls.Add(1)
+		return SendResult{OK: true, Queued: true}, nil
+	})
+	if lerr := <-leaderDone; !isDeliveredUnknown(lerr) {
+		t.Fatalf("leader err = %v, want delivered=unknown", lerr)
+	}
+	if !isDeliveredUnknown(err) {
+		t.Fatalf("send_unseen joining pending unknown err = %v, want delivered=unknown", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("handler calls while pending = %d, want 1", got)
+	}
+
+	// Once settled as unknown, a subsequent checked send_unseen supersedes it.
+	res, err := d.do(context.Background(), "m-unknown", true, func(context.Context) (SendResult, error) {
+		calls.Add(1)
+		return SendResult{OK: true, Queued: true}, nil
+	})
+	if err != nil || !res.OK || !res.Queued {
+		t.Fatalf("send_unseen after settled unknown: res=%+v err=%v, want OK=true Queued=true", res, err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("handler calls after settled supersede = %d, want 2", got)
+	}
+}
+
+func TestSendDedupOrdinaryErrorStillCoalescesInFlightWaiter(t *testing.T) {
+	d := newSendDedup(time.Minute, 10, time.Now)
+	busyErr := NewRPCError("busy", "session busy", nil)
+
+	leaderStarted := make(chan struct{})
+	waiterBlocked := make(chan struct{})
+	var calls atomic.Int32
+
+	leaderDone := make(chan error, 1)
+	go func() {
+		_, err := d.do(context.Background(), "m-busy", false, func(context.Context) (SendResult, error) {
+			calls.Add(1)
+			close(leaderStarted)
+			<-waiterBlocked
+			return SendResult{}, busyErr
+		})
+		leaderDone <- err
+	}()
+	<-leaderStarted
+
+	waiterCtx, cancelWaiter := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelWaiter()
+	obsCtx := &observeDoneCtx{
+		Context: waiterCtx,
+		onDone:  func() { close(waiterBlocked) },
+	}
+
+	_, err := d.do(obsCtx, "m-busy", false, func(context.Context) (SendResult, error) {
+		calls.Add(1)
+		return SendResult{OK: true}, nil
+	})
+	if lerr := <-leaderDone; !errors.Is(lerr, busyErr) {
+		t.Fatalf("leader err = %v, want busyErr", lerr)
+	}
+	if !errors.Is(err, busyErr) {
+		t.Fatalf("waiter err = %v, want coalesced busyErr", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("handler calls = %d, want 1", got)
+	}
+
+	// Entry was evicted, so a subsequent retry executes fresh.
+	res, err := d.do(context.Background(), "m-busy", false, func(context.Context) (SendResult, error) {
+		calls.Add(1)
+		return SendResult{OK: true}, nil
+	})
+	if err != nil || !res.OK || calls.Load() != 2 {
+		t.Fatalf("post-error retry: res=%+v err=%v calls=%d, want OK=true calls=2", res, err, calls.Load())
 	}
 }

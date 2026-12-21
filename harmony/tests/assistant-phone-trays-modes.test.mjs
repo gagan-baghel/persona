@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import { readFileSync } from 'node:fs';
+import { planTray } from './support/assistant-plan-tray.mjs';
 import { resolveArkTSImport } from './support/arkts-import.mjs';
 
 registerHooks({
@@ -46,22 +47,18 @@ const { ResourceRow }=await import('../entry/src/main/ets/models/Wire.ets');
 const { composerModelName, validComposerModelID, SessionComposerModes }=await import('../entry/src/main/ets/models/SessionComposerModes.ets');
 
 test('an expanded pending plan scrolls once and pins only its own current authorized actions', async () => {
-  const cards=readFileSync(new URL('../entry/src/main/ets/components/AssistantCards.ets',import.meta.url),'utf8');
-  const names=['pinnedTrayPlan','alignOpenedTrayPlan','activateTray','trayPlanAction','trayHeight'];
-  const members=names.map(name=>{
-    const match=cards.match(new RegExp('^  (?:private |@Computed get )'+name+'\\([^]*?^  }','m'));
-    assert.ok(match,name);
-    return match[0].replace('@Computed get ','get ');
-  }).join('\n');
+  const read=name=>readFileSync(new URL(`../entry/src/main/ets/components/${name}.ets`,import.meta.url),'utf8');
+  const cards=read('AssistantCards'), planCard=read('AssistantPlanCard');
   const {Wire}=await import('../entry/src/main/ets/models/Wire.ets');
-  const Harness=new Function('Wire','return '+stripTypeScriptTypes('class Tray {'+members+'}'))(Wire);
-  const tray=new Harness(),reads=[],writes=[],scrolls=[];
+  const {tray,footer,render}=planTray(Wire);
+  const reads=[],writes=[],scrolls=[];
   const plan={id:'p',kind:'plan',bucket:'needs',data:{id:'p',state:'open',conversation:'main',tasks:[{title:'First'}]},key:()=>'plan:p'};
   let scope='hub-a/owner/main',open=true,authorized=true,fresh=false;
   Object.assign(tray,{active:true,trayOpen:true,trayBucket:'needs',trayOwner:scope,trayScope:()=>scope,trayRows:[plan],expandedEntry:'',
     trayScroller:{scrollTo:position=>scrolls.push(position)},planId:item=>item.id,planActionsHeight:60,dockRoom:350,composerHeight:74,actionBarHeight:44,
     trayContentHeight:700,feed:{planState:()=>open?'open':'started',planIsFresh:()=>fresh,planLoading:()=>false,refreshPlan:id=>{reads.push(id);fresh=true;},
-      planCanEdit:()=>authorized,planCanStart:()=>authorized,planCanDismiss:()=>authorized,rememberPlan:()=>false,
+      planCanEdit:id=>authorized && id===tray.trayRows[0].id,planCanStart:()=>authorized,planCanDismiss:id=>authorized && id===tray.trayRows[0].id,
+      planHasDeferredTasks:()=>false,rememberPlan:()=>false,
       editPlan:id=>writes.push(['edit',id]),startPlan:(...args)=>writes.push(['start',...args]),dismissPlan:(...args)=>writes.push(['dismiss',...args])}});
   assert.equal(tray.pinnedTrayPlan,undefined);
   tray.activateTray(plan);
@@ -72,20 +69,89 @@ test('an expanded pending plan scrolls once and pins only its own current author
   assert.equal(tray.trayHeight(),102);tray.trayContentHeight=48;assert.equal(tray.trayHeight(),48);
   tray.composerHeight=250;assert.equal(tray.trayHeight(),0,'keep the real footer accessible when the input consumes the available space');
   const original=tray.trayOwner;
-  tray.trayPlanAction(plan,original,'edit');assert.deepEqual(writes,[['edit','p']]);
+  tray.pinnedPlanActions(plan,original);
+  const old=render();
+  assert.equal(footer.pinnedTrayPlan,plan);
+  old['tray.plan.edit'].tap();assert.deepEqual(writes,[['edit','p']]);
+  const tapAll=buttons=>{
+    for(const id of ['tray.plan.edit','tray.plan.start','assistant.plan.dismiss']) buttons[id].tap();
+  };
   authorized=false;
-  for(const action of ['edit','start','dismiss']) tray.trayPlanAction(plan,original,action);
-  authorized=true;scope='hub-b/owner/main';tray.trayOwner=scope;
-  for(const action of ['edit','start','dismiss']) tray.trayPlanAction(plan,original,action);
-  tray.trayPlanAction({...plan,data:{...plan.data,conversation:'another'}},scope,'start');
-  open=false;assert.equal(tray.pinnedTrayPlan,undefined);tray.trayPlanAction(plan,scope,'dismiss');
+  tapAll(old);
   assert.equal(writes.length,1);
-  open=true;tray.trayPlanAction(plan,scope,'start');tray.trayPlanAction(plan,scope,'dismiss');
-  assert.deepEqual(writes.slice(1),[['start','p',false,undefined,JSON.stringify(plan.data)],['dismiss','p',JSON.stringify(plan.data)]]);
-  tray.activateTray(plan);assert.equal(tray.pinnedTrayPlan,undefined);assert.equal(tray.planScrollKey,'');
+  authorized=true;scope='hub-b/owner/main';tray.trayOwner=scope;
+  const replacement={...plan,data:{...plan.data,tasks:[{title:'Second'}]}};
+  tray.trayRows=[replacement];
+  assert.equal(tray.pinnedTrayPlan,replacement);
+  assert.equal(footer.pinnedTrayPlan,undefined,'the old footer must consult the live host even with identical plan and conversation IDs');
+  tapAll(old);
+  // Reuse the mounted footer and its builder slots; only the reactive inputs change.
+  Object.assign(footer,{trayOwner:scope,footerEntry:replacement,item:replacement.data});
+  const current=render();
+  assert.equal(footer.pinnedTrayPlan,replacement);
+  tapAll(old);
+  assert.deepEqual(writes,[['edit','p']],'stale taps must not dispatch before or after the footer updates');
+  tray.trayRows=[{...replacement,data:{...replacement.data,conversation:'another'}}];
+  current['tray.plan.start'].tap();
+  tray.trayRows=[replacement];
+  open=false;assert.equal(tray.pinnedTrayPlan,undefined);current['assistant.plan.dismiss'].tap();
+  assert.equal(writes.length,1);
+  open=true;current['tray.plan.start'].tap();current['assistant.plan.dismiss'].tap();
+  assert.deepEqual(writes.slice(1),[['start','p',false,undefined,JSON.stringify(replacement.data)],['dismiss','p',JSON.stringify(replacement.data)]]);
+  const next={...plan,id:'q',data:{...plan.data,id:'q'},key:()=>'plan:q'};
+  tray.trayRows=[next];tray.expandedEntry=next.key();
+  Object.assign(footer,{footerEntry:next,item:next.data});
+  const nextButtons=render();
+  assert.equal(nextButtons['tray.plan.edit'].isEnabled,true);
+  assert.equal(nextButtons['assistant.plan.dismiss'].isEnabled,true);
+  tapAll(current);assert.equal(writes.length,3,'a previous plan cannot act on the next one');
+  nextButtons['tray.plan.edit'].tap();assert.deepEqual(writes.slice(3),[['edit','q']]);
+  tray.activateTray(next);assert.equal(tray.pinnedTrayPlan,undefined);assert.equal(tray.planScrollKey,'');
   assert.match(cards,/Scroll\(this\.trayScroller\)[^]*?\.id\('action-tray\.rows'\)\s*if \(this\.pinnedTrayPlan\) this\.pinnedPlanActions/);
-  assert.match(cards,/if \(!actionsPinned\) Row/);
+  assert.match(planCard,/if \(!actionsPinned\) Row/);
 });
+
+test('reused plan slots target the displayed item and inline Start rechecks its review at tap time', async () => {
+  const {Wire}=await import('../entry/src/main/ets/models/Wire.ets');
+  const {tray,footer:card}=planTray(Wire);
+  const first={id:'p',state:'open',tasks:[{title:'First'}]};
+  const next={...first,id:'q',tasks:[{title:'Second'}]};
+  const review={permissions:[{effective:'default',revision:'r',allowed_modes:['default']}],ready_count:1,blocked_count:0};
+  const writes=[];
+  let preview=review, supportsPreview=true, detail, start;
+  tray.feed={plans:{},planCanStart:()=>true,planPermissionLoading:{},planPermissionErrors:{},
+    supportsPlanPermissionPreview:()=>supportsPreview,planPermissionPreview:()=>preview,
+    planOwnerConfirmedFor:()=>({}),planPermissionTaskEdits:()=>[],rememberPlan:()=>false,
+    startPlan:(...args)=>writes.push(args)};
+  tray.planDetailButton=item=>{detail=item;};
+  tray.planStartButton=(item,label,enabled,dispatch)=>{start={item,enabled,tap:()=>dispatch(item.id)};};
+  tray.renderPlan(first,true,false);
+  card.inlineActions(first);
+  const old=start;
+  card.item=next;
+  card.build();
+  assert.equal(detail,next);
+  card.inlineActions(next);
+  assert.equal(start.item,next);
+  assert.equal(start.enabled(),true);
+  old.tap();
+  tray.feed.planPermissionLoading.q=true;
+  assert.equal(start.enabled(),false);start.tap();
+  tray.feed.planPermissionLoading.q=false;
+  tray.feed.planPermissionErrors.q='perm_preview_failed';
+  assert.equal(start.enabled(),false);start.tap();
+  delete tray.feed.planPermissionErrors.q;
+  preview={};
+  assert.equal(start.enabled(),false);start.tap();
+  assert.deepEqual(writes,[],'a stale or missing review must never fall back to legacy Start');
+  preview=review;
+  start.tap();
+  assert.equal(writes.length,1);assert.equal(writes[0][0],'q');assert.equal(writes[0][4][0].revision,'r');
+  supportsPreview=false;preview={};
+  assert.equal(start.enabled(),true);start.tap();
+  assert.deepEqual(writes.slice(1),[['q',false,undefined,JSON.stringify(next)]]);
+});
+
 function session(id,state='idle',details={}) {
   const row=ResourceRow.from({machine_id:'machine',session_id:id,manager:'owner',agent:'claude',launcher:'claude',pane_id:'pane',status:'idle',state,model:'claude-opus-5-5',effort:'high',...details},'session');
   row.group='group';return row;

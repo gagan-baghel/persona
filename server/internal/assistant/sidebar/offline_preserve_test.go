@@ -222,7 +222,11 @@ func TestPreserveWithBooksDurableMetadataAndExclusions(t *testing.T) {
 			store,
 			[]PreservedDeletion{NewPreservedDeletion("host", "agy-dir-tombstone")},
 			nil,
-			nil,
+			map[string]string{
+				"agy-dir-hist": "", "agy-pin-hist": "",
+				"agy-dir-retired-seg": "", "agy-dir-deleted-logical": "",
+				"agy-dir-guest": "", "agy-dir-tombstone": "",
+			},
 			[]db.LogicalConversation{
 				{
 					MachineID: "host", SessionID: "root-conv",
@@ -283,5 +287,28 @@ func TestPreserveOfflineRespectsMachineFilter(t *testing.T) {
 		if row.SessionID != "dir-a" && row.SessionID != "pin-a" {
 			t.Fatalf("unexpected session for host-a: %+v", row)
 		}
+	}
+}
+
+func TestPreserveChecksSpaceAcrossLogicalSegments(t *testing.T) {
+	var logical []db.LogicalConversation
+	var pins []assistantwire.ConversationPin
+	for _, id := range []string{"private-root", "default-root", "unknown-root"} {
+		logical = append(logical, db.LogicalConversation{MachineID: "host", SessionID: id,
+			Segments: []logwire.Segment{{MachineID: "host", SessionID: id + "-segment"}}})
+		pins = append(pins, assistantwire.ConversationPin{ConversationID: wireids.ConversationID(id), MachineID: wireids.MachineID("host")})
+	}
+	pins = append(pins, assistantwire.ConversationPin{ConversationID: wireids.ConversationID("plain-root"), MachineID: wireids.MachineID("host")})
+	p := NewOfflinePreserver("", "host", "", "", nil, pins, nil, nil).WithLedgers(
+		nil, nil, nil,
+		map[string]string{
+			"private-root": "", "private-root-segment": "health",
+			"default-root": "", "default-root-segment": "",
+		},
+		logical, nil,
+	)
+	rows, added := p.Preserve(t.Context(), nil)
+	if added != 2 || len(rows) != 2 || rows[0].SessionID != "default-root" || rows[1].SessionID != "plain-root" {
+		t.Fatalf("added=%d rows=%+v; want the known default logical root and the unrecorded ordinary pin", added, rows)
 	}
 }

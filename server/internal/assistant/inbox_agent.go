@@ -194,9 +194,9 @@ func (a *InboxAgent) hasReadyPending() bool {
 	return slices.ContainsFunc(a.Pending, func(n inboxNote) bool { return !n.Deferred })
 }
 
-// detachLost detaches a dead/deleted/unsendable processing session and optionally requeues bounded recovery.
+// detachLost detaches a dead/deleted/unsendable or cross-engine processing session and optionally requeues recovery.
 // Returns true when an immediate recovery pass should start right away. Under b.mu.
-func (b *inboxBook) detachLost(it *InboxItem, sid string, requeue bool, now time.Time) (retryNow bool) {
+func (b *inboxBook) detachLost(it *InboxItem, sid string, requeue, crossEngine bool, now time.Time) (retryNow bool) {
 	a := it.Agent
 	if a == nil {
 		return false
@@ -207,9 +207,14 @@ func (b *inboxBook) detachLost(it *InboxItem, sid string, requeue bool, now time
 	if it.Handling != nil {
 		it.Handling.MachineID, it.Handling.SessionID = "", ""
 	}
+	b.listMemo.forget(it.ID)
 	if !requeue {
 		a.Pending = nil
 		return false
+	}
+	if crossEngine {
+		a.State, a.Attempts, a.RetryAfter, a.Wake, a.DebounceUntil = AgentQueued, 0, nil, true, time.Time{}
+		return true
 	}
 	next, retryAt, allowed := inboxreconcile.SessionRecoveryDecision(a.RecoveryAttempts, now)
 	if !allowed {
@@ -646,6 +651,9 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 			restoreReservation(j)
 			continue
 		}
+		if err != nil && !definiteStartError(err) {
+			s.models().RecordInboxStartUpstreamFailure(ctx, machineID, j.it.ID+":"+j.turn, err, time.Now().UTC())
+		}
 		b.lockAfterClosure(j.it)
 		a = j.it.Agent
 		// A note that asks for work while the start was on its way queued the event again (tell, no conversation yet):
@@ -791,7 +799,7 @@ func (s *Service) startInboxAgentAuthorized(ctx context.Context, cfg InboxAgentC
 	sess, err := s.Start(ctx, StartParams{Text: prompt, Purpose: models.PurposeAgent, MachineID: machine, Untitled: true, Origin: OriginInbox,
 		OriginRef: it.ID})
 	if err != nil {
-		return "", "", err
+		return machine, "", err
 	}
 	// "MMDD | Inbox | the item's title" from the start, not its prompt's first line (#3264).
 	b.mu.Lock()
@@ -852,7 +860,8 @@ func tryReuseInboxChatSession(
 			}
 			s.origins.mu.Unlock()
 			unsendable := inboxreconcile.SessionUnsendable(sess) || inboxSessionDeleted(ctx, s, m, sid) || slices.Contains(v.Leaders, sid)
-			return inboxautoagent.IsHealthyReusableTwinSession(sess, found, reachable, unsendable, OriginInbox, v.Main, v.BackgroundSupervisor, s.queuedFor(sid), originKnown, originIsInbox)
+			return inboxautoagent.IsHealthyReusableTwinSession(sess, found, reachable, unsendable, OriginInbox, v.Main, v.BackgroundSupervisor, s.queuedFor(sid), originKnown, originIsInbox) &&
+				s.models().InboxSessionEngineCompatible(ctx, m, sess)
 		},
 		func() (bool, bool, bool) {
 			var err error
@@ -902,7 +911,13 @@ func tryReuseInboxChatSession(
 				s.saveInbox(ctx, []*InboxItem{prevItem})
 			}
 		},
-		func(m, sid, prevTitle string) error { return s.sendToSession(ctx, m, sid, buildPrompt(prevTitle)) },
+		func(m, sid, prevTitle string) error {
+			cross, err := sendInboxSession(ctx, s, m, sid, buildPrompt(prevTitle), true)
+			if cross {
+				return errInboxCrossEngine
+			}
+			return err
+		},
 		func(_, sid string) bool {
 			b.mu.Lock()
 			defer b.mu.Unlock()
@@ -1031,7 +1046,10 @@ func (s *Service) sweepInboxAgents(ctx context.Context, cfg InboxAgentConfig, no
 			action := inboxreconcile.EvaluateLookingSweep(a.Wake, hasReadyPending, sess, found, reachable)
 			if action == inboxreconcile.SweepSessionGone() {
 				detachGone = true
-			} else if key := inboxreconcile.SweepReasonKey(action); key != "" {
+			} else if key := inboxreconcile.SweepFailureReasonKey(action, sess); key != "" {
+				if action == inboxreconcile.SweepRetryTurn() || action == inboxreconcile.SweepTurnFailed() {
+					s.models().RecordInboxSessionUpstreamFailure(ctx, a.MachineID, sess, now)
+				}
 				reason, returnToWaiting, retryTurn, checkIdle = i18n.T(s.lang(ctx), key), a.Back == HandlingWaiting, action == inboxreconcile.SweepRetryTurn(), true
 			}
 		}
@@ -1047,7 +1065,7 @@ func (s *Service) sweepInboxAgents(ctx context.Context, cfg InboxAgentConfig, no
 			(!checkIdle || (!it.Agent.Wake && !it.Agent.hasReadyPending())) {
 			w := beginWrite(it)
 			if detachGone {
-				b.detachLost(it, a.SessionID, true, now)
+				b.detachLost(it, a.SessionID, true, false, now)
 			} else if next, retryAt, ok := inboxreconcile.TurnRetryDecision(it.Agent.TurnRetries, now); retryTurn && ok {
 				it.Agent.TurnRetries, it.Agent.deliveryFails, it.Agent.deliveryAfter = next, 0, time.Time{}
 				b.tell(it, inboxNote{Name: prompts.NoteContinue}, true, now)

@@ -195,13 +195,18 @@ func (c *Component) describeModelPurpose(ctx context.Context, p ModelPurpose, pr
 				break
 			}
 		}
-	} else if p.Kind == "launcher" && p.MachineID != "" {
-		if d, ok := c.host.Device(ctx, p.MachineID); ok {
-			if !d.Online {
-				p.Status = Mc(l, "status_machine_offline")
-			} else if d.Version != "" && !d.ModelConfiguration {
-				p.Status = Mc(l, "status_node_outdated")
+	} else if p.Kind == "launcher" {
+		if p.MachineID != "" {
+			if d, ok := c.host.Device(ctx, p.MachineID); ok {
+				if !d.Online {
+					p.Status = Mc(l, "status_machine_offline")
+				} else if d.Version != "" && !d.ModelConfiguration {
+					p.Status = Mc(l, "status_node_outdated")
+				}
 			}
+		}
+		if circuit := c.purposeHealth.LauncherPurposeSnapshot(p.ID, p.Effective.Provider, p.Effective.Model); circuit != nil {
+			p.Circuit = circuit
 		}
 	}
 	if p.Disabled { // switched off (triage_operations.go): nothing runs, so no warning about how it would run

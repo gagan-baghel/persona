@@ -444,7 +444,7 @@ func (h *Host) backOffTurnsOnError(ctx context.Context, base, token string, err 
 		return
 	}
 	h.mu.Lock()
-	if base == "" || (base == h.base && token == h.token) {
+	if base == h.base && token == h.token {
 		h.turnsBackoffUntil = time.Now().Add(turnsErrorBackoff)
 	}
 	h.mu.Unlock()
@@ -464,11 +464,12 @@ func (h *Host) SessionTurns(ctx context.Context, sessionID string) ([]transcript
 		h.mu.Unlock()
 		return cached, false
 	}
+	prevBase, prevToken := h.base, h.token
 	h.mu.Unlock()
 
 	base, token, err := h.dashboard(ctx, false)
 	if err != nil {
-		h.backOffTurnsOnError(ctx, "", "", err)
+		h.backOffTurnsOnError(ctx, prevBase, prevToken, err)
 		return h.CachedSessionTurns(sessionID), false
 	}
 	h.mu.Lock()
@@ -508,9 +509,10 @@ func (h *Host) SessionTurns(ctx context.Context, sessionID string) ([]transcript
 			(status >= 300 && status < 400))
 		if authStale && !refreshed {
 			refreshed = true
+			prevBase, prevToken := base, token
 			base, token, err = h.dashboard(ctx, true)
 			if err != nil {
-				h.backOffTurnsOnError(ctx, "", "", err)
+				h.backOffTurnsOnError(ctx, prevBase, prevToken, err)
 				break
 			}
 			cursor = "0"

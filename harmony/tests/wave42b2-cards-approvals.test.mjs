@@ -676,7 +676,7 @@ test('wave42b2_cards_approvals.json has 4-locale parity, zero collisions, and UI
   }
 
   // UI wiring & ArkTS guards across owned files
-  const cardsSrc = readEts('components/AssistantCards.ets');
+  const cardsSrc = readEts('components/AssistantCards.ets') + '\n' + readEts('components/AssistantPlanCard.ets');
   assert.match(cardsSrc, /foldRunningTaskIds\(/);
   assert.match(cardsSrc, /isFreshFinishedTodo\(/);
   assert.match(cardsSrc, /trayProgressStepsBody\(/);
@@ -724,6 +724,7 @@ test('wave42b2_cards_approvals.json has 4-locale parity, zero collisions, and UI
 
   for (const rel of [
     'components/AssistantCards.ets',
+    'components/AssistantPlanCard.ets',
     'components/AgentPendingCards.ets',
     'components/InteractionDecisionForm.ets',
     'components/PhoneAlarmsSettings.ets',

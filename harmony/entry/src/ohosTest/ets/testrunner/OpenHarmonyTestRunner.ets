@@ -5,11 +5,15 @@ import { mockHubSmokeTests } from '../test/MockHubHarness';
 
 // TestAbility supplies the UI suite inside Hypium, after binding the native test context.
 export function registerMockHubSuite(classArg: string, planOwnerConfirm: () => void, chatQueueSteer: () => void,
-  approvalsDecisions: () => void, modelCatalogSwitchAll: () => void): boolean {
+  approvalsDecisions: () => void, modelCatalogSwitchAll: () => void, coreTasksBoardReview: () => void,
+  shareHubAddressStarterCall: () => void, meetingsAutoJoinBot: () => void, foldableSwarmMatrix: () => void): boolean {
   const suite = fixtureArgument('mockHubSuite');
   if (suite === 'chatQueueSteer' || (!suite && (classArg === 'ChatQueueSteerE2E' ||
     classArg.startsWith('ChatQueueSteerE2E#')))) {
     chatQueueSteer();
+  } else if (suite === 'coreTasksBoardReview' || (!suite && (classArg === 'CoreTasksBoardReviewE2E' ||
+    classArg.startsWith('CoreTasksBoardReviewE2E#')))) {
+    coreTasksBoardReview();
   } else if (suite === 'planOwnerConfirm' || (!suite && (classArg === 'PlanOwnerConfirmE2E' ||
     classArg.startsWith('PlanOwnerConfirmE2E#')))) {
     planOwnerConfirm();
@@ -19,6 +23,13 @@ export function registerMockHubSuite(classArg: string, planOwnerConfirm: () => v
   } else if (suite === 'modelCatalogSwitchAll' || (!suite && (classArg === 'ModelCatalogSwitchAllE2E' ||
     classArg.startsWith('ModelCatalogSwitchAllE2E#')))) {
     modelCatalogSwitchAll();
+  } else if (suite === 'shareHubAddressStarterCall') {
+    shareHubAddressStarterCall();
+  } else if (suite === 'meetingsAutoJoinBot') {
+    meetingsAutoJoinBot();
+  } else if (suite === 'foldableSwarmMatrix' || (!suite && (classArg === 'FoldableSwarmMatrixE2E' ||
+    classArg.startsWith('FoldableSwarmMatrixE2E#')))) {
+    foldableSwarmMatrix();
   } else if (suite === 'smoke') {
     mockHubSmokeTests();
   } else if (suite) {

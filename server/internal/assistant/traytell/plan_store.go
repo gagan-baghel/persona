@@ -17,15 +17,19 @@ type HistoryStore interface {
 }
 
 // Rows reads bounded history from a capable store and falls back to the legacy interface otherwise.
+// A legacy window read must not prefilter by creation time: the caller's activity window can retain recently updated old plans.
 func Rows(ctx context.Context, store any, since time.Time, limit int) ([]db.TaskPlanRow, error) {
 	history, ok := store.(HistoryStore)
 	if !ok {
 		return nil, ErrHistory
 	}
-	if windowed, ok := store.(interface {
-		TaskPlansMadeSinceWindow(context.Context, time.Time, int) ([]db.TaskPlanRow, error)
-	}); ok && limit > 0 {
-		return windowed.TaskPlansMadeSinceWindow(ctx, since, limit)
+	if limit > 0 {
+		if windowed, ok := store.(interface {
+			TaskPlansMadeSinceWindow(context.Context, time.Time, int) ([]db.TaskPlanRow, error)
+		}); ok {
+			return windowed.TaskPlansMadeSinceWindow(ctx, since, limit)
+		}
+		return history.TaskPlansMadeSince(ctx, time.Time{})
 	}
 	return history.TaskPlansMadeSince(ctx, since)
 }

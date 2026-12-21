@@ -137,6 +137,19 @@ func (f *fakeAudio) lenBytes(id string) int {
 	return n
 }
 
+// lastAppend returns the most recent Append call for id under the fake's
+// lock, so tests can assert the exact sample offset without racing the server.
+func (f *fakeAudio) lastAppend(id string) (audioCall, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := len(f.appends) - 1; i >= 0; i-- {
+		if f.appends[i].id == id {
+			return f.appends[i], true
+		}
+	}
+	return audioCall{}, false
+}
+
 // fakeDocs is a recording DocWriter.
 type fakeDocs struct {
 	mu        sync.Mutex

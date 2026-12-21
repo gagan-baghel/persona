@@ -45,11 +45,19 @@ func (s *Service) AppendDay(ctx context.Context, req AppendDayRequest) (*WriteOu
 		if !exists {
 			return kbdoc.Commit{}, ErrNotFound
 		}
+		if cur.Trimmed() {
+			out.Status = StatusExpired
+			out.Revision = baseRev
+			out.Base = cur.Base
+			out.Next = cur.Next
+			out.Complete = cur.Complete
+			out.Stopped = cur.Stopped()
+			out.DayRecapDue = false
+			out.Changed = false
+			return kbdoc.Commit{}, errAppendExpired
+		}
 		if cur.Kind != KindDay {
 			return kbdoc.Commit{}, ErrNotDay
-		}
-		if cur.Trimmed() {
-			return kbdoc.Commit{}, ErrTranscriptExpired
 		}
 		if cur.Base != a.Base {
 			return kbdoc.Commit{}, BaseChangedError{Base: cur.Base, Next: cur.Next}
@@ -191,7 +199,7 @@ func (s *Service) AppendDay(ctx context.Context, req AppendDayRequest) (*WriteOu
 
 	receipt, replayed, err := s.commitWithRetry(ctx, req.IdempotencyKey, build)
 	if err != nil {
-		if errors.Is(err, errAppendNoop) {
+		if errors.Is(err, errAppendNoop) || errors.Is(err, errAppendExpired) {
 			return out, nil
 		}
 		return nil, err
@@ -206,6 +214,10 @@ func (s *Service) AppendDay(ctx context.Context, req AppendDayRequest) (*WriteOu
 // errAppendNoop is an internal signal that the positional append changed
 // nothing and no commit is needed.
 var errAppendNoop = errors.New("append stored nothing")
+
+// errAppendExpired is an internal signal that the recording's transcript was
+// trimmed by retention; AppendDay maps it to StatusExpired with nil error.
+var errAppendExpired = errors.New("append recording transcript expired")
 
 // sortDaySegments orders by start then position, matching SortDaySegments.
 func sortDaySegments(segs []Segment) {

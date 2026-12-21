@@ -98,7 +98,7 @@ func (h *Manager) builtinProgramAvailableOnConfigured(programID string, machineI
 			// node.info has not been reported yet (e.g. after a restart): capability unknown.
 			return true
 		}
-		if goos != "darwin" {
+		if goos != "darwin" && !(programID == egoExtensionID && goos == "linux") {
 			continue
 		}
 		if len(programs) == 0 {

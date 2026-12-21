@@ -444,7 +444,7 @@ func TestOfflineMachineAndHubProxyPreserveDirectionsAndPins(t *testing.T) {
 	if err := st.PutSetting(ctx, "assistant", map[string]any{
 		"machine_id":                 "box",
 		"main":                       "main",
-		"leaders":                    []string{"remote-dir"},
+		"leaders":                    []string{"remote-dir", "unrecorded-dir"},
 		"pinned_conversations":       []map[string]string{{"conversation_id": "remote-pin", "machine_id": "offline-host"}},
 		"pinned_directions_migrated": true,
 	}); err != nil {
@@ -486,12 +486,23 @@ func TestOfflineMachineAndHubProxyPreserveDirectionsAndPins(t *testing.T) {
 			t.Fatalf("%s mismatch on offline machine: ok=%v row=%+v", tc.id, ok, row)
 		}
 	}
+	if row, ok := byID["unrecorded-dir"]; !ok || row.Status != proto.StatusOffline || row.State != proto.StateOffline {
+		t.Fatalf("active direction without a persisted record was not preserved: ok=%v row=%+v", ok, row)
+	}
 
 	// Space-store error fails closed instead of risking cross-space leakage.
 	st.mu.Lock()
 	st.spaceErr = errors.New("space store unavailable")
 	st.mu.Unlock()
-	closed := getAssistantSnapshot(t, svc, "/api/v1/assistant")
+	closedSvc := assistant.New(assistant.Options{
+		ID:      "assistant",
+		Hub:     h,
+		Store:   func() assistant.Store { return st },
+		Modules: []modapi.Module{},
+		Logf:    t.Logf,
+	})
+	t.Cleanup(closedSvc.Close)
+	closed := getAssistantSnapshot(t, closedSvc, "/api/v1/assistant")
 	closedByID := indexBySessionID(t, "fail-closed space error", closed.Conversations)
 	if _, ok := closedByID["remote-dir"]; ok {
 		t.Fatalf("remote-dir leaked when space store failed")
