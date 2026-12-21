@@ -33,7 +33,7 @@ func TestStandardProgramAndManifest(test *testing.T) {
 	if manifest.ID != program.ID || manifest.Version != program.Version || program.Init == nil || program.HTTP == nil || program.UI["reviews"].Action == nil || !bytes.Equal(program.Manifest, Manifest) {
 		test.Fatal("entry and manifest disagree")
 	}
-	expected := []string{"appointments.read", "appointments.manage", "appointments.call", "models", "notify", "style.read", "todos.read"}
+	expected := []string{"appointments.read", "appointments.manage", "appointments.call", "models", "models.catalog.read", "notify", "style.read", "todos.read"}
 	for _, selector := range []string{"owner_activity", "owner_words", "agent_conclusions", "owner_agent_words", "chat_days", "project_activity", "meeting_minutes"} {
 		expected = append(expected, "activity.read:"+selector)
 	}

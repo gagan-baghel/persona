@@ -1440,3 +1440,40 @@ test('stop() aborts active turns, drops queued turns, and drains metadata writes
   const meta = JSON.parse(await readFile(join(dir, 'persona-runtime.json'), 'utf8'))
   assert.equal(meta.failure, undefined, 'stop() must not persist a synthetic shutdown failure to persona-runtime.json')
 })
+
+test('session.start forwards image-only initial prompts and permission prompts fall back to stored tool details', async (t) => {
+  const f = await fixture(t)
+  await f.node.peer.call('session.start', {
+    cwd: f.cwd,
+    assistant: true,
+    permission_mode: 'default',
+    prompt: '',
+    images: [{ data: 'aGVsbG8=', mime: 'image/png' }],
+    client_msg_id: 'start-img-only',
+  })
+  await until('image-only start prompt sent', () => f.acp.prompts.length === 1)
+  assert.deepEqual(
+    f.acp.prompts[0].params.prompt.find((b) => b.type === 'image'),
+    { type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' },
+  )
+
+  // Grok ACP emits tool details in tool_call and may omit title/rawInput on session/request_permission.
+  f.acp.update({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'perm-stored',
+    _meta: { 'x.ai/tool': { name: 'run_terminal_command' } },
+    title: 'Run command',
+    rawInput: { command: 'ls -la /tmp' },
+  })
+  f.node.resolve = () => ({ allow: true })
+  const perm = await f.acp.request('session/request_permission', {
+    sessionId: RAW,
+    toolCall: { toolCallId: 'perm-stored' },
+    options: [{ kind: 'allow_once', optionId: 'yes' }],
+  })
+  assert.deepEqual(perm, { outcome: { outcome: 'selected', optionId: 'yes' } })
+  assert.equal(f.node.asked.length, 1)
+  assert.equal(f.node.asked[0].tool_name, 'Bash')
+  assert.deepEqual(f.node.asked[0].tool_input, { command: 'ls -la /tmp' })
+  await f.done()
+})

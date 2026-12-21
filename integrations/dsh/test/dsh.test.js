@@ -233,6 +233,49 @@ test('a bounded catch-up window does not jump over non-displayed records', async
   assert.deepEqual(second.items.map((item) => item.text), ['tail'])
 })
 
+test('after_seq catch-up narrows the read window instead of skipping missed events when pages carry fewer than 200 events', async (t) => {
+  const { n, ctl, rt } = await setup(t)
+  const events = Array.from({ length: 1500 }, (_, seq) => text(seq, 'assistant', `message ${seq}`))
+  ctl.add('session-capped', {}, events)
+  ctl.add('session-non-event-gap', {}, events.slice(0, 50))
+  const origPage = ctl.page.bind(ctl)
+  ctl.page = async (req) => {
+    if (req.address?.sessionId === 'session-capped') {
+      const capped = await origPage({ ...req, maxMessages: Math.min(req.maxMessages ?? 200, 50) })
+      return {
+        records: [{ type: 'checkpoint' }, ...capped.records],
+        hasMore: capped.hasMore,
+      }
+    }
+    if (req.address?.sessionId === 'session-non-event-gap') {
+      return { records: [{ type: 'checkpoint' }], hasMore: true }
+    }
+    return origPage(req)
+  }
+  rt.start()
+  await n.ready
+
+  const seen = []
+  let cursor = 100
+  let guard = 0
+  while (guard++ < 10) {
+    const batch = await n.peer.call('session.items', { session_id: 'session-capped', after_seq: cursor })
+    assert.equal(batch.from_seq, cursor)
+    seen.push(...batch.items.map((item) => item.text))
+    cursor = batch.to_seq
+    if (!batch.more_after) break
+  }
+  assert.equal(cursor, 1500)
+  assert.equal(seen.length, 1400, 'all missed messages from seq 100..1499 must be delivered without gaps')
+  assert.equal(seen[0], 'message 100')
+  assert.equal(seen.at(-1), 'message 1499')
+
+  await assert.rejects(
+    n.peer.call('session.items', { session_id: 'session-non-event-gap', after_seq: 10 }),
+    { code: 'unavailable' },
+  )
+})
+
 test('sends with the client message id, queued when idle and steered while working', async (t) => {
   const { n, ctl, ev, rt } = await setup(t)
   ctl.add('session-s', {}, [text(0, 'user', 'hi')])

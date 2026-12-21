@@ -1147,7 +1147,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 			_ = s.clearRecordedStartAttempt(context.WithoutCancel(ctx), t)
 			return "", "", err
 		}
-		if err == errGatewayTaskHandled || errors.As(err, &stateErr) || errors.As(err, &blocked) || errors.As(err, &holdErr) {
+		if err == errGatewayTaskHandled || errors.As(err, &stateErr) || errors.As(err, &blocked) || errors.As(err, &holdErr) || errors.Is(err, errLaunchClaimMismatch) {
 			return "", "", err
 		}
 		attrLauncher := startLauncher

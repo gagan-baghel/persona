@@ -97,6 +97,7 @@
   "speech_meetings_confirm": "Send new meeting recordings to this service for transcription? Charges may apply.",
   "scope_machines_pair": "Pair new computers (pending your confirmation)",
   "scope_launchers_read": "View the launcher picker's model providers (names and models only; never keys, gateway addresses, proxy or machine details)",
+  "scope_models_catalog_read": "View redacted model bindings and catalogs (model IDs and capabilities only; never keys, addresses or machine details)",
   "scope_machines_exec": "Run commands on your computers (requires your confirmation each time)",
   "scope_browser_run": "Run scripts in an isolated tab of your paired computer's browser",
   "scope_notify": "Send notifications to your devices",

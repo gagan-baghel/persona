@@ -925,3 +925,75 @@ test('failed initial prompt during session.start rolls back persisted identity f
   )
 })
 
+test('reloads cached transcript when a scan observes a newer external updatedAt', async (t) => {
+  const { cwd, storage, call } = await setup(t)
+  const nativeId = 'native-external-update'
+  const session = { session_id: `hermes-${nativeId}` }
+  const sessionFile = join(storage, `${nativeId}.json`)
+  const initialUpdates = [
+    sessionText('user_message_chunk', 'first question'),
+    sessionText('agent_message_chunk', 'first answer'),
+  ]
+  await writeFile(sessionFile, JSON.stringify({
+    info: { sessionId: nativeId, cwd, updatedAt: '2026-06-01T10:00:00.000Z' },
+    updates: initialUpdates,
+  }))
+
+  // Initial view loads s.content into memory and keeps an idle worker alive.
+  const before = await call('session.items', session)
+  assert.deepEqual(before.items.map((i) => i.text), ['first question', 'first answer'])
+  const beforeHistory = (await call('sessions.history', { since: new Date(0).toISOString() }))
+    .rows.find((r) => r.session_id === session.session_id)
+
+  // Simulate Hermes continuing the session externally (CLI/TUI/gateway), advancing updatedAt.
+  const externalUpdates = [
+    ...initialUpdates,
+    sessionText('user_message_chunk', 'external follow-up'),
+    sessionText('agent_message_chunk', 'external reply'),
+  ]
+  await writeFile(sessionFile, JSON.stringify({
+    info: { sessionId: nativeId, cwd, updatedAt: '2026-06-01T10:05:00.000Z' },
+    updates: externalUpdates,
+  }))
+
+  // A subsequent scan picks up the newer updatedAt and bumps rev.
+  const scanned = (await call('sessions.history', { since: new Date(0).toISOString() }))
+    .rows.find((r) => r.session_id === session.session_id)
+  assert.equal(scanned.updated_at, '2026-06-01T10:05:00.000Z')
+  assert.ok(scanned.rev > beforeHistory.rev, 'scan must bump rev when an already-loaded session advances externally')
+
+  // Reading items/cursor must reload the updated transcript instead of serving stale cached content.
+  const after = await call('session.items', session)
+  assert.notEqual(after.history, before.history)
+  assert.deepEqual(
+    after.items.map((i) => i.text),
+    ['first question', 'first answer', 'external follow-up', 'external reply'],
+  )
+  assert.equal(after.to_seq, 4)
+
+  // Another external update followed by a Persona send must also reload before appending the new prompt.
+  await writeFile(sessionFile, JSON.stringify({
+    info: { sessionId: nativeId, cwd, updatedAt: '2026-06-01T10:10:00.000Z' },
+    updates: [
+      ...externalUpdates,
+      sessionText('user_message_chunk', 'second external turn'),
+      sessionText('agent_message_chunk', 'second external reply'),
+    ],
+  }))
+  await call('sessions.history', { since: new Date(0).toISOString() })
+  await call('session.send', { ...session, text: 'from persona' })
+  await until(
+    'persona reply appended after reloaded external turn',
+    async () => (await call('session.items', session)).items.at(-1)?.text === 'echo: from persona',
+  )
+  assert.deepEqual(
+    (await call('session.items', session)).items.map((i) => i.text),
+    [
+      'first question', 'first answer',
+      'external follow-up', 'external reply',
+      'second external turn', 'second external reply',
+      'from persona', 'echo: from persona',
+    ],
+  )
+})
+

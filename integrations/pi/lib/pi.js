@@ -434,8 +434,12 @@ export function createPiHost(deps, options = {}) {
     return it
   }
 
+  function normalizeImages(raw) {
+    return (Array.isArray(raw) ? raw : []).filter((i) => i?.data).map((i) => ({ type: 'image', data: i.data, mimeType: i.mime || i.media_type || 'image/jpeg' }))
+  }
+
   function content(params) {
-    const images = (params.images ?? []).filter((i) => i?.data).map((i) => ({ type: 'image', data: i.data, mimeType: i.mime || 'image/jpeg' }))
+    const images = normalizeImages(params.images)
     const text = typeof params.text === 'string' ? params.text : ''
     if (!text.trim() && images.length === 0) throw new RpcError('消息是空的', 'bad_request')
     return { text, images }
@@ -575,7 +579,14 @@ export function createPiHost(deps, options = {}) {
     // No prompt is released until assistant state has been durably recorded.
     if (params.assistant === true && (params.model || params.effort || !['', 'default', 'bypassPermissions'].includes(params.permission_mode || ''))) throw new RpcError('This pi configuration is unsupported', 'readonly_unsupported')
     const prompt = typeof params.prompt === 'string' ? params.prompt.trim() : ''
-    const res = await webCall('/api/agent/new', prompt && params.assistant !== true ? { cwd: params.cwd, type: 'prompt', message: prompt } : { cwd: params.cwd, type: 'ensure_session' })
+    const images = normalizeImages(params.images)
+    const hasInitial = Boolean(prompt || images.length)
+    const res = await webCall(
+      '/api/agent/new',
+      hasInitial && params.assistant !== true
+        ? { cwd: params.cwd, type: 'prompt', message: prompt, ...(images.length ? { images } : {}) }
+        : { cwd: params.cwd, type: 'ensure_session' },
+    )
     const id = res?.sessionId
     if (!id) throw new RpcError('pi-web 没有返回会话', 'start_failed')
     if (params.assistant === true) {
@@ -585,7 +596,7 @@ export function createPiHost(deps, options = {}) {
       // No prompt went to pi-web before recording the assistant: the switch rolls back.
       if (!running && !path) throw new RpcError('The prepared pi session is not yet available', 'assistant_supervision_runtime', { delivered: 'none' })
       recordAssistant(running?.ctx.sessionManager || deps.SessionManager.open(path), params)
-      if (prompt) await send({ ...params, session_id: id, text: prompt })
+      if (hasInitial) await send({ ...params, session_id: id, text: prompt })
     }
     // offline: it runs in pi-web, not here (the extension there lists it as running; the node takes that row).
     return { session: { session_id: id, cwd: params.cwd, title: basename(params.cwd), status: 'offline',

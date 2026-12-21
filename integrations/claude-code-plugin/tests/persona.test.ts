@@ -1416,6 +1416,86 @@ describe('persona plugin', () => {
     expect(await $.classic.PermissionRequest(permEvent() as never)).toEqual({})
     expect(calls().length).toBe(4)
   })
+
+  test('cancels active permission waits and notifies /permission-done on session.end (terminal and /clear)', async ($, on) => {
+    let releasePerm1: ((a: Answer) => void) | undefined
+    let releasePerm2: ((a: Answer) => void) | undefined
+    let permCall = 0
+    const w = world(
+      on,
+      [
+        { status: 200, body: { permissions: true, retry_ms: 1 } },
+        { status: 200, body: { permissions: true, retry_ms: 1 } },
+      ],
+      { HOME: '/home/me' },
+      {
+        onPermission: () => {
+          permCall++
+          return new Promise<Answer>(resolve => {
+            if (permCall === 1) releasePerm1 = resolve
+            else releasePerm2 = resolve
+          })
+        },
+      },
+    )
+    const sessionEnd = ($.session as unknown as { end?: (e: Record<string, unknown>) => Promise<unknown> }).end
+    try {
+      await $.session.start(start)
+      await w.clock.settle()
+
+      // /clear ends the current session: active permission waits for that session must cancel and withdraw their cards.
+      const perm1 = $.classic.PermissionRequest(permEvent({ tool_input: { command: 'echo clear' } }) as never)
+      let perm1Settled = false
+      void perm1.then(() => {
+        perm1Settled = true
+      })
+      await w.clock.settle()
+      const firstPermReq = w.requests.find(r => r.url.endsWith('/permission'))
+      expect(firstPermReq).toBeDefined()
+
+      await sessionEnd?.call($.session, { reason: 'clear', sessionId: SESSION })
+      await w.clock.settle()
+
+      expect(perm1Settled).toBe(true)
+      expect(await perm1).toEqual({})
+      const clearDones = w.requests.filter(r => r.url.endsWith('/permission-done'))
+      expect(clearDones).toHaveLength(1)
+      expect(clearDones[0]?.body).toEqual({
+        session_id: SESSION,
+        req_ids: [firstPermReq?.body.req_id],
+        reason: 'session_end',
+      })
+
+      // After the surviving poll loop re-authorizes permissions, a terminal session.end must cancel all active waits.
+      await w.clock.advance(1)
+      await w.clock.settle()
+      const perm2 = $.classic.PermissionRequest(permEvent({ tool_input: { command: 'echo exit' } }) as never)
+      let perm2Settled = false
+      void perm2.then(() => {
+        perm2Settled = true
+      })
+      await w.clock.settle()
+      const secondPermReq = w.requests.filter(r => r.url.endsWith('/permission'))[1]
+      expect(secondPermReq).toBeDefined()
+
+      await sessionEnd?.call($.session, { reason: 'other', sessionId: SESSION, resume: { id: SESSION } })
+      await w.clock.settle()
+
+      expect(perm2Settled).toBe(true)
+      expect(await perm2).toEqual({})
+      const allDones = w.requests.filter(r => r.url.endsWith('/permission-done'))
+      expect(allDones).toHaveLength(2)
+      expect(allDones[1]?.body).toEqual({
+        session_id: SESSION,
+        req_ids: [secondPermReq?.body.req_id],
+        reason: 'session_end',
+      })
+    } finally {
+      releasePerm1?.({ status: 200, body: { action: 'passthrough' } })
+      releasePerm2?.({ status: 200, body: { action: 'passthrough' } })
+      await w.clock.settle()
+    }
+  })
 })
 
 describe('protocol helpers', () => {

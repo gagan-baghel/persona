@@ -3849,3 +3849,69 @@ test('an entry Paseo cannot send even alone stops the read there with an error, 
   const all = pushes().slice(before).flatMap((p) => p.items)
   assert.equal(new Set(all.map((i) => i.id)).size, all.length, 'each item once')
 })
+
+test('a plan request resolved while withPlan is still fetching does not emit a spurious interaction.cancel', async (t) => {
+  const { fake, node, bridge, a } = await setup(t)
+  fake.setTimeline(a.claude.id, [entry(7, { type: 'tool_call', callId: 'toolu_p', name: 'ExitPlanMode', status: 'running', error: null, detail: { type: 'plan', text: '## Plan' } })])
+  let releaseTimeline
+  fake.handlers.fetch_agent_timeline_request = (msg, c) => {
+    releaseTimeline = () => fake.answer(c, msg)
+    return null
+  }
+  fake.permission(a.claude.id, {
+    id: 'plan-resolved-early', provider: 'claude', name: 'ExitPlanMode', kind: 'plan',
+    input: {}, metadata: { toolUseId: 'toolu_p' },
+    actions: [{ id: 'reject', behavior: 'deny' }, { id: 'implement', behavior: 'allow' }],
+  })
+  try {
+    await until('withPlan timeline fetch started', () => typeof releaseTimeline === 'function')
+    fake.resolvePermission(a.claude.id, 'plan-resolved-early', { behavior: 'allow' })
+    await until('ask entry cleared after resolution', () => !bridge.state.asks.has('plan-resolved-early'))
+  } finally {
+    releaseTimeline?.()
+  }
+  // Drain the websocket and event loop via an observable agent update.
+  fake.update(a.claude.id, { title: 'After early plan resolution' })
+  await until('post-resolution update observed', () =>
+    node.last('runtime.sessions')?.sessions.some((s) => s.title === 'After early plan resolution'))
+  assert.equal(node.asked.length, 0)
+  assert.deepEqual(node.all('interaction.cancel'), [])
+})
+
+test('a stale aborted withPlan does not cancel a re-asked live plan card sharing the same interaction id', async (t) => {
+  const { fake, node, bridge, a } = await setup(t)
+  fake.setTimeline(a.claude.id, [entry(7, { type: 'tool_call', callId: 'toolu_p', name: 'ExitPlanMode', status: 'running', error: null, detail: { type: 'plan', text: '## Plan' } })])
+  let releaseFirst
+  let calls = 0
+  fake.handlers.fetch_agent_timeline_request = (msg, c) => {
+    if (++calls === 1) {
+      releaseFirst = () => fake.answer(c, msg)
+      return null
+    }
+    return undefined
+  }
+  let answerLive
+  node.resolve = () => new Promise((r) => { answerLive = r })
+  t.after(() => answerLive?.({ dismiss: true }))
+  const req = {
+    id: 'plan-reasked', provider: 'claude', name: 'ExitPlanMode', kind: 'plan',
+    input: {}, metadata: { toolUseId: 'toolu_p' },
+    actions: [{ id: 'reject', behavior: 'deny' }, { id: 'implement', behavior: 'allow' }],
+  }
+  fake.permission(a.claude.id, req)
+  try {
+    await until('first withPlan fetch started', () => typeof releaseFirst === 'function')
+    // Snapshot momentarily omits the permission (aborting entry 1), then the same request re-arrives and goes live.
+    fake.update(a.claude.id, { pendingPermissions: [] })
+    await until('first ask aborted', () => !bridge.state.asks.has('plan-reasked'))
+    fake.permission(a.claude.id, req)
+    await until('second plan card live on phone', () => node.asked.length === 1 && typeof answerLive === 'function')
+    assert.equal(node.asked[0].plan, '## Plan')
+  } finally {
+    releaseFirst?.()
+  }
+  fake.update(a.claude.id, { title: 'After stale withPlan reply' })
+  await until('post-stale-reply update observed', () =>
+    node.last('runtime.sessions')?.sessions.some((s) => s.title === 'After stale withPlan reply'))
+  assert.deepEqual(node.all('interaction.cancel'), [], 'stale aborted withPlan must not cancel the live card')
+})

@@ -32,7 +32,7 @@ func (s *Service) healthRel() string { return path.Join(compat.StateDir, identit
 
 // healthCwd is this manager's health space directory on d, or "" while d has not reported its home.
 func (s *Service) healthCwd(d Device) string {
-	return stateDirOn(d.Home, d.DataDir, identity.HealthDirName(s.id))
+	return identity.StateDirOn(d.Home, d.DataDir, identity.HealthDirName(s.id))
 }
 
 // spaceCwd is the directory of space ("" the assistant's own) on d: the health space's, or a track's whose template is
@@ -46,7 +46,7 @@ func (s *Service) spaceCwd(ctx context.Context, d Device, space string) string {
 		return s.healthCwd(d)
 	}
 	if e, ok := s.spaceTrack(ctx, space); ok {
-		return stateDirOn(d.Home, d.DataDir, e.DirName)
+		return identity.StateDirOn(d.Home, d.DataDir, e.DirName)
 	}
 	return ""
 }

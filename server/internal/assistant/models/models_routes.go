@@ -378,6 +378,7 @@ func (c *Component) larkAgentIncompatibleStatus(ctx context.Context, l i18n.Lang
 }
 
 func (c *Component) ModelConfigRoutes() {
+	c.host.Handle("GET /api/v1/model-config/catalog", c.serveExtensionModelCatalog)
 	c.host.Handle("GET /api/v1/model-config", func(w http.ResponseWriter, r *http.Request) {
 		// Every purpose shares the provider list, settings reads and device inventory.
 		ctx := c.host.WithRequestDeviceMemo(r.Context())

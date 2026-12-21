@@ -3,6 +3,7 @@ import { constants } from 'node:fs'
 import { lstat, open, readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { RpcError, appToolName, clipInput, page, snippet } from '../runtime-sdk/index.js'
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
@@ -355,7 +356,10 @@ export function cursorStore(root, { includeIde = false } = {}) {
       }
     }
     const changed = next.size !== catalog.size ||
-      [...next].some(([key, v]) => v.path !== catalog.get(key)?.path || v.fileRev !== catalog.get(key)?.fileRev)
+      [...next].some(([key, v]) => {
+        const prev = catalog.get(key)
+        return v.path !== prev?.path || v.fileRev !== prev?.fileRev || !isDeepStrictEqual(v.row, prev?.row)
+      })
     catalog = next
     return changed
   }

@@ -53,10 +53,11 @@ type liveCall struct {
 
 // Calls is the registry; its zero value is empty. The root's Service keeps one (its calls), which New is handed.
 type Calls struct {
-	mu      sync.Mutex
-	calls   map[assistantwire.LiveCallID]*liveCall
-	sweep   *time.Timer // fires at the earliest until
-	d3Admit func() bool // optional D3 handover admission predicate for new live calls
+	mu       sync.Mutex
+	calls    map[assistantwire.LiveCallID]*liveCall
+	sweep    *time.Timer // fires at the earliest until
+	sweepGen uint64      // monotonic token fencing stale sweep callbacks
+	d3Admit  func() bool // optional D3 handover admission predicate for new live calls
 }
 
 // SetD3Admit installs an optional admission check consulted before admitting a new live call
@@ -178,6 +179,10 @@ func (l *Calls) ActiveCount(now time.Time) int {
 func (l *Calls) nextOver() time.Time {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.nextOverLocked()
+}
+
+func (l *Calls) nextOverLocked() time.Time {
 	var at time.Time
 	for _, c := range l.calls {
 		if at.IsZero() || c.until.Before(at) {
@@ -196,22 +201,33 @@ func (c *Component) liveCallsChanged(ctx context.Context, end ...assistantwire.L
 // armLiveSweep has the registry looked at when its earliest call is over, so the apps hear of a call that stopped
 // being reported without anyone reading the list.
 func (c *Component) armLiveSweep() {
-	at := c.calls.nextOver()
 	c.calls.mu.Lock()
 	defer c.calls.mu.Unlock()
+	c.armLiveSweepLocked()
+}
+
+func (c *Component) armLiveSweepLocked() {
 	if c.calls.sweep != nil {
 		c.calls.sweep.Stop()
 		c.calls.sweep = nil
 	}
+	c.calls.sweepGen++
+	at := c.calls.nextOverLocked()
 	if at.IsZero() {
 		return
 	}
+	gen := c.calls.sweepGen
 	c.calls.sweep = time.AfterFunc(time.Until(at)+time.Second, func() {
 		if _, dropped := c.calls.list(time.Now()); dropped {
 			c.liveCallsChanged(context.Background())
 			return
 		}
-		c.armLiveSweep()
+		c.calls.mu.Lock()
+		defer c.calls.mu.Unlock()
+		if c.calls.sweepGen != gen {
+			return
+		}
+		c.armLiveSweepLocked()
 	})
 }
 
@@ -348,6 +364,9 @@ func (c *Component) putLiveCall(w http.ResponseWriter, r *http.Request) {
 		call.Device = c.describeDevice(r.Context(), body.DeviceID) // once, when it starts: the heartbeat asks nothing
 	}
 	changed, ending, full, d3Closed := c.calls.putChecked(call, now.Add(liveVoiceStale), now)
+	if changed {
+		c.liveCallsChanged(r.Context())
+	}
 	if d3Closed {
 		w.Header().Set("Retry-After", "5")
 		http.Error(w, "manager handover in progress", http.StatusServiceUnavailable)
@@ -356,9 +375,6 @@ func (c *Component) putLiveCall(w http.ResponseWriter, r *http.Request) {
 	if full {
 		liveErr(w, http.StatusServiceUnavailable, "full")
 		return
-	}
-	if changed {
-		c.liveCallsChanged(r.Context())
 	}
 	apierr.WriteJSON(w, assistantwire.LiveCallReported{Ending: ending})
 }

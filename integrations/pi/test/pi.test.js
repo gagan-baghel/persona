@@ -1582,3 +1582,89 @@ test('piWebOf honors -H host and pi-web HTTP calls bracket bare IPv6 hosts', asy
   assert.ok(seenUrls.includes('http://[::1]:30141/api/agent/debug'), `expected bracketed IPv6 debug URL, got ${JSON.stringify(seenUrls)}`)
   assert.ok(seenUrls.includes('http://[::1]:30141/api/agent/new'), `expected bracketed IPv6 webCall URL, got ${JSON.stringify(seenUrls)}`)
 })
+
+test('session.start forwards attached images for standard and assistant pi-web sessions', async (t) => {
+  const n = await startFakeNode(t)
+  const calls = []
+  let seq = 0
+  const diskSessions = []
+  const smByPath = new Map()
+  const host = createPiHost({
+    SessionManager: {
+      listAll: async () => diskSessions,
+      open: (path) => smByPath.get(path),
+    },
+    web: { port: 30141, host: '127.0.0.1' },
+    fetch: async (url, init) => {
+      const parsed = new URL(url)
+      const body = init?.body ? JSON.parse(init.body) : undefined
+      calls.push({ path: parsed.pathname, body })
+      if (parsed.pathname === '/api/agent/new') {
+        const id = `s-img-${++seq}`
+        const path = `/tmp/${id}.jsonl`
+        const sm = sessionManager(id, body.cwd, [])
+        sm.appendCustomEntry = (customType, data) => sm.entries.push({ type: 'custom', id: `c-${sm.entries.length}`, customType, data })
+        smByPath.set(path, sm)
+        diskSessions.push({ id, path, cwd: body.cwd, modified: new Date() })
+        return new Response(JSON.stringify({ sessionId: id }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ success: true }), { status: 200 })
+    },
+    pid: 4242,
+  }, { listDisk: true, socketPath: n.path, retryMs: 20, pushDelayMs: 5 })
+  t.after(() => host.stop())
+  host.start()
+  await n.ready
+
+  // 1. Standard start with text + image (media_type).
+  await n.peer.call('session.start', {
+    cwd: '/w/app',
+    prompt: 'check this screenshot',
+    images: [{ data: 'aGVsbG8=', media_type: 'image/png' }],
+  })
+  assert.deepEqual(calls.at(-1), {
+    path: '/api/agent/new',
+    body: {
+      cwd: '/w/app',
+      type: 'prompt',
+      message: 'check this screenshot',
+      images: [{ type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' }],
+    },
+  })
+
+  // 2. Standard image-only start (empty prompt).
+  await n.peer.call('session.start', {
+    cwd: '/w/app',
+    prompt: '',
+    images: [{ data: 'c2hvdA==', mime: 'image/webp' }],
+  })
+  assert.deepEqual(calls.at(-1), {
+    path: '/api/agent/new',
+    body: {
+      cwd: '/w/app',
+      type: 'prompt',
+      message: '',
+      images: [{ type: 'image', data: 'c2hvdA==', mimeType: 'image/webp' }],
+    },
+  })
+
+  // 3. Assistant image-only start must still ensure_session, record assistant state, and forward images to send().
+  const beforeAsst = calls.length
+  await n.peer.call('session.start', {
+    cwd: '/w/app',
+    assistant: true,
+    prompt: '',
+    images: [{ data: 'YXNzdA==', media_type: 'image/png' }],
+  })
+  assert.deepEqual(calls.slice(beforeAsst), [
+    { path: '/api/agent/new', body: { cwd: '/w/app', type: 'ensure_session' } },
+    {
+      path: '/api/agent/s-img-3',
+      body: {
+        type: 'prompt',
+        message: '',
+        images: [{ type: 'image', data: 'YXNzdA==', mimeType: 'image/png' }],
+      },
+    },
+  ])
+})

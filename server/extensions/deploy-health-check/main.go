@@ -59,6 +59,51 @@ type Verifier struct {
 	now     func() time.Time
 }
 
+func normalizeEnv(raw string) string {
+	return strings.ToLower(strings.TrimSpace(raw))
+}
+
+func normalizeRepo(raw string) string {
+	raw = strings.TrimSpace(raw)
+	host, rest, ok := strings.Cut(raw, "/")
+	if !ok {
+		return raw
+	}
+	return strings.ToLower(host) + "/" + rest
+}
+
+func targetKey(env, repo string) string {
+	return normalizeEnv(env) + ":" + normalizeRepo(repo)
+}
+
+func normalizeTargetKey(raw string) string {
+	env, repo, ok := strings.Cut(raw, ":")
+	if !ok {
+		return strings.TrimSpace(raw)
+	}
+	return targetKey(env, repo)
+}
+
+func normalizeTarget(t target) target {
+	return target{
+		EndpointURL: strings.TrimSpace(t.EndpointURL),
+		TargetURL:   strings.TrimSpace(t.TargetURL),
+	}
+}
+
+func isFullCommitSHA(s string) bool {
+	if len(s) != 40 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
 // NewVerifier creates a Verifier with optional initial targets and HTTP client.
 func NewVerifier(targets map[string]target, client *http.Client) *Verifier {
 	if client == nil {
@@ -66,7 +111,7 @@ func NewVerifier(targets map[string]target, client *http.Client) *Verifier {
 	}
 	copied := make(map[string]target, len(targets))
 	for k, v := range targets {
-		copied[k] = v
+		copied[normalizeTargetKey(k)] = normalizeTarget(v)
 	}
 	return &Verifier{targets: copied, client: client, now: time.Now}
 }
@@ -74,9 +119,9 @@ func NewVerifier(targets map[string]target, client *http.Client) *Verifier {
 // Check answers deploy.check by fetching the configured health JSON endpoint for (environment, repository).
 func (v *Verifier) Check(ctx context.Context, p wire.DeployCheckParams) (wire.DeployCheckResult, error) {
 	v.mu.RLock()
-	target, ok := v.targets[p.Environment+":"+p.Repository]
+	target, ok := v.targets[targetKey(p.Environment, p.Repository)]
 	v.mu.RUnlock()
-	if !ok || strings.TrimSpace(target.EndpointURL) == "" {
+	if !ok || target.EndpointURL == "" {
 		return wire.DeployCheckResult{
 			State:     wire.DeployStateUnverified,
 			CheckedAt: v.now().UTC(),
@@ -106,9 +151,13 @@ func (v *Verifier) Check(ctx context.Context, p wire.DeployCheckParams) (wire.De
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return wire.DeployCheckResult{}, &ext.Error{Code: wire.DeployErrorCodeFailed, Message: "invalid health json"}
 	}
-	runningCommit := strings.ToLower(strings.TrimSpace(payload.Commit))
+	rawCommit := strings.ToLower(strings.TrimSpace(payload.Commit))
+	runningCommit := ""
+	if isFullCommitSHA(rawCommit) {
+		runningCommit = rawCommit
+	}
 	runningVersion := strings.TrimSpace(payload.Version)
-	if runningCommit == "" && runningVersion == "" {
+	if rawCommit == "" && runningVersion == "" {
 		return wire.DeployCheckResult{
 			State:     wire.DeployStateUnknown,
 			CheckedAt: v.now().UTC(),
@@ -118,9 +167,12 @@ func (v *Verifier) Check(ctx context.Context, p wire.DeployCheckParams) (wire.De
 	}
 	state := wire.DeployStateUnknown
 	detail := "running commit does not match target commit; exclusion not proven"
-	if runningCommit != "" && runningCommit == strings.ToLower(p.Commit) {
+	targetCommit := strings.ToLower(strings.TrimSpace(p.Commit))
+	if runningCommit != "" && runningCommit == targetCommit {
 		state = wire.DeployStateIn
 		detail = "running commit matches target commit"
+	} else if runningCommit == "" && rawCommit != "" {
+		detail = "health payload commit is not a full 40-character sha; exclusion not proven"
 	}
 	return wire.DeployCheckResult{
 		State:          state,
@@ -144,13 +196,18 @@ func Program(v *Verifier) ext.Program {
 		Init: func(_ context.Context, init *ext.Init, _ *ext.Hub) (map[string]any, error) {
 			if init != nil {
 				var cfg config
-				if err := init.Config(&cfg); err == nil && cfg.Environment != "" && cfg.Repository != "" && cfg.EndpointURL != "" {
-					v.mu.Lock()
-					v.targets[cfg.Environment+":"+cfg.Repository] = target{
-						EndpointURL: cfg.EndpointURL,
-						TargetURL:   cfg.TargetURL,
+				if err := init.Config(&cfg); err == nil {
+					env := normalizeEnv(cfg.Environment)
+					repo := normalizeRepo(cfg.Repository)
+					endpoint := strings.TrimSpace(cfg.EndpointURL)
+					if env != "" && repo != "" && endpoint != "" {
+						v.mu.Lock()
+						v.targets[env+":"+repo] = target{
+							EndpointURL: endpoint,
+							TargetURL:   strings.TrimSpace(cfg.TargetURL),
+						}
+						v.mu.Unlock()
 					}
-					v.mu.Unlock()
 				}
 			}
 			return nil, nil

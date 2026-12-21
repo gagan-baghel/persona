@@ -290,7 +290,9 @@ func TestModelGroupProviderApprovalRechecksRevision(t *testing.T) {
 	setModel(t, s, "kb", ModelBinding{Provider: "launcher.old-provider", Model: "concurrent-model"})
 	concurrent := modelRecordOf(t, s, "kb")
 	allow := true
-	answerCard(t, s, card.ID, proto.Resolution{Allow: &allow})
+	if _, err := s.Action(context.Background(), Action{Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &allow})}); !answerEnded(err, "approval_stale") {
+		t.Fatal(err)
+	}
 	select {
 	case result := <-done:
 		if !strings.Contains(modelGroupResultText(result), "Nothing was applied") {

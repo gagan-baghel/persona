@@ -1161,9 +1161,11 @@ export function createPaseoBridge(deps = {}, options = {}) {
         ac.abort(new Error('answered elsewhere'))
       },
     }
-    card.used = true
     asks.set(request.id, entry)
     withPlan(agentId, request).then((r) => {
+      if (!started || ac.signal.aborted || asks.get(request.id) !== entry) return
+      entry.fresh = !card.used
+      card.used = true
       entry.askedAt = Date.now()
       entry.epoch = hubEpoch
       card.since ??= entry.askedAt
