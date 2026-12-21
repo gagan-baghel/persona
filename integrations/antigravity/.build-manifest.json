@@ -84,6 +84,11 @@
       "out": "lib/oauth-account.js",
       "outSha256": "87b6f29e5fc2e96353e88ea70e04d5e8b2a65686b1105f0884df29e7da51410b"
     },
+    "src/pending-model.ts": {
+      "srcSha256": "039b8254e8791fc18a6f926c2ab8bc01f271f76d2a0213402a70b578c46144dc",
+      "out": "lib/pending-model.js",
+      "outSha256": "b3a6f32c3f3480823152f8b392483aa18b09b12f6fba314fc318356265894444"
+    },
     "src/pool.js": {
       "srcSha256": "6c0a4365a12b71c3a1a2068de8405e78255b862d0427d8c4cd2b7311d74baed4",
       "out": "lib/pool.js",

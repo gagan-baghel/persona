@@ -321,7 +321,20 @@ input.on('line', (line) => {
     if (plan.error && !plan.export) return send({ id: req.id, error: { code: -32000, message: plan.error } })
     const finish = () => send({ id: req.id, result: { stopReason: plan.stopReason || 'end_turn' } })
     if (plan.holdForCancel) heldPrompt = finish
-    else finish()
+    else if (plan.holdUntil) {
+      // a reply that runs until the test lets it end (or cancels it)
+      heldPrompt = finish
+      const wait = () => {
+        if (heldPrompt !== finish) return
+        if (existsSync(`${directory}/${plan.holdUntil}`)) {
+          heldPrompt = undefined
+          finish()
+          return
+        }
+        setTimeout(wait, 20)
+      }
+      setTimeout(wait, 20)
+    } else finish()
     return
   }
   if (req.method === 'session/prompt' && snapshot.promptError) {

@@ -1447,6 +1447,24 @@ test('session.modes forwards optional settled permission_mode returned by the dr
   assert.deepEqual(await n.peer.call('session.modes', { session_id: 's1', permission_mode: 'plan' }), { ok: true })
 })
 
+test('session.modes forwards what the driver says of a queued model change, and nothing else (#38181)', async (t) => {
+  const n = await startFakeNode(t)
+  const replies = {
+    a: { queued: true, extra: 'x' },
+    b: { cancelled: true, permission_mode: 'plan' },
+    c: { applied: true },
+    d: { queued: 'yes', applied: 'now' },
+  }
+  const rt = createRuntime(minimal({ modes: async (p) => replies[p.model] }), { runtime: 'agy', socketPath: n.path, retryMs: 20 })
+  t.after(() => rt.stop())
+  rt.start()
+  await n.ready
+  assert.deepEqual(await n.peer.call('session.modes', { session_id: 's1', model: 'a' }), { ok: true, queued: true })
+  assert.deepEqual(await n.peer.call('session.modes', { session_id: 's1', model: 'b' }), { ok: true, permission_mode: 'plan', cancelled: true })
+  assert.deepEqual(await n.peer.call('session.modes', { session_id: 's1', model: 'c' }), { ok: true, applied: true })
+  assert.deepEqual(await n.peer.call('session.modes', { session_id: 's1', model: 'd' }), { ok: true })
+})
+
 test('archive: caps.archive only with both ways, calls reach the driver, one way alone is not offered', async (t) => {
   const n = await startFakeNode(t)
   const got = []

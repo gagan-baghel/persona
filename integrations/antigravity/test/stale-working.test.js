@@ -34,6 +34,15 @@ const nativeRecord = (step) => ({
 
 const cancelledInputNative = nativeRecord({ step_index: 4, type: 'USER_INPUT', content: 'Interrupt me', status: 'DONE', created_at: at })
 
+// A model change while Antigravity is busy waits for it to rest instead of being refused (#38181): the probe that a
+// conversation still counts as busy. The probe's pick is dropped again so it never applies later.
+async function assertModesHeld(node, calls, message = 'session.modes must wait while the conversation is busy') {
+  const reply = await node.peer.call('session.modes', { session_id: SESSION, model: 'held-probe-model' })
+  assert.equal(reply.queued, true, message)
+  assert.ok(!calls().some((c) => c.method === 'session/set_model' && c.params?.modelId === 'held-probe-model'), message)
+  assert.equal((await node.peer.call('session.modes', { session_id: SESSION, cancel_queued_model: true })).cancelled, true, message)
+}
+
 async function setupSession(t, {
   extraNativeSteps = [],
   promptPlan = [{ holdForCancel: true, export: true, stopReason: 'cancelled' }],
@@ -156,13 +165,11 @@ test('session.modes respects withoutStaleWorking and still blocks on genuine new
   assert.ok(calls().some((c) => c.method === 'session/set_model' && c.params?.modelId === 'test-model'))
 
   setSummary('CASCADE_RUN_STATUS_RUNNING', stepCount + 1)
-  // A reasoning-effort change is a model change on Antigravity (each effort is a variant). Refused during a reply with a
-  // code the hub words for people, not a bare error it can only call internal (#37054).
-  await assert.rejects(
-    node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }),
-    (error) => /Antigravity session is busy/.test(error.message) && error.code === 'busy' && error.data?.delivered === 'none' &&
-      error.data?.retryable === true && error.data?.reason === 'agy_turn_running',
-  )
+  // A reasoning-effort change is a model change on Antigravity (each effort is a variant). During a reply it waits for
+  // the reply to end instead of being refused (#38181, pending-model.test.js); picking the running model changes nothing.
+  assert.deepEqual(await node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }), { ok: true })
+  assert.deepEqual(await node.peer.call('session.modes', { session_id: SESSION, model: 'other-model' }), { ok: true, queued: true })
+  assert.equal(calls().filter((c) => c.method === 'session/set_model').length, 1)
 })
 
 test('session.fork respects withoutStaleWorking and still blocks on genuine new native steps', async (t) => {
@@ -204,7 +211,7 @@ test('session.send supervision policy changes respect withoutStaleWorking and st
 })
 
 test('session.rewind succeeds under stale CASCADE_RUN_STATUS_RUNNING, survives async SQLite lag, and re-anchors staleWorkingAt to target.index', async (t) => {
-  const { node, home, setSummary, row, stepCount } = await setupSession(t, {
+  const { node, calls, home, setSummary, row, stepCount } = await setupSession(t, {
     snapshotExtra: { holdAfterRevertOnce: true },
   })
 
@@ -240,10 +247,7 @@ test('session.rewind succeeds under stale CASCADE_RUN_STATUS_RUNNING, survives a
   setSummary('CASCADE_RUN_STATUS_RUNNING', 3)
   await node.peer.call('session.rename', { session_id: SESSION, title: 'Refresh after rewind' })
   await until('new native turn at lower step_count is reported working', () => row()?.title === 'Refresh after rewind' && row()?.status === 'working', SLOW)
-  await assert.rejects(
-    node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }),
-    /Antigravity session is busy/,
-  )
+  await assertModesHeld(node, calls)
   await assert.rejects(
     node.peer.call('session.rewind', {
       session_id: SESSION,
@@ -353,10 +357,7 @@ test('persisted stale-working mark survives companion restart, unlocks modes and
 
   // Genuine external progress (step_count advancing past the persisted mark) unmasks and blocks again.
   fx.setSummary('CASCADE_RUN_STATUS_RUNNING', fx.stepCount + 1)
-  await assert.rejects(
-    fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }),
-    /Antigravity session is busy/,
-  )
+  await assertModesHeld(fx.node, fx.calls)
   assert.equal(readFileSync(join(fx.brainDir, STALE_WORKING), 'utf8').trim(), '', 'unmask clears persisted stale mark')
 
   // Re-mark via idle interrupt, restart again, and verify send with restart_worker recovers cleanly.
@@ -395,10 +396,7 @@ test('normal turn completion while DB stays RUNNING persists stale mark across r
 
   // If external work advances step_count past the persisted mark, modes must reject as busy.
   fx.setSummary('CASCADE_RUN_STATUS_RUNNING', 7)
-  await assert.rejects(
-    fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }),
-    /Antigravity session is busy/,
-  )
+  await assertModesHeld(fx.node, fx.calls)
 
   // Re-mark via idle interrupt, restart again, and verify follow-up send succeeds.
   assert.equal((await fx.node.peer.call('session.interrupt', { session_id: SESSION }))?.settled, true)
@@ -421,10 +419,7 @@ test('dead crashed turn owner immediately unlocks stuck RUNNING on restart while
   // While child agy (999992) is still alive, the runtime must keep protecting the active external turn.
   await fx.restart({ isPidDead: (pid) => pid === 999991 })
   assert.equal(fx.row()?.status, 'working', 'live child agy process must stay working')
-  await assert.rejects(
-    fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }),
-    /Antigravity session is busy/,
-  )
+  await assertModesHeld(fx.node, fx.calls)
   await assert.rejects(
     fx.node.peer.call('session.send', { session_id: SESSION, text: 'Blocked', restart_worker: true }),
     /Antigravity session is busy/,
@@ -474,10 +469,7 @@ test('abandoned quiet RUNNING without markers unlocks modes, send_now, and cold-
   writeFileSync(taskLog, 'still running\n')
   await fx.restart()
   assert.equal(fx.row()?.status, 'working', 'fresh task log keeps quiet RUNNING protected')
-  await assert.rejects(
-    fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }),
-    /Antigravity session is busy/,
-  )
+  await assertModesHeld(fx.node, fx.calls)
   await assert.rejects(
     fx.node.peer.call('session.queue.send_now', { session_id: SESSION }),
     /Antigravity session is busy/,
@@ -534,10 +526,7 @@ test('abandoned unowned native RUNNING skips cold-start gate and allows modes wh
     runtimeOpts: { coldStartGateMs: 500 },
   })
   // Fresh external RUNNING must block session.modes.
-  await assert.rejects(
-    fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }),
-    /Antigravity session is busy/,
-  )
+  await assertModesHeld(fx.node, fx.calls)
 
   // Age both the transcript and summary past the quiet threshold without any Persona ownership markers.
   const staleAt = new Date(Date.now() - 25 * 60_000)
@@ -620,11 +609,7 @@ test('live crashed turn owner stays busy across quiet files past staleNativeWork
       fx.logs.some((line) => line.includes('"source":"external_native_working"')),
       `${label}: coldStartBusy must report external_native_working`,
     )
-    await assert.rejects(
-      fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }),
-      /Antigravity session is busy/,
-      `${label}: session.modes must stay blocked`,
-    )
+    await assertModesHeld(fx.node, fx.calls, `${label}: session.modes must stay blocked`)
     await assert.rejects(
       fx.node.peer.call('session.queue.send_now', { session_id: SESSION }),
       /Antigravity session is busy/,
