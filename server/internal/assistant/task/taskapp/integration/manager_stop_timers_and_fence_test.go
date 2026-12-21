@@ -517,6 +517,7 @@ func TestManagerStopCancelsParkDeployParkReplyAndPRFollowupSweeps(t *testing.T) 
 		hub.hookMu.Unlock()
 
 		s1 := newStopGateService(t, hub, database, &testTaskTimings{DeployTick: 15 * time.Millisecond}, nil)
+		s1.SetExtensions(&stopGateGitHubExt{connected: true})
 		stopMgr, stopped, _ := startBusHubRun(t, s1, helloHub(t))
 		waitChan(t, "sweepParkRepliesBounded ConnectorsLarkReply", 8*time.Second, entered)
 
