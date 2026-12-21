@@ -291,3 +291,15 @@ func TestTaskPlanRefusesAMachineFreeTaskNoComputerStarts(t *testing.T) {
 	}}})
 	refusedPlan(t, svc, base, err, out, "task 1: no computer this task may go to can start it", "bypassPermissions (capability=full)")
 }
+
+// An explicit capability=readonly is judged too: a read-only task that waits for the owner's Start (here an outward
+// owner step) on a Codex launcher whose list has no plan mode is refused, naming capability=readonly as asked.
+func TestTaskPlanRefusesReadonlyWhereNoPlanModeStarts(t *testing.T) {
+	hub := newPermTestHub(proto.Launcher{Name: "codex", Agent: "codex", PermissionModes: proto.PermissionModeSetOf(proto.ModeBypass)})
+	svc, _ := setupPermService(t, hub)
+	out, err := runToolOn(t, svc, "server", "conv1", "task_plan", map[string]any{"tasks": []map[string]any{{
+		"title": "Read", "prompt": "Read the code", "machine": "box", "cwd": "/code/app", "launcher": "codex", "capability": "readonly",
+		"readonly": true, "role": "worker", "goal": "Findings", "owner_step": "outward",
+	}}})
+	refusedPlan(t, svc, hub, err, out, "task 1: ", "plan (capability=readonly)", "capability=full (bypassPermissions)")
+}
