@@ -926,3 +926,16 @@ func TestKBListLongFieldsKeepStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestKBGetArgumentErrors(t *testing.T) {
+	c := New(newHost(t))
+	for input, want := range map[string]string{
+		`{"identifier":"doc"}`: `unknown field "identifier"`,
+		`{"kind":"docs"}`:      "requires id",
+		`{"id":"doc"}`:         "kind is required",
+	} {
+		if _, err := c.Tool(t.Context(), "kb_get", json.RawMessage(input)); err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "kind*, id*") {
+			t.Fatalf("%s: %v", input, err)
+		}
+	}
+}

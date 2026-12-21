@@ -1,4 +1,4 @@
-Open a requested chat; get ID and preset. Reports via conversation_send; failure or silence leaves one notice. Honor read-only refusals.{{template "shared/mcp_language" .}}
+Open a requested chat; get ID and preset. For an explicitly requested new independent task, set task: true: its own managed task is bound before execution and it retains applicable shared memory. Reports via conversation_send; failure or silence leaves one notice. Honor read-only refusals.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -7,6 +7,10 @@ Open a requested chat; get ID and preset. Reports via conversation_send; failure
     "text"
   ],
   "properties": {
+    "task": {
+      "type": "boolean",
+      "description": "Create a managed task with independent working history and scoped shared memory; default false"
+    },
     "text": {
       "type": "string",
       "description": "Self-contained first message"

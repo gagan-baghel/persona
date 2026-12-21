@@ -206,6 +206,12 @@ func (d *Driver) handleStart(ctx context.Context, _ string, raw json.RawMessage)
 func (d *Driver) resolveState(sid string) *sessionState {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	return d.resolveStateLocked(sid)
+}
+
+// resolveStateLocked finds a live sessionState by node alias or canonical
+// app-server thread id. Callers must hold d.mu.
+func (d *Driver) resolveStateLocked(sid string) *sessionState {
 	if st := d.sessions[sid]; st != nil {
 		return st
 	}
@@ -224,10 +230,20 @@ func (d *Driver) handleSend(ctx context.Context, req runtimesdk.SendRequest) (ru
 	threadID := d.identity.ResolveThread(sid)
 
 	st := d.resolveState(sid)
-	if st == nil {
-		// A send may target a discovered on-disk session: attach it lazily via
-		// resume so the message continues the Codex thread. Persona taking the
-		// session over marks it owned for started_by_persona.
+	var owned bool
+	if st != nil {
+		d.mu.Lock()
+		owned = st.owned
+		if st.AppThread != "" {
+			threadID = st.AppThread
+		}
+		d.mu.Unlock()
+	}
+	if st == nil || !owned {
+		// A send may target a discovered on-disk session (including one whose
+		// unowned sessionState was created by tailDisk or handleModes) or a
+		// persisted session after a driver restart: attach it lazily via resume
+		// so the message continues the thread, and mark Persona ownership.
 		app, err := d.ensureApp(ctx)
 		if err != nil {
 			return runtimesdk.SendResult{}, err
@@ -238,19 +254,19 @@ func (d *Driver) handleSend(ctx context.Context, req runtimesdk.SendRequest) (ru
 				"session not resumable: "+err.Error(), nil)
 		}
 		threadID = res.Thread.ID
-		d.identity.Bind(sid, threadID, true, ownedAdopted)
-		st = d.stateFor(sid)
+		nodeSID := sid
+		if st != nil && st.ID != "" {
+			nodeSID = st.ID
+		}
+		d.identity.Bind(nodeSID, threadID, true, ownedAdopted)
+		if st == nil {
+			st = d.stateFor(sid)
+		}
 		d.mu.Lock()
 		st.AppThread = threadID
 		st.owned = true
 		d.mu.Unlock()
 		_ = d.seedStateFromDisk(st, threadID)
-	} else {
-		d.mu.Lock()
-		if st.AppThread != "" {
-			threadID = st.AppThread
-		}
-		d.mu.Unlock()
 	}
 
 	if err := d.startTurn(ctx, sid, threadID, turnOptions{
@@ -310,7 +326,7 @@ func (d *Driver) startTurn(ctx context.Context, sid, threadID string, opts turnO
 	turnID := res.Turn.ID
 	d.turns.register(turnID)
 	d.mu.Lock()
-	if st := d.sessions[sid]; st != nil {
+	if st := d.resolveStateLocked(sid); st != nil {
 		st.turnID = turnID
 		if opts.Model != "" {
 			st.Model = opts.Model
@@ -369,16 +385,26 @@ func (d *Driver) handleClose(ctx context.Context, _ string, raw json.RawMessage)
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, runtimesdk.NewRPCError(runtimesdk.ErrCodeInvalidParams, err.Error(), nil)
 	}
-	st := d.resolveState(p.SessionID)
 	d.mu.Lock()
+	st := d.resolveStateLocked(p.SessionID)
+	var stID, threadID string
+	if st != nil {
+		stID = st.ID
+		threadID = st.AppThread
+		if stID != "" {
+			delete(d.sessions, stID)
+		}
+	}
 	delete(d.sessions, p.SessionID)
 	d.mu.Unlock()
 	d.watchMu.Lock()
 	delete(d.watches, p.SessionID)
+	if stID != "" {
+		delete(d.watches, stID)
+	}
 	d.watchMu.Unlock()
-	if st != nil {
-		threadID := st.AppThread
-		if app := d.currentApp(); app != nil && threadID != "" {
+	if threadID != "" {
+		if app := d.currentApp(); app != nil {
 			_ = app.Client().Notify(appserver.MethodThreadClose, map[string]any{"threadId": threadID})
 		}
 	}

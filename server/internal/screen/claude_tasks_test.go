@@ -80,3 +80,57 @@ func TestClaudeTaskInventoryRefreshesUnchangedSnapshot(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeBackgroundTasksBoundsLargeAndOverflowingCounts(t *testing.T) {
+	cases := []struct {
+		name  string
+		plain string
+	}{
+		{
+			name:  "single overflowing count",
+			plain: "  · 99999999999999999999 monitors\n",
+		},
+		{
+			name:  "sum of overflowing counts wraps negative",
+			plain: "  · 99999999999999999999 shells · 99999999999999999999 monitors\n",
+		},
+		{
+			name:  "large non-overflowing count",
+			plain: "❯ \n  · 100000 monitors\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						t.Fatalf("ClaudeBackgroundTasks panicked: %v", r)
+					}
+				}()
+				got = ClaudeBackgroundTasks(tc.plain)
+			}()
+			if !ClaudeHasRunningTask(tc.plain) {
+				t.Fatal("expected ClaudeHasRunningTask to report running task")
+			}
+			if len(got) == 0 {
+				t.Fatal("expected non-empty bounded task list for non-zero count")
+			}
+			if len(got) > 64 {
+				t.Fatalf("len(tasks) = %d, want bounded <= 64", len(got))
+			}
+		})
+	}
+}
+
+func TestClaudeBackgroundTasksSelectsTrailingRowsNearModeLine(t *testing.T) {
+	single := "  ◐ Bash: earlier finished task\n  ◐ Agent: old task\n  ◐ Bash: sleep 40\n  ⏵⏵ bypass permissions on · 1 shell\n"
+	if got := ClaudeBackgroundTasks(single); !slices.Equal(got, []string{"Bash: sleep 40"}) {
+		t.Fatalf("single live task = %q, want [\"Bash: sleep 40\"]", got)
+	}
+
+	multi := "  ◐ Bash: old task\n  ◐ Agent: review module A\n  ◐ Agent: review module B\n  ⏵⏵ bypass permissions on · 2 local agents\n"
+	if got := ClaudeBackgroundTasks(multi); !slices.Equal(got, []string{"Agent: review module A", "Agent: review module B"}) {
+		t.Fatalf("two live tasks = %q, want [\"Agent: review module A\" \"Agent: review module B\"]", got)
+	}
+}

@@ -786,7 +786,7 @@ struct PlanTaskRow: View {
                     UltracodeChip(on: ultra.on, blocked: ultra.blocked, change: onUltra)
                 }
             }
-            if !task.isReadOnly, let summary = task.rolePipeline?.summaryText, !summary.isEmpty {
+            if let summary = task.rolePipeline?.summaryText, !summary.isEmpty {
                 Text(summary)
                     .font(Theme.Font.caption)
                     .foregroundStyle(.secondary)

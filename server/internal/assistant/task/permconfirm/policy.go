@@ -227,6 +227,22 @@ func ValidateExecutionStart(readonly bool, permission, machineID, machineEngine,
 	return nil
 }
 
+// ValidateReplacementOwner checks a saved approval, not the authority to
+// start new work. A space lead may supervise a plan created by another
+// conversation. A transfer must not move the old conversation's grant.
+func ValidateReplacementOwner(planner, origin, assigned, supervisor string, defaultLead func() string) error {
+	if planner != origin {
+		return ErrExecutionPermissionChanged
+	}
+	if supervisor == "" || supervisor == planner || supervisor == assigned {
+		return nil
+	}
+	if assigned == "" && supervisor == defaultLead() {
+		return nil
+	}
+	return ErrExecutionPermissionChanged
+}
+
 // CheckStartPreconditions rejects deferred starts or drifted confirmed permissions before dispatch.
 func CheckStartPreconditions(deferred bool, p *assistantwire.TaskPermissionPreview, permission string, callerPermission *string) error {
 	if deferred {
@@ -242,7 +258,7 @@ func CheckStartPreconditions(deferred bool, p *assistantwire.TaskPermissionPrevi
 }
 
 // ValidateTaskPermissionStart verifies that a confirmed plan task still matches its resolved start target.
-func ValidateTaskPermissionStart(p *assistantwire.TaskPermissionPreview, readonly bool, permission, machineID, machineEngine, workspace, backendHost string, r assistantwire.ResolvedLaunchWire, fit models.StartAgent) error {
+func ValidateTaskPermissionStart(p *assistantwire.TaskPermissionPreview, readonly bool, permission, capability, machineID, machineEngine, workspace, backendHost string, r assistantwire.ResolvedLaunchWire, fit models.StartAgent) error {
 	if p == nil {
 		return nil
 	}
@@ -254,17 +270,35 @@ func ValidateTaskPermissionStart(p *assistantwire.TaskPermissionPreview, readonl
 		return ErrExecutionPermissionChanged
 	}
 	if p.Effective == proto.ModePlan {
-		if !fit.SupportsPermissionMode(proto.ModePlan) || !models.StartTakesModes(fit.Agent) || fit.Snapshot == "" {
+		if r.Capability != dispatchcap.PlanLaunchCapability(readonly, permission, capability) ||
+			!fit.SupportsPermissionMode(proto.ModePlan) || !models.StartTakesModes(fit.Agent) || fit.Snapshot == "" {
 			return ErrExecutionPermissionChanged
 		}
 		return nil
 	}
 	if readonly || r.Capability == "readonly" || r.LegacyMode != permission ||
 		!SupportsConfirmedMode(machineEngine, r, fit, permission) && !(ownerConfirmed(*p) && fit.SupportsPermissionMode(permission)) ||
-		ownerConfirmed(*p) && r.Capability == "workspace" && dispatchcap.ModeRequiredCeiling(permission) == "full" {
+		ownerConfirmed(*p) && overWorkspaceCeiling(permission, capability, r) {
 		return ErrExecutionPermissionChanged
 	}
 	return nil
+}
+
+// overWorkspaceCeiling says mode needs more than a workspace ceiling the task or its resolved launch has: the owner's
+// confirmation of an unverified row never lifts the ceiling, as a verified row leaves such a mode out of its choices.
+func overWorkspaceCeiling(mode, capability string, r assistantwire.ResolvedLaunchWire) bool {
+	return (capability == "workspace" || r.Capability == "workspace") && dispatchcap.ModeRequiredCeiling(mode) == "full"
+}
+
+// MatchesWorkerMode checks a node observation against a confirmed launch.
+// Only a live observation can follow ExitPlanMode. Never treat that transition
+// as permission to skip the initial plan or exceed its approved ceiling.
+func MatchesWorkerMode(permission, capability, actual string, live bool) bool {
+	if actual == "" || actual == permission {
+		return true
+	}
+	return live && permission == proto.ModePlan && proto.PlanAfterMode(actual) != "" &&
+		dispatchcap.Covers(dispatchcap.PlanLaunchCapability(false, permission, capability), dispatchcap.ModeRequiredCeiling(actual))
 }
 
 // CheckLaunchParams verifies that final launch parameters preserve the confirmed cwd and permission mode.
@@ -302,8 +336,12 @@ func EvaluateResolvedPermission(
 		if *p = Unverified(*p, CauseAgentUnknown); !readonlyIntent {
 			p.Requested = cmp.Or(taskPerm, dispatchcap.TaskWorkspaceMode(taskCap, r, callerPerm, false), r.ConfiguredLegacyMode())
 		}
-		if taskCap == "workspace" && dispatchcap.ModeRequiredCeiling(p.Requested) == "full" {
-			p.Reason, p.UnverifiedCause = "unsupported", "" // above the task's ceiling, as on the verified path below
+		// A mode no start would take reads unsupported, as on the verified path below, so the owner is never offered a
+		// confirmation that cannot launch: one above a workspace task's ceiling, one the launcher's agent does not take,
+		// or any on a continuation bound to an execution grant (its start needs a proven agent, ValidateExecutionStart).
+		if p.Requested != "" && !readonlyIntent && (overWorkspaceCeiling(p.Requested, taskCap, r) ||
+			fit.Agent != "" && !fit.SupportsPermissionMode(p.Requested) || execDecisionID != "") {
+			p.Reason, p.UnverifiedCause = "unsupported", ""
 		}
 		return
 	}

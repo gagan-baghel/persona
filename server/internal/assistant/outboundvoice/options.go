@@ -102,19 +102,47 @@ func LarkChatFeed(thread string) (string, bool) {
 	return rest, true
 }
 
+// IsBotInviteOption reports whether opt requires explicitly inviting the bot
+// into the target chat before sending. Bot-invite options must never be
+// auto-selected as a default sender, offered for standing rules, or approved
+// autonomously.
+func IsBotInviteOption(opt assistantwire.InboxOutboundOption) bool {
+	return strings.EqualFold(strings.TrimSpace(opt.OptionKey), "bot_invite") || proto.IsBotInviteSenderKey(opt.Key)
+}
+
+// AllowsBotInviteDispatch reports whether an approval kind represents an
+// explicit human-reviewed approval that may execute a membership-mutating
+// bot_invite option. Autonomous sends, standing authorizations, composite
+// one-shot grants, and agent_communication delegations are always rejected.
+func AllowsBotInviteDispatch(approvalKind string) bool {
+	switch strings.TrimSpace(approvalKind) {
+	case "card", "user_direct":
+		return true
+	default:
+		return false
+	}
+}
+
 // ChooseDefaultSender selects the initial DefaultSender for an approval card without ever
-// auto-promoting to a personal ("user") identity when the preferred sender is disabled or absent.
+// auto-promoting to a personal ("user") identity or a membership-mutating bot_invite option
+// when the preferred sender is disabled or absent.
 func ChooseDefaultSender(options []assistantwire.InboxOutboundOption, preferredChannel, preferredIdentity string) proto.SenderKey {
 	if len(options) == 0 {
 		return ""
 	}
 	for _, opt := range options {
+		if IsBotInviteOption(opt) {
+			continue
+		}
 		if opt.Connector == preferredChannel && opt.OptionKey == preferredIdentity && string(opt.Identity) == preferredIdentity {
 			return opt.Key
 		}
 	}
 	if preferredIdentity == "bot" {
 		for _, opt := range options {
+			if IsBotInviteOption(opt) {
+				continue
+			}
 			if opt.Identity == connectorwire.OutboundIdentityBot {
 				return opt.Key
 			}
@@ -124,7 +152,7 @@ func ChooseDefaultSender(options []assistantwire.InboxOutboundOption, preferredC
 }
 
 // ChooseMessageSendDefaultSender selects the initial DefaultSender for a message_send approval card
-// without auto-promoting to personal identity, picking cross-target options, or dropping reply_to.
+// without auto-promoting to personal identity or bot_invite, picking cross-target options, or dropping reply_to.
 func ChooseMessageSendDefaultSender(options []assistantwire.InboxOutboundOption, channel, target, replyTo, sourceAccount, preferredIdentity string) proto.SenderKey {
 	if len(options) == 0 || sourceAccount != "" {
 		return ""
@@ -133,6 +161,9 @@ func ChooseMessageSendDefaultSender(options []assistantwire.InboxOutboundOption,
 		return ""
 	}
 	eligible := func(opt assistantwire.InboxOutboundOption) bool {
+		if IsBotInviteOption(opt) {
+			return false
+		}
 		if opt.DispatchTarget != "" && opt.DispatchTarget != target {
 			return false
 		}
@@ -535,7 +566,7 @@ func ChooseInboxDefaultSender(options []assistantwire.InboxOutboundOption, chann
 	}
 	var sameConn []assistantwire.InboxOutboundOption
 	for _, opt := range options {
-		if opt.Connector == channel {
+		if opt.Connector == channel && !IsBotInviteOption(opt) {
 			sameConn = append(sameConn, opt)
 		}
 	}

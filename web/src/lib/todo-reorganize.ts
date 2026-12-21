@@ -44,9 +44,21 @@ export interface TodoReorganizeRequest {
   transfer_supervision: boolean;
 }
 
-/** Wire response body for `POST /api/v1/todos/reorganize` (#14704). */
+/**
+ * One reorganized row's narrowed receipt: only these four fields are consumed by the UI, so callers must not read the
+ * rest of a full `Todo` from it. The core `/todos/reorganize` reply happens to carry full `Todo[]`, but this type is
+ * the narrowed common contract the UI consumes.
+ */
+export interface ReorganizedTaskSummary {
+  id: string;
+  title: string;
+  part_of: string;
+  direction_id: string;
+}
+
+/** Wire response body for `POST /api/v1/todos/reorganize`. */
 export interface TodoReorganizeResponse {
-  updated: Todo[];
+  updated: ReorganizedTaskSummary[];
   transferred_ids?: string[];
 }
 
@@ -169,7 +181,14 @@ export function reorganizeDirectionOptions(
 }
 
 /**
- * Calls `POST /api/v1/todos/reorganize` with multi-manager headers.
+ * Posts the validated reorganize draft to the core `POST /todos/reorganize` route with multi-manager headers. The
+ * receipt rows carry only the four narrowed fields above; every current caller uses exactly those plus
+ * `updated.length` / `transferred_ids` (verified against BatchReorganizeBar, TodoParentPicker, TodoDirectionPicker
+ * and their tests), so the narrowed contract is safe.
+ *
+ * This file is headless core (`schema/core-paths.txt`): the core must not import, call, or hardcode the name of any
+ * feature module. A module-specific client owns its own module route, headers and fallback; the governance surface
+ * for that feature calls its module client directly rather than routing through this core helper.
  */
 export async function reorganizeTodos(req: TodoReorganizeRequest): Promise<TodoReorganizeResponse> {
   return api<TodoReorganizeResponse>("/todos/reorganize", {

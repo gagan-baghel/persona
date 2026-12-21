@@ -1340,10 +1340,9 @@ The measurements (a temporary herdr session, headless Chrome) are in `docs/archi
 
 ### Renderer selection and recovery
 
-WebGL2 is the default for Single pane and Full view. During the Labs default rollout, choose **Standard** in
-**Settings › Labs › Terminal renderer** to use the DOM renderer for newly opened terminals in this browser. The
-saved `persona.terminal.webgl` value is `0` for Standard and `1` for WebGL. Reset removes the override.
-See [the Labs lifecycle](../web/web.md#labs).
+WebGL2 draws Single pane and Full view. The Labs choice of the DOM renderer graduated in #36568: a saved
+`persona.terminal.webgl` is no longer read, and a terminal falls back to the DOM renderer only when WebGL cannot start
+or recover. See [the Labs lifecycle](../web/web.md#labs).
 
 The shared WebGL manager loads the xterm addon on demand and keeps up to eight active contexts per page.
 A kept surface gives up its context when it is hidden or inert. A visible terminal that needs a slot can evict the

@@ -28,6 +28,22 @@ func MaintenanceAllowed(ix Interaction, r Resolution, now time.Time) bool {
 		r.Allow != nil && *r.Allow && !r.Cancel && !r.Dismiss && !r.Late && !r.Remembered
 }
 
+// IsBotInviteSenderKey reports whether key identifies an explicit bot-invite
+// sender option (for example "larkcli:bot_invite"). Bot-invite options mutate
+// chat membership and must always require explicit user confirmation — never
+// autonomous approval.
+func IsBotInviteSenderKey(key SenderKey) bool {
+	trimmed := strings.ToLower(strings.TrimSpace(string(key)))
+	if trimmed == "" {
+		return false
+	}
+	if trimmed == "bot_invite" {
+		return true
+	}
+	parts := strings.Split(trimmed, ":")
+	return len(parts) >= 2 && parts[1] == "bot_invite"
+}
+
 // AutonomousApprovalEligible reports whether ix satisfies hard physical-security and
 // privacy boundaries required before an autonomous manager-attributed Allow may apply.
 func AutonomousApprovalEligible(ix Interaction) bool {
@@ -59,7 +75,7 @@ func AutonomousApprovalEligible(ix Interaction) bool {
 				matched = &ix.SenderOptions[i]
 			}
 		}
-		if matches != 1 || matched.Disabled || matched.Identity != OutboundIdentityBot {
+		if matches != 1 || matched.Disabled || matched.Identity != OutboundIdentityBot || IsBotInviteSenderKey(matched.Key) {
 			return false
 		}
 	}
@@ -72,6 +88,9 @@ func AutonomousApprovalEligible(ix Interaction) bool {
 // DecisionInPerson, and never alters UserAllowed's owner-only contract.
 func AutonomousAllowed(ix Interaction, r Resolution, now time.Time) bool {
 	if !AutonomousApprovalEligible(ix) {
+		return false
+	}
+	if IsBotInviteSenderKey(ix.DefaultSender) || IsBotInviteSenderKey(r.SelectedSender) {
 		return false
 	}
 	if !ix.ExpiresAt.IsZero() && !now.Before(ix.ExpiresAt) {

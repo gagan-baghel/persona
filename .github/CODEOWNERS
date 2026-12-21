@@ -69,6 +69,8 @@
 /server/extensions/briefing/
 /server/extensions/cache-monitor/
 /server/extensions/deepseek-speech/
+/server/extensions/deploy-health-check/
+/server/extensions/deploy-release-file/
 /server/extensions/engines-extra/
 /server/extensions/github/
 /server/extensions/imessage/

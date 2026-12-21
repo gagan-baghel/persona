@@ -34,6 +34,8 @@ const LazyInboxForwardGroup = lazy(() => import("./InboxForwardGroup").then((m) 
 const LazyInboxForwardLine = lazy(() => import("./InboxForwardGroup").then((m) => ({ default: m.InboxForwardLine })));
 // The action and its strings load only for a task that has a report.
 const LazyTaskResultStatus = lazy(() => import("./TaskResultStatus").then((m) => ({ default: m.TaskResultStatus })));
+// The role-pipeline launch receipt loads only when collaboration_roles is on and the task has a role_pipeline.
+const LazyPipelineLaunchReceipt = lazy(() => import("./PipelineLaunchReceipt"));
 
 /** How the Agent came to the task (a `task` feed item's `wake`): started for it (New), running already when the task
  *  took it over (Already active), or closed and resumed by the hand-off's message (Resumed). A plan can start a new Agent (Started)
@@ -171,8 +173,10 @@ export function HandoffCard({ handoff, row, carriedOver }: { handoff: Handoff; r
   // and "running already" only beside its Agent: on a closed or deleted task it read as the task's state.
   const fromBefore = (wake === "active" && agent) || wake === "continuation";
   const badge = !carriedOver && !covered && !closed && !handoff.ended && fromBefore ? t(`assistant-tasks.handoff_wake_${wake}`) : undefined;
+  const hasRolePipeline = Boolean(rolesEnabled && todoItem?.role_pipeline);
   const open = () => {
-    if (agent) openAgent(agent.mid, agent.sid);
+    if (hasRolePipeline && todo) openTask(todo);
+    else if (agent) openAgent(agent.mid, agent.sid);
     else if (covered && coveredTargetId) openTask(coveredTargetId);
     else if (todo) openTask(todo);
   };
@@ -272,7 +276,16 @@ export function HandoffCard({ handoff, row, carriedOver }: { handoff: Handoff; r
       badge={badge && <span data-handoff-wake={wake} className="shrink-0 rounded-chip bg-field px-1.5 py-px text-submeta font-medium whitespace-nowrap text-ink-2">{badge}</span>}
       chip={binding && <span data-handoff-binding data-role-activity-binding={rolesEnabled || undefined} title={binding} className={ROLE_ACTIVITY_CHIP}>{binding}</span>}
       meta={(carriedOver || !result) && sub}
-      extra={handoff.quotaNote && <span className="break-words text-label text-ink-2">{handoff.quotaNote}</span>}
+      extra={(handoff.quotaNote || hasRolePipeline) && (
+        <>
+          {handoff.quotaNote && <span className="break-words text-label text-ink-2">{handoff.quotaNote}</span>}
+          {hasRolePipeline && todoItem && (
+            <Suspense fallback={null}>
+              <LazyPipelineLaunchReceipt todo={todoItem} />
+            </Suspense>
+          )}
+        </>
+      )}
       status={word && <span data-handoff-state={wordState} className={cx("max-w-[40%] shrink-0 truncate text-label", wordTone)}>{word}</span>}
       trailing={interactive && (
         <span data-handoff-slot className="flex size-5 shrink-0 items-center justify-center">

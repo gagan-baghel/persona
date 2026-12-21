@@ -175,27 +175,92 @@ var CommandShells = map[string]bool{
 	"oksh": true, "loksh": true, "csh": true, "tcsh": true, "rbash": true, "rksh": true,
 }
 
-// A shell consumes the word after the option containing c, including -lc and -cl.
-// Match basenames with optional numeric versions, such as ksh93 and bash5.2.
+func inlineShellOptionArg(shell, rest string) bool {
+	if rest == "" {
+		return false
+	}
+	switch shell {
+	case "bash", "rbash":
+		return false
+	case "sh":
+		// On Linux /bin/sh (dash), -o<name> takes the option name inline; on macOS /bin/sh (bash),
+		// -oc/-oe treat trailing letters as clustered short flags and consume the next word.
+		switch rest {
+		case "allexport", "braceexpand", "emacs", "errexit", "hashall", "ignoreeof",
+			"interactive", "keyword", "monitor", "noclobber", "noexec", "noglob",
+			"nolog", "notify", "nounset", "onecmd", "physical", "pipefail",
+			"posix", "privileged", "stdin", "verbose", "vi", "xtrace":
+			return true
+		}
+		return false
+	default:
+		return true
+	}
+}
+
+// A shell consumes the command operand selected by -c (including -lc, -cl, post--c flags/--,
+// and bundled -o/-O options) or --command. Match basenames with optional numeric versions,
+// such as ksh93 and bash5.2.
 func ShellScriptIndex(words []string) int {
-	if len(words) == 0 || !CommandShells[strings.TrimRight(filepath.Base(words[0]), "0123456789.")] {
+	if len(words) == 0 {
 		return -1
 	}
+	shell := strings.TrimRight(filepath.Base(words[0]), "0123456789.")
+	if !CommandShells[shell] {
+		return -1
+	}
+	directArg := shell == "csh" || shell == "tcsh" || shell == "fish"
+	wantScript := false
 	for i := 1; i < len(words); i++ {
 		option := words[i]
-		if !strings.HasPrefix(option, "-") && !strings.HasPrefix(option, "+") || option == "--" {
+		if option == "--" || option == "-" {
+			if wantScript && i+1 < len(words) {
+				return i + 1
+			}
 			return -1
 		}
-		if WrapperHasOption("-o -O +o +O --rcfile --init-file", option) {
-			i++
-			continue
+		if !strings.HasPrefix(option, "-") && !strings.HasPrefix(option, "+") {
+			if wantScript {
+				return i
+			}
+			return -1
 		}
-		if option == "--command" || strings.HasPrefix(option, "-") && !strings.HasPrefix(option, "--") && strings.Contains(option[1:], "c") {
+		if option == "--command" {
 			if i+1 < len(words) {
 				return i + 1
 			}
 			return -1
 		}
+		if WrapperHasOption("--rcfile --init-file", option) {
+			i++
+			continue
+		}
+		if strings.HasPrefix(option, "--") {
+			continue
+		}
+		isMinus := option[0] == '-'
+		extraArgs := 0
+		for j := 1; j < len(option); j++ {
+			switch option[j] {
+			case 'c':
+				if isMinus {
+					if directArg {
+						if i+1 < len(words) {
+							return i + 1
+						}
+						return -1
+					}
+					wantScript = true
+				}
+			case 'o', 'O':
+				if inlineShellOptionArg(shell, option[j+1:]) {
+					j = len(option)
+					break
+				}
+				extraArgs++
+			}
+		}
+		i += extraArgs
 	}
 	return -1
 }

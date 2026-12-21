@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/sdk/go/kbdoc"
+	sdktextfmt "github.com/nwverse/persona/sdk/go/textfmt"
 	"github.com/nwverse/persona/server/extensions/recording/materialalgo"
 )
 
@@ -46,6 +47,9 @@ func (s *Service) AppendDay(ctx context.Context, req AppendDayRequest) (*WriteOu
 		}
 		if cur.Kind != KindDay {
 			return kbdoc.Commit{}, ErrNotDay
+		}
+		if cur.Trimmed() {
+			return kbdoc.Commit{}, ErrTranscriptExpired
 		}
 		if cur.Base != a.Base {
 			return kbdoc.Commit{}, BaseChangedError{Base: cur.Base, Next: cur.Next}
@@ -105,7 +109,9 @@ func (s *Service) AppendDay(ctx context.Context, req AppendDayRequest) (*WriteOu
 				m.EndedAt = normalizeEnded(req.EndedAt)
 			}
 			if req.Title != nil {
-				m.Title = strings.Join(strings.Fields(*req.Title), " ")
+				// Legacy oneLine: fold whitespace and clip to 200 runes with
+				// the same ellipsis helper the upload title uses.
+				m.Title = sdktextfmt.Clip(strings.Join(strings.Fields(*req.Title), " "), materialalgo.MaxOneLineRunes)
 			}
 			if a.Bookmarks != nil {
 				bms := make([]Bookmark, len(*a.Bookmarks))
@@ -134,6 +140,8 @@ func (s *Service) AppendDay(ctx context.Context, req AppendDayRequest) (*WriteOu
 			out.Base = m.Base
 			out.Next = m.Next
 			out.Complete = m.Complete
+			out.Stopped = m.Stopped()
+			out.DayRecapDue = false
 			out.Changed = false
 			return kbdoc.Commit{}, errAppendNoop
 		}

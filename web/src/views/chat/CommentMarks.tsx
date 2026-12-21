@@ -523,6 +523,9 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
   const draftAnchor = draft?.anchor;
   // An attachment can create a numbered quote while its draft is still open.
   const draftMarkId = selectionQuote?.comment?.anchor ? (selectionQuote.id ?? null) : null;
+  // The same marks keep the same array: a note being written changes the quote list on every key (drafts.ts setNote),
+  // not where any mark is, and a new array would measure every mark again, laying the page out on each key (#36790).
+  const lastMarks = useRef<{ id: string | null; n: number; target: TextAnchor | Range }[]>([]);
   const marks = useMemo(() => {
     let n = 0;
     const out: { id: string | null; n: number; target: TextAnchor | Range }[] = [];
@@ -532,6 +535,9 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
       if (q.comment.anchor && q.id) out.push({ id: q.id, n, target: q.comment.anchor });
     }
     if (draftRange && !draftMarkId) out.push({ id: null, n: 0, target: draftAnchor ?? draftRange });
+    const prev = lastMarks.current;
+    if (prev.length === out.length && prev.every((m, i) => m.id === out[i].id && m.n === out[i].n && m.target === out[i].target)) return prev;
+    lastMarks.current = out;
     return out;
   }, [list, draftRange, draftAnchor, draftMarkId]);
   const selectionNumber = useMemo(() => {

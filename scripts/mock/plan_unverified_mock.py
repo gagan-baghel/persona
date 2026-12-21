@@ -42,45 +42,85 @@ def register(d):
     if MODE not in ("1", "plain", "causes") or PLAN not in d.hub.TASK_PLANS:
         return
     hub = d.hub
-    plan = hub.TASK_PLANS[PLAN]
+    task = hub.TASK_PLANS[PLAN]["tasks"][0]
+    cause_tasks = [dict(task, **t) for t, _ in CAUSE_TASKS]
     if MODE == "causes":
-        base = dict(plan["tasks"][0])
-        plan["tasks"] = [dict(base, **task) for task, _ in CAUSE_TASKS]
+        hub.TASK_PLANS[PLAN]["tasks"] = list(cause_tasks)
     else:
-        plan["tasks"][0].update(title="清理旧的发布脚本", prompt="清理旧的发布脚本", why="发布脚本在 weather 仓库里，上次也是在 MacBook 上清的。",
-                                machine="macbook", cwd="/Users/me/code/weather", launcher="cc-wrap", model="", permission="bypassPermissions")
-    task = plan["tasks"][0]
+        task.update(title="清理旧的发布脚本", prompt="清理旧的发布脚本", why="发布脚本在 weather 仓库里，上次也是在 MacBook 上清的。",
+                    machine="macbook", cwd="/Users/me/code/weather", launcher="cc-wrap", model="", permission="bypassPermissions")
     d.feature("permissions.task-plan-preview")
 
-    def rows():
-        if MODE == "causes":
-            return [dict({"effective": "", "source": "device", "reason": "unverified", "revision": "mock-cause-%d" % i,
-                          "allowed_modes": [], "model": ""}, **row) for i, (_, row) in enumerate(CAUSE_TASKS)]
+    def row():
         r = {"requested": "bypassPermissions", "effective": "", "source": "launcher", "reason": "unverified",
              "revision": REVISION, "allowed_modes": [], "machine": "macbook", "workspace": task["cwd"], "launcher": "cc-wrap",
              "host": "herdr", "agent": "claude", "model": ""}
         if MODE == "1":
             r.update(owner_confirmable=True, unverified_cause="agent_unknown")
-        return [r]
+        return r
+
+    # The shared log records successful starts only. Count legacy attempts even if they return 409.
+    permission_starts = []
+    legacy_attempts = 0
+
+    def observe_legacy_start(h, req):
+        nonlocal legacy_attempts
+        legacy_attempts += 1
+        return False  # Let the existing task-plan handler answer unchanged.
+
+    def starts(h, req):
+        h.send_json({"requests": permission_starts, "legacy_attempts": legacy_attempts})
+
+    # One task starts immediately on confirmation. Add a ready task to exercise Undo and explicit Start instead.
+    def reset(multi=False):
+        nonlocal legacy_attempts
+        legacy_attempts = 0
+        tasks = list(cause_tasks) if MODE == "causes" else [task]
+        if multi:
+            tasks.append(hub._ptask("Check the release notes", False, "Review the release checklist."))
+        hub.TASK_PLANS[PLAN].update(state="open", tasks=tasks)
+        hub.PLAN_START_LOG.clear()
+        permission_starts.clear()
+
+    def reset_route(h, req):
+        multi = req.json().get("multi") is True
+        if multi and MODE != "1":
+            return h.send_json({"error": "multi requires owner confirmation"}, 400)
+        reset(multi)
+        h.send_json({"ok": True})
 
     def review():
-        listed = rows()
-        return {"permissions": listed, "ready_count": 0, "blocked_count": len(listed)}
+        if MODE == "causes":
+            rows = [dict({"effective": "", "source": "device", "reason": "unverified", "revision": "mock-cause-%d" % i,
+                          "allowed_modes": [], "model": ""}, **r) for i, (_, r) in enumerate(CAUSE_TASKS)]
+            return {"permissions": rows, "ready_count": 0, "blocked_count": len(rows)}
+        rows = [row()]
+        if len(hub.TASK_PLANS[PLAN]["tasks"]) == 2:
+            rows.append({"requested": "acceptEdits", "effective": "acceptEdits", "source": "launcher",
+                         "revision": "mock-ready-1", "machine": "macbook", "workspace": task["cwd"]})
+        return {"permissions": rows, "ready_count": len(rows) - 1, "blocked_count": 1}
 
     def preview(h, req):
         h.send_json(review())
 
     def start(h, req):
         body = req.json()
+        plan = hub.TASK_PLANS[PLAN]
         sent = body.get("permissions") or []
         confirmed = MODE == "1" and 0 in (body.get("confirm_unverified") or []) and sent[:1] and sent[0].get("revision") == REVISION
         if plan["state"] != "open":
             return h.send_json({"error": "this plan was already started or dismissed"}, 409)
-        if not confirmed:
-            return h.send_json(dict(review(), code="permission_preview_changed", error="permissions changed"), 409)
+        current = review()
+        if not confirmed or [r.get("revision") for r in sent] != [r["revision"] for r in current["permissions"]]:
+            return h.send_json({"code": "permission_preview_changed", "error": "permissions changed", **current}, 409)
         hub.PLAN_START_LOG.append(body)
+        permission_starts.append(body)
         plan["state"] = "started"
         h.send_json({"plan": plan})
 
+    d.on_reset(reset)
+    d.route("GET", r"/mock/plan-unverified/starts", starts)
+    d.route("POST", r"/mock/plan-unverified/reset", reset_route)
     d.route("POST", r"/api/v1/task-plans/%s/permission-preview" % PLAN, preview)
+    d.route("POST", r"/api/v1/task-plans/%s/start" % PLAN, observe_legacy_start)
     d.route("POST", r"/api/v1/task-plans/%s/permission-start" % PLAN, start)

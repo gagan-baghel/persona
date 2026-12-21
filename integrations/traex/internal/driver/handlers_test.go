@@ -3,13 +3,18 @@ package driver
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/integrations/codex-sdk-go/appserver"
 	runtimesdk "github.com/nwverse/persona/integrations/runtime-sdk-go"
 
+	"github.com/nwverse/persona/integrations/traex/internal/apprun"
 	"github.com/nwverse/persona/integrations/traex/internal/traexstore"
 )
 
@@ -290,5 +295,214 @@ func TestIdleRowsRequireKnownStoppedSessions(t *testing.T) {
 		if idleRows([]runtimesdk.SessionRow{row}) {
 			t.Errorf("accepted a missing identity in state %q", status)
 		}
+	}
+}
+
+func TestHandleCloseRemovesAliasKeyedSessionAndWatch(t *testing.T) {
+	d, _ := newHandlerTestDriver(t)
+	const nodeSID = "node-alias-close"
+	const threadID = "thread-canonical-close"
+
+	d.identity.Bind(nodeSID, threadID, true, ownedStarted)
+	st := d.stateFor(nodeSID)
+	d.mu.Lock()
+	st.AppThread = threadID
+	st.owned = true
+	d.mu.Unlock()
+	d.watchMu.Lock()
+	d.watches[nodeSID] = watchState{SinceSeq: 1}
+	d.watchMu.Unlock()
+
+	if _, err := d.handleClose(context.Background(), runtimesdk.MethodSessionClose, mustJSON(map[string]any{
+		"session_id": threadID,
+	})); err != nil {
+		t.Fatalf("handleClose: %v", err)
+	}
+
+	d.mu.Lock()
+	_, stillSession := d.sessions[nodeSID]
+	d.mu.Unlock()
+	if stillSession {
+		t.Fatalf("handleClose by canonical thread id leaked alias-keyed session %q", nodeSID)
+	}
+	d.watchMu.Lock()
+	_, stillWatched := d.watches[nodeSID]
+	d.watchMu.Unlock()
+	if stillWatched {
+		t.Fatalf("handleClose by canonical thread id leaked alias-keyed watch %q", nodeSID)
+	}
+	rows, err := d.snapshotRows()
+	if err != nil {
+		t.Fatalf("snapshotRows: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("closed session still reported in snapshotRows: %+v", rows)
+	}
+}
+
+func TestHandleCloseConcurrentWithAppThreadUpdateHasNoRace(t *testing.T) {
+	for i := 0; i < 64; i++ {
+		d, _ := newHandlerTestDriver(t)
+		const nodeSID = "node-race"
+		const threadID = "thread-race"
+		d.identity.Bind(nodeSID, threadID, true, ownedStarted)
+		st := d.stateFor(nodeSID)
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			// Mirrors tailDisk/handleModes updating AppThread on a resolved
+			// sessionState under d.mu while handleClose runs concurrently.
+			d.mu.Lock()
+			if st.AppThread == "" {
+				st.AppThread = threadID
+			}
+			d.mu.Unlock()
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _ = d.handleClose(context.Background(), runtimesdk.MethodSessionClose, mustJSON(map[string]any{
+				"session_id": nodeSID,
+			}))
+		}()
+		close(start)
+		wg.Wait()
+	}
+}
+
+func TestHandleSendResumesAndAdoptsDiscoveredOnDiskSession(t *testing.T) {
+	home := t.TempDir()
+	auditPath := filepath.Join(t.TempDir(), "fake-audit.jsonl")
+	const threadID = "12121212-1212-4121-8121-121212121212"
+	writeHandlerRollout(t, home, threadID, []string{
+		metaLine(threadID),
+		msgLine("user", "native prompt"),
+		msgLine("assistant", "native reply"),
+	}, time.Time{})
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	d, err := New(Config{
+		Home: home,
+		NewAppServer: func(ctx context.Context, events appserver.EventHandler, approval appserver.ApprovalHandler) (*apprun.Server, error) {
+			return apprun.Start(ctx, apprun.Config{
+				Bin:          exe,
+				Args:         []string{"-test.run=^TestAppBridgeFakeAppHelper$"},
+				Home:         home,
+				Env:          []string{driverFakeAppEnv + "=1", "TRAEX_FAKE_AUDIT=" + auditPath},
+				Stderr:       io.Discard,
+				StartTimeout: 10 * time.Second,
+				NewClient: func(tr appserver.Transport) *appserver.Client {
+					return appserver.NewClient(tr,
+						appserver.WithEventHandler(events),
+						appserver.WithApprovalHandler(approval))
+				},
+			})
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Simulate the periodic watcher discovering the native rollout on disk,
+	// which populates d.sessions[threadID] with owned=false before any send.
+	sessions, err := d.store.Scan()
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	d.tailDisk(ctx, sessions)
+	if d.resolveState(threadID) == nil {
+		t.Fatal("expected tailDisk to create sessionState for discovered rollout")
+	}
+	if d.identity.IsOwned(threadID) {
+		t.Fatal("discovered native session must start unowned")
+	}
+
+	// Preserve pre-send mode configuration (e.g., set via session.modes) across takeover.
+	d.mu.Lock()
+	d.resolveStateLocked(threadID).Mode = modeString("plan")
+	d.mu.Unlock()
+
+	if _, err := d.handleSend(ctx, runtimesdk.SendRequest{
+		SessionID: threadID,
+		Text:      "first persona message on discovered session",
+	}); err != nil {
+		t.Fatalf("first handleSend: %v", err)
+	}
+	if _, err := d.handleSend(ctx, runtimesdk.SendRequest{
+		SessionID: threadID,
+		Text:      "second persona message",
+	}); err != nil {
+		t.Fatalf("second handleSend: %v", err)
+	}
+
+	// Verify ownership takeover persisted.
+	if !d.identity.IsOwned(threadID) {
+		t.Fatal("handleSend on discovered session did not mark session owned (started_by_persona)")
+	}
+
+	raw, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatalf("read audit: %v", err)
+	}
+	type auditRec struct {
+		Dir    string          `json:"dir"`
+		Method string          `json:"method"`
+		Params json.RawMessage `json:"params"`
+	}
+	var methods []string
+	var resumeCount int
+	var firstTurnSandbox string
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if line == "" {
+			continue
+		}
+		var rec auditRec
+		if err := json.Unmarshal([]byte(line), &rec); err != nil || rec.Dir != "in" {
+			continue
+		}
+		methods = append(methods, rec.Method)
+		if rec.Method == "thread/resume" {
+			resumeCount++
+		}
+		if rec.Method == "turn/start" && firstTurnSandbox == "" {
+			var p struct {
+				SandboxPolicy *struct {
+					Type string `json:"type"`
+				} `json:"sandboxPolicy"`
+			}
+			_ = json.Unmarshal(rec.Params, &p)
+			if p.SandboxPolicy != nil {
+				firstTurnSandbox = p.SandboxPolicy.Type
+			}
+		}
+	}
+	if resumeCount != 1 {
+		t.Fatalf("thread/resume count = %d, want 1 (methods=%v)", resumeCount, methods)
+	}
+	resumeIdx, turnIdx := -1, -1
+	for i, m := range methods {
+		if m == "thread/resume" && resumeIdx < 0 {
+			resumeIdx = i
+		}
+		if m == "turn/start" && turnIdx < 0 {
+			turnIdx = i
+		}
+	}
+	if resumeIdx < 0 || turnIdx < 0 || resumeIdx > turnIdx {
+		t.Fatalf("expected thread/resume before first turn/start; methods=%v", methods)
+	}
+	if firstTurnSandbox != "readOnly" {
+		t.Fatalf("first turn sandboxPolicy = %q, want readOnly (pre-send mode lost)", firstTurnSandbox)
 	}
 }

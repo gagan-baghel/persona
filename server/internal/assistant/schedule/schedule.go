@@ -186,8 +186,7 @@ type Task struct {
 	// Space is the space of the conversation that set it up (e.g. "health", docs/assistant/health.md): a run that starts a conversation
 	// starts it there. "" is the assistant's own.
 	Space string `json:"space,omitempty"`
-	// Delivery routes a finished run's result into a specific channel thread (e.g. a Feishu group topic)
-	// and binds that thread back to the execution conversation for follow-up replies.
+	// Delivery routes a finished run's result to a group or an existing topic in it.
 	Delivery *TaskDelivery `json:"delivery,omitempty"`
 	// StartGrant: the owner let this schedule's own rounds start some kinds of task without the plan card (#8045,
 	// schedule_grant.go). The hub's: only the owner's Start on the card of one of its rounds adds to it; no app body and
@@ -3172,6 +3171,16 @@ func (c *Component) stateWithoutManagerCards(machine, id string) (state string, 
 	if n, only := c.host.ManagerCardsOf(machine, id); !only || n != d.PendingInteractions {
 		return "", false
 	}
+	if d.Status == proto.StatusInterrupted {
+		// A manager card may be the only source of needs_you. Check the
+		// underlying row before removing that projection on our copy.
+		raw, found := c.host.NodeSession(machine, id)
+		if d.State != proto.StateNeedsYou || !found || raw.Status != d.Status || raw.State != "" ||
+			proto.BlocksPlannedSwitch(raw) || logicalrow.HasPendingInput(&raw) {
+			return "", false
+		}
+		d.State = ""
+	}
 	d.PendingInteractions = 0
 	d.State, _ = c.host.StateWithBackground(c.host.AgentState(d, d.SeenAt), d)
 	return logicalrow.DeliveryState(&d), true
@@ -4813,7 +4822,7 @@ func (c *Component) ScheduleRoutes() {
 		if _, ok := raw["inbox_folder"]; ok {
 			t.InboxFolder = in.InboxFolder
 		}
-		if hasDelivery { // and its thread delivery anchor
+		if hasDelivery { // and its delivery destination
 			t.Delivery = delivery
 		}
 		if v, ok := raw["facts"]; ok { // and its facts: set only when the body has them

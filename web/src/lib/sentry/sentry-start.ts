@@ -50,7 +50,7 @@ import { api, ApiError } from "../api";
 import { BASE, stripBase } from "../base";
 import { parse } from "../router";
 import { entryBuild, pageType, regionOf, testidOp } from "../rum/names";
-import { connectionAttributes, ResourceSizes, responseHeaderAttributes } from "./net";
+import { connectionAttributes, loadAttributes, ResourceSizes, responseHeaderAttributes } from "./net";
 import { FOREIGN_USER_TIMING, REQUEST_HEADERS, RESPONSE_HEADERS, scrubBreadcrumb, scrubEnvelope, scrubEvent, scrubSpan, type Scrubbers } from "./scrub";
 
 export const SDK_FEATURE = "telemetry_sdk";
@@ -254,6 +254,8 @@ export async function startSentry(deps: SentryDeps): Promise<SentryHandle | null
       beforeSend: (event) => scrubEvent(event, scrubbers),
       beforeSendSpan: (span) => {
         sizes.fill(span.attributes as Record<string, unknown>, span.start_timestamp, location.origin);
+        // whether the page loaded visible, and when it was first shown (net.ts loadAttributes)
+        if ((span.attributes as Record<string, unknown>)["sentry.op"] === "pageload") Object.assign(span.attributes as object, loadAttributes());
         return scrubSpan(span, scrubbers);
       },
     });

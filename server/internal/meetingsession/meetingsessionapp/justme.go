@@ -43,13 +43,14 @@ func (s *Service) JustMeMark(machine, session string) func() {
 		if err := s.loadJustMeLocked(context.Background()); err != nil {
 			return
 		}
-		if s.justMe[key] != mark || mark.Started {
+		curKey := s.machineKey(machine, session)
+		if s.justMe[curKey] != mark || mark.Started {
 			return
 		}
 		if previous != nil {
-			s.justMe[key] = previous
+			s.justMe[curKey] = previous
 		} else {
-			delete(s.justMe, key)
+			delete(s.justMe, curKey)
 		}
 		s.saveJustMeLocked()
 	}

@@ -1161,9 +1161,11 @@ export function createPaseoBridge(deps = {}, options = {}) {
         ac.abort(new Error('answered elsewhere'))
       },
     }
-    card.used = true
     asks.set(request.id, entry)
     withPlan(agentId, request).then((r) => {
+      if (!started || ac.signal.aborted || asks.get(request.id) !== entry) return
+      entry.fresh = !card.used
+      card.used = true
       entry.askedAt = Date.now()
       entry.epoch = hubEpoch
       card.since ??= entry.askedAt
@@ -1493,12 +1495,14 @@ export function createPaseoBridge(deps = {}, options = {}) {
    * parseable time gets no active_at and rt.history leaves it out of the window rather than stamping now().
    */
   function historyRow(agent, project, archived, s) {
+    if (!agent?.id || deleted.has(agent.id) || agent.labels?.[CHECK_LABEL]) return undefined
     const spaceId = s.idOf(project)
     const row = agentRow(agent, { project, roots, labels, spaceId, spaceName: s.names.get(spaceId), canon, archived })
     if (!row) return undefined
     if (archived) row.archived = true
     const at = Date.parse(agent?.updatedAt)
     if (Number.isFinite(at)) row.active_at = new Date(at).toISOString()
+    else delete row.updated_at
     return row
   }
 
@@ -1511,19 +1515,25 @@ export function createPaseoBridge(deps = {}, options = {}) {
   async function fetchHistoryCatalog() {
     const out = []
     let cursor
+    let complete = false
     for (let i = 0; i < HISTORY_PAGES_MAX; i++) {
       const p = await paseo.request('fetch_agents_request', {
         filter: { includeArchived: true },
         sort: [{ key: 'updated_at', direction: 'desc' }],
         page: cursor ? { limit: pageSize, cursor } : { limit: pageSize },
       }, { timeoutMs: 60_000 })
-      for (const e of p?.entries ?? []) {
+      if (!Array.isArray(p?.entries)) break
+      for (const e of p.entries) {
         if (e?.agent?.id) out.push({ agent: e.agent, project: e.project ?? undefined })
       }
-      if (!p?.pageInfo?.hasMore || !p.pageInfo.nextCursor) break
+      if (!p?.pageInfo?.hasMore) {
+        complete = true
+        break
+      }
+      if (!p.pageInfo.nextCursor) break
       cursor = p.pageInfo.nextCursor
     }
-    return out
+    return { entries: out, complete }
   }
 
   /**
@@ -1546,7 +1556,9 @@ export function createPaseoBridge(deps = {}, options = {}) {
     let complete = true
     let catalog
     try {
-      catalog = await fetchHistoryCatalog()
+      const fetched = await fetchHistoryCatalog()
+      catalog = fetched.entries
+      complete = fetched.complete
     } catch (err) {
       complete = false
       log(`paseo: list history catalog read failed: ${err?.message ?? err}`)
@@ -1561,8 +1573,14 @@ export function createPaseoBridge(deps = {}, options = {}) {
       const fam = family()
       for (const [sid, agentId] of bySession) {
         const a = agents.get(agentId)
-        const row = a && agentRow(a.agent, rowOptions(agentId, s, fam))
-        if (row && row.session_id === sid) addRow(row)
+        if (!a || deleted.has(agentId) || a.agent?.labels?.[CHECK_LABEL]) continue
+        const row = agentRow(a.agent, rowOptions(agentId, s, fam))
+        if (row && row.session_id === sid) {
+          const at = Date.parse(a.agent?.updatedAt)
+          if (Number.isFinite(at)) row.active_at = new Date(at).toISOString()
+          else delete row.updated_at
+          addRow(row)
+        }
       }
       for (const u of archived.values()) {
         addRow(historyRow(u.agent, u.project, true, s))

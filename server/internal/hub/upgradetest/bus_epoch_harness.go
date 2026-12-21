@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extwire"
@@ -302,4 +304,64 @@ func RunBusEpochAcceptScenarios(t *testing.T, makeEnv func(t *testing.T) (*FakeB
 				conn.isCurrent(), conn.isReplaced(), conn.busEpoch(), h.Stats().StaleRejected())
 		}
 	})
+}
+
+// RunBypassHoldAbortScenario proves that Hub callBus(..., MethodManagerHandoverAbort, ...) penetrates
+// an actively held HandoverHold immediately without deadlocking in WaitTurn, reaches the child manager,
+// triggers TakeBack abort, and releases the active hold (Pass 2 P0 regression).
+func RunBypassHoldAbortScenario(
+	t *testing.T,
+	attachPeer func(hubPeer *rpc.Peer),
+	hold *bus.HandoverHold,
+	callBus func(ctx context.Context, method string, params, out any) error,
+) {
+	t.Helper()
+	t.Setenv(assistantwire.EnvHotHandover, "on")
+	a2bR, a2bW := io.Pipe()
+	b2aR, b2aW := io.Pipe()
+	hubPeer, mgrPeer := rpc.New("h", a2bW), rpc.New("m", b2aW)
+	var childReceivedAbort bool
+	mgrPeer.OnRequest = func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method == assistantwire.MethodManagerHandoverAbort {
+			childReceivedAbort = true
+			_ = hold.Abort(assistantwire.AssistantID, 12)
+			return assistantwire.ManagerHandoverAbortReply{OK: true, Epoch: 12}, nil
+		}
+		return map[string]any{"ok": true}, nil
+	}
+	go func() { _ = hubPeer.Serve(t.Context(), b2aR) }()
+	go func() { _ = mgrPeer.Serve(t.Context(), a2bR) }()
+	t.Cleanup(func() {
+		_ = a2bW.Close()
+		_ = b2aW.Close()
+		hold.Close()
+	})
+	attachPeer(hubPeer)
+	if err := hold.Begin(assistantwire.AssistantID, 10, 11, 15*time.Second, nil); err != nil {
+		t.Fatalf("hold.Begin: %v", err)
+	}
+	// Queue a normal call in background -> MUST stay held until abort releases the hold.
+	normalDone := make(chan error, 1)
+	go func() {
+		var out map[string]any
+		normalDone <- callBus(t.Context(), "ping", map[string]any{}, &out)
+	}()
+	// Abort MUST bypass WaitTurn immediately and release the hold (and the held normal call)!
+	var rep assistantwire.ManagerHandoverAbortReply
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := callBus(ctx, assistantwire.MethodManagerHandoverAbort, assistantwire.ManagerHandoverAbortRequest{Generation: 1, Reason: "switch_failed"}, &rep); err != nil {
+		t.Fatalf("bypass-hold abort deadlocked or failed: %v", err)
+	}
+	if !childReceivedAbort || !rep.OK || rep.Epoch != 12 || hold.IsHolding(assistantwire.AssistantID) {
+		t.Fatalf("unexpected bypass-hold abort state: received=%v rep=%+v holding=%v", childReceivedAbort, rep, hold.IsHolding(assistantwire.AssistantID))
+	}
+	select {
+	case err := <-normalDone:
+		if err != nil {
+			t.Fatalf("held normal call after abort release err = %v, want nil", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("held normal call did not resume after bypass-hold abort released hold")
+	}
 }

@@ -2,10 +2,12 @@ package docwriter_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/kbdoc"
 	"github.com/nwverse/persona/server/extensions/recording/docwriter"
 	"github.com/nwverse/persona/server/extensions/recording/materialalgo"
 )
@@ -234,6 +236,138 @@ func TestDayAppendGuardErrors(t *testing.T) {
 	if !errors.Is(err, docwriter.ErrNotDay) {
 		t.Fatalf("want ErrNotDay, got %v", err)
 	}
+}
+
+func TestDayAppendTrimmedRejected(t *testing.T) {
+	ctx := context.Background()
+	st, svc := newMemService(t, docwriter.WithZone(shanghai(t)))
+	seedDayCanonical(t, ctx, svc)
+
+	// Mark the day recording trimmed (as retention expiration does) while
+	// clearing segments.json so the stored segment body is empty.
+	m := metaOf(t, st, dayID)
+	m.TrimmedAt = fixedClock.Add(24 * time.Hour)
+	raw, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Commit(ctx, kbdoc.Commit{
+		DomainID:     did(dayID),
+		BaseRevision: 1,
+		Docs: []kbdoc.DocPart{
+			{Kind: kbdoc.DocMeta, Content: append(raw, '\n')},
+			{Kind: kbdoc.DocSegments, Content: []byte("[]\n")},
+		},
+	}); err != nil {
+		t.Fatalf("seed trimmed day: %v", err)
+	}
+
+	calls := st.commitCalls
+	from := 4
+	_, err = svc.AppendDay(ctx, docwriter.AppendDayRequest{
+		ID: dayID,
+		Append: materialalgo.Append{
+			Base:     1,
+			Revision: 2,
+			From:     &from,
+			Segments: []materialalgo.Segment{{Start: 200, End: 205, Text: "late retry after trim"}},
+		},
+	})
+	if !errors.Is(err, docwriter.ErrTranscriptExpired) {
+		t.Fatalf("AppendDay on trimmed day = %v, want ErrTranscriptExpired", err)
+	}
+	if st.commitCalls != calls {
+		t.Fatalf("AppendDay on trimmed day committed: calls %d -> %d", calls, st.commitCalls)
+	}
+}
+
+type dayAppendCASStore struct {
+	*memKBStore
+	onFirstCommit func()
+	fired         bool
+}
+
+func (s *dayAppendCASStore) Commit(ctx context.Context, c kbdoc.Commit) (kbdoc.CommitReceipt, error) {
+	if !s.fired && s.onFirstCommit != nil {
+		s.fired = true
+		s.onFirstCommit()
+	}
+	return s.memKBStore.Commit(ctx, c)
+}
+
+func TestDayAppendNoopResetsFlagsAndPreservesStopped(t *testing.T) {
+	t.Run("noop on stopped day preserves Stopped", func(t *testing.T) {
+		ctx := context.Background()
+		st, svc := newMemService(t, docwriter.WithZone(shanghai(t)))
+		seedDayCanonical(t, ctx, svc)
+
+		from := 4
+		req := docwriter.AppendDayRequest{
+			ID:       dayID,
+			Complete: true,
+			Append: materialalgo.Append{
+				Base:     1,
+				Revision: 2,
+				From:     &from,
+				Segments: []materialalgo.Segment{{Start: 200, End: 205, Text: "final line"}},
+			},
+		}
+		if _, err := svc.AppendDay(ctx, req); err != nil {
+			t.Fatalf("first AppendDay: %v", err)
+		}
+		// Mark recording hub-stopped at revision 2.
+		m := metaOf(t, st, dayID)
+		m.StoppedAt = fixedClock.Add(time.Minute)
+		raw, err := json.MarshalIndent(m, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		commitMetaRaw(t, st, dayID, 2, append(raw, '\n'))
+
+		// Replay the exact same append -> positional noop.
+		out, err := svc.AppendDay(ctx, req)
+		if err != nil {
+			t.Fatalf("replay AppendDay: %v", err)
+		}
+		if out.Changed || !out.Stopped || out.DayRecapDue {
+			t.Fatalf("noop out = %+v, want Changed=false Stopped=true DayRecapDue=false", out)
+		}
+	})
+
+	t.Run("CAS retry hitting noop clears DayRecapDue", func(t *testing.T) {
+		ctx := context.Background()
+		base := NewMemStore()
+		base.now = func() time.Time { return fixedClock }
+		wrapper := &dayAppendCASStore{memKBStore: base}
+		svc := docwriter.New(wrapper, docwriter.WithClock(func() time.Time { return fixedClock }), docwriter.WithZone(shanghai(t)))
+		peer := docwriter.New(base, docwriter.WithClock(func() time.Time { return fixedClock }), docwriter.WithZone(shanghai(t)))
+
+		seedDayCanonical(t, ctx, peer)
+		from := 4
+		req := docwriter.AppendDayRequest{
+			ID:       dayID,
+			Complete: true,
+			Append: materialalgo.Append{
+				Base:     1,
+				Revision: 2,
+				From:     &from,
+				Segments: []materialalgo.Segment{{Start: 200, End: 205, Text: "concurrent final"}},
+			},
+		}
+		wrapper.onFirstCommit = func() {
+			if _, err := peer.AppendDay(ctx, req); err != nil {
+				t.Errorf("concurrent peer AppendDay: %v", err)
+			}
+		}
+
+		out, err := svc.AppendDay(ctx, req)
+		if err != nil {
+			t.Fatalf("AppendDay after CAS conflict: %v", err)
+		}
+		if out.Changed || out.DayRecapDue {
+			t.Fatalf("CAS-retry noop out = %+v, want Changed=false DayRecapDue=false", out)
+		}
+	})
 }
 
 func containsLine(s, line string) bool {

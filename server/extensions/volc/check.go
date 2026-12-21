@@ -264,7 +264,9 @@ func (pl *Plugin) checkSettings(ctx context.Context, f settingsForm, key string,
 	print := fingerprint(cred, f)
 	if !needASR && !needTTS {
 		pl.board.put(print, serviceASR, asr)
-		pl.board.put(print, serviceTTS, tts)
+		if f.voice() == pl.form.voice() {
+			pl.board.put(print, serviceTTS, tts)
+		}
 		return wire.SettingsCheckResult{Ok: true}
 	}
 	ctx, cancel := context.WithTimeout(ctx, checkMost)

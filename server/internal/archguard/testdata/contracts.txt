@@ -18,6 +18,7 @@ extensions/recording/recapalgo/wire
 internal/agentdesc
 internal/agentexec
 internal/agentexec/builtin
+internal/agentexec/codex/focusbox/outboxwire
 internal/agentexec/termhost/orcahost/orcawire
 internal/agentviewwire
 internal/aiwire

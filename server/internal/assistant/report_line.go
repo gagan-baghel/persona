@@ -20,7 +20,7 @@ import (
 func (s *Service) goReportLine(t Todo, at time.Time, kind, text string) {
 	s.supervise.reportLines.Report(context.Background(), s.store(), t.ID, func() {
 		s.supervise.lines.Go(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), reportline.Timeout)
+			ctx, cancel := s.tasks.turns.judging.Detach(context.Background(), reportline.Timeout) // no model asked once stopped
 			defer cancel()
 			if line := reportline.Paraphrase(ctx, s.models().PurposeModel(reportline.Purpose), s.hello(ctx).Locale, t.Title, kind, text, s.logf); line != "" {
 				s.setProgressLine(ctx, t.ID, at, line)

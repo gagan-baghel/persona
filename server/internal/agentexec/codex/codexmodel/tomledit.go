@@ -186,6 +186,8 @@ func TomlScalar(raw string) (any, bool) {
 					b.WriteByte('\n')
 				case 't':
 					b.WriteByte('\t')
+				case 'r':
+					b.WriteByte('\r')
 				default:
 					b.WriteByte(raw[i])
 				}

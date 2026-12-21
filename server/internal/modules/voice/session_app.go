@@ -56,10 +56,7 @@ func (c *conversation) readApp() {
 			EchoCancellation *bool                          `json:"echo_cancellation"`
 			Artifacts        []prompts.VoiceMeetingArtifact `json:"artifacts"`
 		}
-		if json.Unmarshal(b, &msg) != nil {
-			continue
-		}
-		if c.dictation {
+		if c.dictation || json.Unmarshal(b, &msg) != nil {
 			continue // dictation takes microphone audio only: no call controls, typed turns, holds or resends
 		}
 		switch msg.Type {
@@ -72,6 +69,9 @@ func (c *conversation) readApp() {
 			c.barge = barge{}
 			if c.tts != nil {
 				c.ttsCutLocked(now, false) // clear and closeReply happen right below
+			} else if c.av == nil && !c.replyVoiced && c.asst != nil && c.asst.source == "transcript" {
+				// A transcript can precede the first audio frame. Close its line empty.
+				c.asst.text = ""
 			}
 			c.closeAsst()
 			c.clearApp()

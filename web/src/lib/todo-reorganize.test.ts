@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DirectionTree } from "./direction-tree";
 import type { Todo } from "./todos";
@@ -208,8 +209,8 @@ describe("todo-reorganize helpers (#14758)", () => {
   });
 
   describe("reorganizeTodos", () => {
-    it("POSTs to /todos/reorganize with json body and headers", async () => {
-      const updated = [makeTodo("t1", "Task 1", { part_of: "goal-1" })];
+    it("POSTs directly to the core /todos/reorganize route with the json body and headers", async () => {
+      const updated = [{ id: "t1", title: "Task 1", part_of: "goal-1", direction_id: "" }];
       api.mockResolvedValueOnce({ updated, transferred_ids: ["t1"] });
 
       const req = {
@@ -220,6 +221,7 @@ describe("todo-reorganize helpers (#14758)", () => {
       };
       const res = await reorganizeTodos(req);
 
+      expect(api).toHaveBeenCalledTimes(1);
       expect(api).toHaveBeenCalledWith(
         "/todos/reorganize",
         expect.objectContaining({
@@ -228,6 +230,25 @@ describe("todo-reorganize helpers (#14758)", () => {
         }),
       );
       expect(res).toEqual({ updated, transferred_ids: ["t1"] });
+    });
+
+    it("propagates a core route error without replaying another route", async () => {
+      const { ApiError } = await import("./api");
+      api.mockRejectedValueOnce(new ApiError(404, "todo not found", { code: "todo_not_found", error: "todo not found" }));
+
+      const req = { ids: ["missing"], include_children: false, transfer_supervision: false };
+      await expect(reorganizeTodos(req)).rejects.toBeInstanceOf(ApiError);
+      expect(api).toHaveBeenCalledTimes(1);
+      expect(api).toHaveBeenCalledWith("/todos/reorganize", expect.anything());
+    });
+
+    it("keeps the headless core source free of any feature-module route coupling", () => {
+      // todo-reorganize.ts is listed in schema/core-paths.txt: core must not name, import, or call a module route.
+      const source = readFileSync(new URL("./todo-reorganize.ts", import.meta.url), "utf8");
+      expect(source).not.toContain("task-workspace");
+      expect(source).not.toContain("/modules/");
+      expect(source).toContain('api<TodoReorganizeResponse>("/todos/reorganize"');
+      expect(source).not.toContain("apiTaskTwin");
     });
   });
 });

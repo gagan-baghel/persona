@@ -38,8 +38,15 @@ var (
 	// Stable read commands also work when the manager has not configured CLI risk discovery, or the lookup gets no
 	// answer (a wrapper on the login shell's PATH that cannot find the real lark-cli from the node's, #8389). Only an
 	// unknown risk falls back here: what lark-cli reports wins. Each is "Risk: read" in lark-cli 1.0.54.
-	LarkCLIKnownReads = map[string]bool{"docs/+fetch": true, "contact/+search-user": true, "im/+chat-messages-list": true, "im/+messages-search": true,
-		"im/+messages-mget": true, "im/+threads-messages-list": true, "im/+chat-search": true}
+	LarkCLIKnownReads = map[string]bool{
+		"docs/+fetch": true, "docs/+get": true, "docs/+read": true,
+		"sheets/+cells-get": true, "sheets/+csv-get": true, "sheets/+read": true,
+		"sheets/+meta": true, "sheets/+info": true, "sheets/+find": true,
+		"wiki/+get": true, "wiki/+list": true, "drive/+list": true,
+		"bitable/+records-list": true, "base/+records-list": true,
+		"contact/+search-user": true, "im/+chat-messages-list": true, "im/+messages-search": true,
+		"im/+messages-mget": true, "im/+threads-messages-list": true, "im/+chat-search": true,
+	}
 	// LarkCLILocalDownloads read message resources and save them to disk. The CLI rates the save a write.
 	LarkCLILocalDownloads = map[string]bool{"im/+messages-resources-download": true}
 	LarkCLIDownloadOutput = lazyre.New(`^(?:/tmp/)?lark-im-resources/[A-Za-z0-9_][A-Za-z0-9._-]{0,199}$`)

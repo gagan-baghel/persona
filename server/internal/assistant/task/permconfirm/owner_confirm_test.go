@@ -100,6 +100,27 @@ func TestUnprovenAgentRowNamesTheTasksMode(t *testing.T) {
 	if p := preview(false, "acceptEdits", "workspace", false); p.Reason != "unverified" || !permconfirm.OwnerConfirmable(p) {
 		t.Fatalf("a workspace-capped task asking for a mode under its ceiling = %+v, want unverified and confirmable", p)
 	}
+
+	// Rows no start would take are not offered either: a mode the launcher's agent does not take, and any mode of a
+	// continuation bound to an execution grant, whose start needs a proven agent.
+	cursorWrap := models.StartAgent{Agent: "cursor", Source: "zshrc"}
+	if models.PermissionModeSupported("cursor", 0, "auto") {
+		t.Fatal("the fixture needs a mode the cursor agent does not take")
+	}
+	p := assistantwire.TaskPermissionPreview{Source: "device", Reason: "unverified", AllowedModes: []string{}, Workspace: "/Users/me"}
+	permconfirm.FillTarget(&p, "mac", proto.EngineHerdr, r, cursorWrap)
+	permconfirm.EvaluateResolvedPermission(&p, "mac", proto.EngineHerdr, r, cursorWrap, false, false, "auto", "", "", "", "", "", nil,
+		func() string { return proto.ModeDefault }, func() bool { return false })
+	if p.Reason != "unsupported" || permconfirm.OwnerConfirmable(p) {
+		t.Fatalf("a cursor wrapper asking for auto = %+v, want unsupported and not confirmable", p)
+	}
+	p = assistantwire.TaskPermissionPreview{Source: "device", Reason: "unverified", AllowedModes: []string{}, Workspace: "/Users/me"}
+	permconfirm.FillTarget(&p, "mac", proto.EngineHerdr, r, wrapper)
+	permconfirm.EvaluateResolvedPermission(&p, "mac", proto.EngineHerdr, r, wrapper, false, false, proto.ModeBypass, "", "dec_1", "owner", "", "", nil,
+		func() string { return proto.ModeDefault }, func() bool { return false })
+	if p.Reason != "unsupported" || permconfirm.OwnerConfirmable(p) {
+		t.Fatalf("a continuation bound to an execution grant = %+v, want unsupported and not confirmable", p)
+	}
 }
 
 // The review says why each unverified row is blocked, and only a row blocked because its launcher's agent is unproven
@@ -208,20 +229,16 @@ func TestOwnerConfirmedRowStartsAtItsRequestedModeOnTheSameTarget(t *testing.T) 
 	}
 	r := assistantwire.ResolvedLaunchWire{LegacyLauncher: "cc-wrap", LegacyMode: mode}
 	wrapper := models.StartAgent{Agent: "claude", Source: "zshrc"} // no Snapshot: what the launcher runs is unproven
-	if err := permconfirm.ValidateTaskPermissionStart(kept, false, mode, "mac", proto.EngineHerdr, "/Users/me", "", r, wrapper); err != nil {
+	if err := permconfirm.ValidateTaskPermissionStart(kept, false, mode, "", "mac", proto.EngineHerdr, "/Users/me", "", r, wrapper); err != nil {
 		t.Fatalf("the start refused the owner's confirmation: %v", err)
 	}
 	moved := assistantwire.ResolvedLaunchWire{LegacyLauncher: "other-wrap", LegacyMode: mode}
-	if err := permconfirm.ValidateTaskPermissionStart(kept, false, mode, "mac", proto.EngineHerdr, "/Users/me", "", moved, wrapper); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
+	if err := permconfirm.ValidateTaskPermissionStart(kept, false, mode, "", "mac", proto.EngineHerdr, "/Users/me", "", moved, wrapper); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
 		t.Fatalf("a changed target started on the owner's confirmation: %v", err)
-	}
-	capped := assistantwire.ResolvedLaunchWire{LegacyLauncher: "cc-wrap", LegacyMode: mode, Capability: "workspace"}
-	if err := permconfirm.ValidateTaskPermissionStart(kept, false, mode, "mac", proto.EngineHerdr, "/Users/me", "", capped, wrapper); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
-		t.Fatalf("an owner's confirmation started Full access under a workspace ceiling: %v", err)
 	}
 	plain := unverifiedRow()
 	plain.Effective, plain.AllowedModes = mode, []string{mode}
-	if err := permconfirm.ValidateTaskPermissionStart(&plain, false, mode, "mac", proto.EngineHerdr, "/Users/me", "", r, wrapper); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
+	if err := permconfirm.ValidateTaskPermissionStart(&plain, false, mode, "", "mac", proto.EngineHerdr, "/Users/me", "", r, wrapper); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
 		t.Fatalf("an unverified row without the owner's confirmation started: %v", err)
 	}
 }

@@ -114,6 +114,9 @@ type Client struct {
 	sendDedup  *sendDedup
 	eventDedup *eventDedup
 
+	sessionsMu   sync.Mutex
+	descriptorMu sync.Mutex
+
 	mu               sync.Mutex
 	started          bool
 	closed           bool
@@ -126,7 +129,10 @@ type Client struct {
 	hubConnected     bool
 	keptSessions     []string
 	descriptor       *DriverDescriptor
+	descriptorEpoch  uint64
+	sentDescEpoch    uint64
 	lastSessionsLine string
+	sessionsEpoch    uint64
 	handlers         map[string]RequestHandler
 
 	wg sync.WaitGroup
@@ -379,18 +385,12 @@ func (c *Client) Notify(event string, params any) error {
 }
 
 // NotifyDedup sends event unless dedupKey was already successfully sent within
-// EventDedupTTL. It returns sent=false, err=nil when suppressed as a duplicate.
+// EventDedupTTL, coalescing concurrent calls for the same key while a send is
+// in flight. It returns sent=false, err=nil when suppressed as a duplicate.
 func (c *Client) NotifyDedup(dedupKey, event string, params any) (bool, error) {
-	if dedupKey != "" && c.eventDedup.seen(dedupKey) {
-		return false, nil
-	}
-	if err := c.Notify(event, params); err != nil {
-		return false, err
-	}
-	if dedupKey != "" {
-		c.eventDedup.mark(dedupKey)
-	}
-	return true, nil
+	return c.eventDedup.do(dedupKey, func() error {
+		return c.Notify(event, params)
+	})
 }
 
 // PushSessions pushes a runtime.sessions snapshot, suppressing consecutive
@@ -418,6 +418,9 @@ func (c *Client) PushSessions(sessions []SessionRow, unlistedTranscripts []strin
 	line = append(line, '\n')
 	lineStr := string(line)
 
+	c.sessionsMu.Lock()
+	defer c.sessionsMu.Unlock()
+
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -432,6 +435,7 @@ func (c *Client) PushSessions(sessions []SessionRow, unlistedTranscripts []strin
 		c.mu.Unlock()
 		return false, nil
 	}
+	epoch := c.sessionsEpoch
 	c.mu.Unlock()
 
 	if err := p.writeLine(line); err != nil {
@@ -439,7 +443,7 @@ func (c *Client) PushSessions(sessions []SessionRow, unlistedTranscripts []strin
 	}
 
 	c.mu.Lock()
-	if c.activePeer == p {
+	if c.activePeer == p && c.sessionsEpoch == epoch {
 		c.lastSessionsLine = lineStr
 	}
 	c.mu.Unlock()
@@ -473,8 +477,13 @@ func (c *Client) PublishDescriptor(desc DriverDescriptor) error {
 		cp.Version = DescriptorVersion
 	}
 
+	c.descriptorMu.Lock()
+	defer c.descriptorMu.Unlock()
+
 	c.mu.Lock()
 	c.descriptor = &cp
+	c.descriptorEpoch++
+	epoch := c.descriptorEpoch
 	if c.closed {
 		c.mu.Unlock()
 		return ErrClosed
@@ -490,9 +499,42 @@ func (c *Client) PublishDescriptor(desc DriverDescriptor) error {
 	if !driverSPI {
 		return ErrDriverSPIUnsupported
 	}
-	return p.notify(EventDriverDescriptorChanged, DriverDescriptorChangedEvent{
+	err := p.notify(EventDriverDescriptorChanged, DriverDescriptorChangedEvent{
 		Descriptor: cp.Clone(),
 	})
+	if err == nil {
+		c.mu.Lock()
+		if c.activePeer == p && c.sentDescEpoch < epoch {
+			c.sentDescEpoch = epoch
+		}
+		c.mu.Unlock()
+	}
+	return err
+}
+
+func (c *Client) syncDescriptor(p *peer) {
+	c.descriptorMu.Lock()
+	defer c.descriptorMu.Unlock()
+
+	c.mu.Lock()
+	if c.closed || !c.ready || c.activePeer != p || !c.nodeFeatures[FeatureDriverSPI] ||
+		c.descriptor == nil || c.sentDescEpoch == c.descriptorEpoch {
+		c.mu.Unlock()
+		return
+	}
+	desc := c.descriptor.Clone()
+	epoch := c.descriptorEpoch
+	c.mu.Unlock()
+
+	if err := p.notify(EventDriverDescriptorChanged, DriverDescriptorChangedEvent{
+		Descriptor: desc,
+	}); err == nil {
+		c.mu.Lock()
+		if c.activePeer == p && c.sentDescEpoch < epoch {
+			c.sentDescEpoch = epoch
+		}
+		c.mu.Unlock()
+	}
 }
 
 func (c *Client) readyPeerFor(name string) (*peer, bool, error) {
@@ -572,6 +614,7 @@ func (c *Client) serveConnection(ctx context.Context, conn net.Conn) (time.Durat
 	c.activePeer = p
 	c.ready = false
 	c.lastSessionsLine = ""
+	c.sessionsEpoch++
 	c.mu.Unlock()
 
 	if prev != nil {
@@ -580,8 +623,9 @@ func (c *Client) serveConnection(ctx context.Context, conn net.Conn) (time.Durat
 	p.start()
 
 	helloCtx, cancel := context.WithTimeout(ctx, c.cfg.HelloTimeout)
+	helloReq, helloDescEpoch := c.buildHelloRequestWithEpoch()
 	var resp HelloResponse
-	err := p.call(helloCtx, MethodRuntimeHello, c.buildHelloRequest(), &resp)
+	err := p.call(helloCtx, MethodRuntimeHello, helloReq, &resp)
 	cancel()
 	if err != nil {
 		p.close(err)
@@ -617,9 +661,15 @@ func (c *Client) serveConnection(ctx context.Context, conn net.Conn) (time.Durat
 	c.nodeFeatures = features
 	c.hubConnected = hubConn
 	c.keptSessions = slices.Clone(resp.KeepSessions)
+	c.sentDescEpoch = helloDescEpoch
+	needDescSync := features[FeatureDriverSPI] && c.descriptor != nil && c.descriptorEpoch != helloDescEpoch
 	c.ready = true
 	readyCh := c.readyCh
 	c.mu.Unlock()
+
+	if needDescSync {
+		c.syncDescriptor(p)
+	}
 
 	close(readyCh)
 
@@ -660,15 +710,22 @@ func (c *Client) clearPeer(p *peer) {
 	c.nodeFeatures = make(map[string]bool)
 	c.hubConnected = false
 	c.lastSessionsLine = ""
+	c.sessionsEpoch++
 }
 
 func (c *Client) buildHelloRequest() HelloRequest {
+	req, _ := c.buildHelloRequestWithEpoch()
+	return req
+}
+
+func (c *Client) buildHelloRequestWithEpoch() (HelloRequest, uint64) {
 	c.mu.Lock()
 	var desc *DriverDescriptor
 	if c.descriptor != nil {
 		cp := c.descriptor.Clone()
 		desc = &cp
 	}
+	descEpoch := c.descriptorEpoch
 	c.mu.Unlock()
 
 	caps := c.cfg.Caps
@@ -700,7 +757,7 @@ func (c *Client) buildHelloRequest() HelloRequest {
 		pkg := *c.cfg.Package
 		req.Package = &pkg
 	}
-	return req
+	return req, descEpoch
 }
 
 func (c *Client) handleEvent(src *peer, event string, params json.RawMessage) {
@@ -718,6 +775,7 @@ func (c *Client) handleEvent(src *peer, event string, params json.RawMessage) {
 				c.hubConnected = connected
 				if connected {
 					c.lastSessionsLine = ""
+					c.sessionsEpoch++
 				}
 				changed = true
 			}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/dbpools"
 	"github.com/nwverse/persona/server/internal/assistant/writerlease"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -66,12 +67,12 @@ func sameWriterLease(a, b *db.ManagerWriterLease) bool {
 }
 
 func (s *Service) observeStoreWriteErr(err error) {
-	if !errors.Is(err, db.ErrWriterLeaseLost) {
+	if !errors.Is(err, db.ErrWriterLeaseLost) || s.writerLease.InPlannedHandover() {
 		return
 	}
 	if store, ok := s.store().(managerWriterLeaseStore); ok {
-		dbpools.ObserveWriteLeaseErr(s.runCtx(), store, store.WriterLease(), defaultWriterLeaseTTL, writerLeaseWriteReclaimTimeout,
-			s.writerLease.BeginReclaim, s.writerLease.EndReclaim, s.writerLease.LostOnce, s.writerLease.OnLost(), s.logf)
+		dbpools.ObserveWriteLeaseErrPaused(s.runCtx(), store, store.WriterLease(), defaultWriterLeaseTTL, writerLeaseWriteReclaimTimeout,
+			s.writerLease.RenewPaused(), s.writerLease.BeginReclaim, s.writerLease.EndReclaim, s.writerLease.LostOnce, s.writerLease.OnLost(), s.logf)
 	}
 }
 
@@ -79,10 +80,14 @@ func (s *Service) shutdownDrainBudget() time.Duration {
 	return cmp.Or(s.shutdownDrain, defaultShutdownDrainTimeout)
 }
 
-// drainInflight marks stopping, disarms relay/supervise/reminder timers, and waits up to timeout for tracked work.
-// Upstream producers drain before waitInboxTaskTerminal closes the queue so final TerminalEvents are preserved.
 func (s *Service) drainInflight(timeout time.Duration) bool {
-	s.stopping.Store(true)
+	return drainServiceWork(s, timeout, true)
+}
+
+func drainServiceWork(s *Service, timeout time.Duration, stopping bool) bool {
+	if stopping {
+		s.stopping.Store(true)
+	}
 	b := &s.relays
 	b.mu.Lock()
 	for id, t := range b.holds {
@@ -98,23 +103,79 @@ func (s *Service) drainInflight(timeout time.Duration) bool {
 	}
 	s.fleet.mu.Unlock()
 	s.supervise.mu.Lock()
-	s.supervise.stopped = true
+	if stopping {
+		s.supervise.stopped = true
+	}
 	if s.supervise.timer != nil {
 		s.supervise.timer.Stop()
 		s.supervise.timer, s.supervise.timerAt = nil, time.Time{}
 	}
 	s.supervise.mu.Unlock()
 	timeout = cmp.Or(timeout, defaultShutdownDrainTimeout)
-	if writerlease.DrainOrdered(timeout, []func(){
-		s.schedule().WaitInflight, s.relays.inflight.Wait, s.supervise.sentinelWg.Wait, s.stopSuperviseTimers,
+	stage1 := []func(){
+		s.schedule().WaitInflight, s.relays.inflight.Wait, s.supervise.sentinelWg.Wait,
 		func() { s.parkWatchSweep.Lock(); s.parkWatchSweep.Unlock() }, s.agentWaitWg.Wait, s.notifs.deliveryWG.Wait,
-		s.tasks.turns.judging.Wait, s.tasks.turns.recover.Wait, s.approvals.Sends.Stop,
-	}, []func(){s.waitInboxTaskTerminal}) {
+		s.tasks.turns.judging.Wait, s.tasks.turns.recover.Wait, s.tasks.outcomeRuns.Wait,
+	}
+	var stage2 []func()
+	if stopping {
+		stage1 = append(stage1, s.stopSuperviseTimers, s.approvals.Sends.Stop, func() { waitTaskTimers(s) })
+		stage2 = []func(){s.waitInboxTaskTerminal}
+	}
+	if writerlease.DrainOrdered(timeout, stage1, stage2) {
 		return true
 	}
-	s.logf("shutdown: timed out after %s waiting for in-flight work (%d scheduled task(s), %d relay handler(s) still running)",
+	s.logf("drain: timed out after %s waiting for in-flight work (%d scheduled task(s), %d relay handler(s) still running)",
 		timeout, s.schedule().InflightCount(), s.relays.inflightCount.Load())
 	return false
+}
+
+func resumeServiceAfterHandover(s *Service) {
+	armRestoredCardReminders(s)
+	s.rescheduleSupervision()
+}
+
+func newServiceHandoverController(store dbpools.HandoverLeaseStore, handoverStore writerlease.HandoverStore, sess *dbpools.WriterLeaseSession, bh *BusHub, svc *Service, devs Devices, holder string, logf func(string, ...any)) *dbpools.HandoverController {
+	drainDevs := func(ctx context.Context) bool {
+		if d, ok := devs.(interface{ DrainQueues(context.Context) bool }); ok {
+			return d.DrainQueues(ctx)
+		}
+		return true
+	}
+	bcastDevs := func(ctx context.Context, msg assistantwire.ManagerHandover) int {
+		if d, ok := devs.(interface {
+			BroadcastHandover(context.Context, assistantwire.ManagerHandover) int
+		}); ok {
+			return d.BroadcastHandover(ctx, msg)
+		}
+		return 0
+	}
+	coord := dbpools.NewHandoverCoordinator(store, sess, &svc.writerLease, holder, defaultWriterLeaseTTL).
+		WithLogf(logf).
+		WithPoolProbe(func(ctx context.Context) error {
+			_, err := handoverStore.Setting(ctx, db.ManagerWriterLeaseKey, &struct{}{})
+			return err
+		}).
+		WithActiveAudioStreams(func() int { return svc.dictationSocket().ActiveSessions() + svc.calls.ActiveCount(time.Now()) }).
+		WithHubNotifier(bh.SendManagerHandover).WithNodesNotifier(bcastDevs).
+		WithDrainers(
+			func(ctx context.Context) bool {
+				return dbpools.WaitAtomicZero(ctx, &bh.answering) && dbpools.WaitAtomicZero(ctx, &svc.nodeAnswering)
+			},
+			func(ctx context.Context) bool { return dbpools.WaitAtomicZero(ctx, &bh.pending) },
+			drainDevs,
+			func(d time.Duration) bool { return drainServiceWork(svc, d, false) },
+		).
+		WithSnapshotHooks(
+			func(ctx context.Context, succ, tb string) (int64, error) {
+				return CaptureHandoverSnapshotWithTokens(ctx, svc, succ, tb)
+			},
+			func(ctx context.Context, gen int64) error {
+				return HandoverRegistry(svc).MarkRolledBack(ctx, handoverStore, gen)
+			},
+		).
+		WithResumeAfterAbort(func(context.Context) { resumeServiceAfterHandover(svc) })
+	return dbpools.NewHandoverController(coord)
 }
 
 // HandoverRegistry returns s's Class-C handover snapshot registry, lazily registering all 8 participants.
@@ -126,6 +187,11 @@ func HandoverRegistry(s *Service) *writerlease.HandoverRegistry {
 
 // CaptureHandoverSnapshot captures all 8 Class-C participants and writes the SHA-256 verified envelope to assistant.handover.
 func CaptureHandoverSnapshot(ctx context.Context, s *Service) (int64, error) {
+	return CaptureHandoverSnapshotWithTokens(ctx, s, "", "")
+}
+
+// CaptureHandoverSnapshotWithTokens captures all 8 Class-C participants along with one-time handover tokens.
+func CaptureHandoverSnapshotWithTokens(ctx context.Context, s *Service, successorToken, takebackToken string) (int64, error) {
 	st := s.store()
 	if st == nil {
 		return 0, nil
@@ -134,7 +200,7 @@ func CaptureHandoverSnapshot(ctx context.Context, s *Service) (int64, error) {
 	if l := s.boundWriterLease(); l != nil {
 		epoch = l.Epoch
 	}
-	return HandoverRegistry(s).CaptureAndSave(ctx, st, epoch, s.build, s.logf)
+	return HandoverRegistry(s).CaptureAndSaveWithTokens(ctx, st, epoch, s.build, successorToken, takebackToken, s.logf)
 }
 
 // RestoreHandoverSnapshot verifies and restores the latest valid generation from assistant.handover into s.
@@ -413,17 +479,7 @@ func registerHandoverParticipants(s *Service, reg *writerlease.HandoverRegistry)
 			Doubted: writerlease.PruneTimeMap(b.doubted, cut, lim), Failed: writerlease.PruneTimeMap(b.failedAt, cut, lim),
 			Woke: writerlease.PruneTimeMap(b.woke, cut, lim), Quoted: writerlease.PruneTimeMap(b.quoted, cut, lim), Rnd: writerlease.PruneTimeMap(b.roundsFrom, cut, lim),
 			Gone: writerlease.CapMap(b.placeholderGone, lim), Perm: writerlease.CapMap(b.permanentFails, lim), Wait: writerlease.CapMap(b.placeholderWait, lim),
-			MsgFail: map[string]map[string]time.Time{}, MsgBack: map[string]map[string]time.Duration{}, Owner: map[string]handoverOwnerTurn{},
-		}
-		for k, m := range b.msgFailedAt {
-			if p := writerlease.PruneTimeMap(m, cut, 64); len(p) > 0 {
-				d.MsgFail[k] = p
-			}
-		}
-		for k, m := range b.msgBackoff {
-			if p := writerlease.CapMap(m, 64); len(p) > 0 {
-				d.MsgBack[k] = p
-			}
+			MsgFail: writerlease.PruneNestedTimeMap(b.msgFailedAt, cut, 64, lim), MsgBack: writerlease.CapNestedMap(b.msgBackoff, 64, lim), Owner: map[string]handoverOwnerTurn{},
 		}
 		for k, ot := range b.ownerTurns {
 			if !ot.at.Before(cut) {
@@ -435,7 +491,7 @@ func registerHandoverParticipants(s *Service, reg *writerlease.HandoverRegistry)
 			d.Announced = keys[:min(len(keys), lim)]
 		}
 		b.mu.Unlock()
-		d.MsgFail, d.MsgBack, d.Owner = writerlease.CapMap(d.MsgFail, lim), writerlease.CapMap(d.MsgBack, lim), writerlease.CapMap(d.Owner, lim)
+		d.Owner = writerlease.CapMap(d.Owner, lim)
 		raw, err := writerlease.MarshalHandoverJSON(d)
 		return 1, raw, err
 	}, func(_ context.Context, ver int, raw []byte) error {
@@ -456,14 +512,8 @@ func registerHandoverParticipants(s *Service, reg *writerlease.HandoverRegistry)
 		writerlease.CopyMapInto(&b.placeholderGone, d.Gone)
 		writerlease.CopyMapInto(&b.permanentFails, d.Perm)
 		writerlease.CopyMapInto(&b.placeholderWait, d.Wait)
-		for k, m := range d.MsgFail {
-			if p := writerlease.PruneTimeMap(m, cut, 64); len(p) > 0 {
-				writerlease.SetMapEntry(&b.msgFailedAt, k, p)
-			}
-		}
-		for k, m := range d.MsgBack {
-			writerlease.SetMapEntry(&b.msgBackoff, k, maps.Clone(m))
-		}
+		writerlease.UnpackNestedTimeMap(&b.msgFailedAt, d.MsgFail, cut, 64)
+		writerlease.CloneNestedMap(&b.msgBackoff, d.MsgBack)
 		for k, ot := range d.Owner {
 			if !ot.At.Before(cut) {
 				writerlease.SetMapEntry(&b.ownerTurns, k, ownerTurn{ot.Msg, ot.At, ot.Working, ot.SinceInput, ot.Agy})

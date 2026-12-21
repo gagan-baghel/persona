@@ -4209,9 +4209,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const newestPlan = useMemo(() => latestPlan(segs), [segs]);
   const sessionPlan = session?.plan;
   const planActive = Boolean(working || lastLive);
+  const pendingOwner = outgoing > 0;
   const plan = useMemo(
-    () => withSessionPlan(newestPlan, sessionPlan, { segs, hasMore: tr.hasMore, working: planActive }),
-    [newestPlan, sessionPlan, segs, tr.hasMore, planActive],
+    () => withSessionPlan(newestPlan, sessionPlan, { segs, hasMore: tr.hasMore, working: planActive, pendingOwner }),
+    [newestPlan, sessionPlan, segs, tr.hasMore, planActive, pendingOwner],
   );
   const planOut = usePlanOutOfView(scroller, plan?.id);
   // the same plan as its last exchange's header chip (SegmentView `plan`): unless a later message of the user's started

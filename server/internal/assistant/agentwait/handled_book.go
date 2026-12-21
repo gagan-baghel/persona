@@ -32,7 +32,10 @@ func (b *HandledBook) MarkRetracted(id, key string, at time.Time) {
 	if at.IsZero() {
 		at = time.Now()
 	}
-	b.retracted[[2]string{id, key}] = at
+	k := [2]string{id, key}
+	if prev, ok := b.retracted[k]; !ok || at.After(prev) {
+		b.retracted[k] = at
+	}
 }
 
 func (b *HandledBook) IsRetracted(id, key string) bool {
@@ -137,9 +140,12 @@ func (b *HandledBook) TakePendingRetractTodos() map[string]time.Time {
 
 func (b *HandledBook) RetargetTodo(oldSup, newSup, todo string) {
 	oldKey, newKey := [2]string{oldSup, todo}, [2]string{newSup, todo}
+	if oldKey == newKey {
+		return
+	}
 	if at, ok := b.todoHandledAt[oldKey]; ok {
 		delete(b.todoHandledAt, oldKey)
-		if at.After(b.todoHandledAt[newKey]) {
+		if prev, exists := b.todoHandledAt[newKey]; !exists || at.After(prev) {
 			if b.todoHandledAt == nil {
 				b.todoHandledAt = map[[2]string]time.Time{}
 			}

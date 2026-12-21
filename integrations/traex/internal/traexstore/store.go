@@ -457,7 +457,7 @@ func hashHistoryFile(f *os.File, prevSize int64, hasPrev bool) (wholeCRC, knownP
 	buf := make([]byte, 64*1024)
 	var total int64
 	firstDone := false
-	var firstLine []byte
+	firstBytes := 0
 	for {
 		n, err := f.Read(buf)
 		if n > 0 {
@@ -475,9 +475,9 @@ func hashHistoryFile(f *os.File, prevSize int64, hasPrev bool) (wholeCRC, knownP
 					firstHash.Write(chunk[:i])
 					firstDone = true
 				} else {
-					firstLine = append(firstLine, chunk...)
-					if len(firstLine) > 1<<20 {
-						firstHash.Write(firstLine)
+					firstHash.Write(chunk)
+					firstBytes += len(chunk)
+					if firstBytes > 1<<20 {
 						firstDone = true
 					}
 				}
@@ -491,9 +491,6 @@ func hashHistoryFile(f *os.File, prevSize int64, hasPrev bool) (wholeCRC, knownP
 	wholeCRC = wholeHash.Sum32()
 	if prefixHash != nil {
 		knownPrefixCRC = prefixHash.Sum32()
-	}
-	if !firstDone && len(firstLine) > 0 {
-		firstHash.Write(firstLine)
 	}
 	firstCRC = firstHash.Sum32()
 	return wholeCRC, knownPrefixCRC, firstCRC, total

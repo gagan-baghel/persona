@@ -586,6 +586,19 @@ func TestTaskPlansMadeSince(t *testing.T) {
 			t.Fatalf("row = %+v", r)
 		}
 	}
+	windowed, err := d.TaskPlansMadeSinceWindow(ctx, base, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = nil
+	for _, r := range windowed {
+		if r.Conversation == prefix {
+			got = append(got, strings.TrimPrefix(r.ID, prefix+"_")+":"+r.State)
+		}
+	}
+	if strings.Join(got, ",") != "3:dismissed,4:started" {
+		t.Fatalf("bounded since = %v", got)
+	}
 
 	// The queue uses the update window plus durable queue records: the first plan was created before base but updated
 	// inside it. A stale serialized queue survives a long outage; a stale plan without one stays excluded. The open plan

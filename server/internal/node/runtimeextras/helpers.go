@@ -2,6 +2,7 @@ package runtimeextras
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"time"
@@ -112,4 +113,24 @@ func IsRuntimeAutoModeUnavailableErr(agent, cursorAgent string, err error) bool 
 		return false
 	}
 	return strings.Contains(strings.ToLower(err.Error()), "unsupported permission mode: auto")
+}
+
+// PkgHash formats a package hash prefix for logging ("none" when empty).
+func PkgHash(hash string) string {
+	if len(hash) > 12 {
+		return hash[:12]
+	}
+	if hash == "" {
+		return "none"
+	}
+	return hash
+}
+
+// EncodePackageFiles converts runtime package files to base64 wire entries.
+func EncodePackageFiles(files []runtimepkg.File) []map[string]string {
+	out := make([]map[string]string, len(files))
+	for i, f := range files {
+		out[i] = map[string]string{"path": f.Path, "data": base64.StdEncoding.EncodeToString(f.Data)}
+	}
+	return out
 }

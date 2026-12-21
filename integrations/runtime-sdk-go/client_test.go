@@ -1,10 +1,12 @@
 package runtimesdk
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"reflect"
 	"strings"
 	"sync"
@@ -910,5 +912,654 @@ func TestCheckIdleRequiresAnExplicitDriverHandler(t *testing.T) {
 	out, err := c.handleRequest(t.Context(), MethodRuntimeCheckIdle, nil)
 	if err != nil || !reflect.DeepEqual(out, map[string]bool{"idle": true}) {
 		t.Fatalf("reply=%v err=%v", out, err)
+	}
+}
+
+type blockingSessionsConn struct {
+	net.Conn
+	blockOnce    sync.Once
+	writeStarted chan struct{}
+	allowWrite   <-chan struct{}
+}
+
+func (c *blockingSessionsConn) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(`"event":"`+EventRuntimeSessions+`"`)) {
+		c.blockOnce.Do(func() {
+			close(c.writeStarted)
+			<-c.allowWrite
+		})
+	}
+	return c.Conn.Write(p)
+}
+
+func TestClientPushSessionsHubReconnectInFlightDoesNotSuppressResync(t *testing.T) {
+	ctx := testCtx(t)
+	hubDown := false
+	node := startFakeNode(t, fakeNodeOptions{
+		HubConnected: &hubDown,
+	})
+
+	writeStarted := make(chan struct{})
+	allowWrite := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseWrite := func() {
+		releaseOnce.Do(func() { close(allowWrite) })
+	}
+
+	hubCh := make(chan bool, 4)
+	client, err := NewClient(Config{
+		Runtime:    "push-sessions-hub-race",
+		SocketPath: node.socketPath,
+		Dial: func(dialCtx context.Context, addr string) (net.Conn, error) {
+			raw, err := (&net.Dialer{}).DialContext(dialCtx, "unix", addr)
+			if err != nil {
+				return nil, err
+			}
+			return &blockingSessionsConn{
+				Conn:         raw,
+				writeStarted: writeStarted,
+				allowWrite:   allowWrite,
+			}, nil
+		},
+		OnHub: func(connected bool) {
+			hubCh <- connected
+		},
+		BaseRetry: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	t.Cleanup(releaseWrite)
+
+	if err := client.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if _, err := client.WaitReady(ctx); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+	select {
+	case v := <-hubCh:
+		if v {
+			t.Fatalf("initial OnHub = true, want false")
+		}
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for initial OnHub(false)")
+	}
+
+	rows := []SessionRow{{SessionID: "s-1", Status: "working", Rev: 1}}
+	type pushRes struct {
+		sent bool
+		err  error
+	}
+	firstPushCh := make(chan pushRes, 1)
+	go func() {
+		sent, err := client.PushSessions(rows, nil)
+		firstPushCh <- pushRes{sent: sent, err: err}
+	}()
+
+	// Wait until the first PushSessions has passed the dedup check and is in Write.
+	select {
+	case <-writeStarted:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for first PushSessions Write to start")
+	}
+
+	// Hub reconnects while the pre-reconnect PushSessions write is still in flight.
+	hubUp := true
+	if err := node.NotifyClient(EventRuntimeHub, RuntimeHubEvent{Connected: &hubUp}); err != nil {
+		t.Fatalf("NotifyClient(runtime.hub): %v", err)
+	}
+	select {
+	case v := <-hubCh:
+		if !v {
+			t.Fatalf("expected OnHub(true)")
+		}
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for OnHub(true)")
+	}
+
+	// Let the pre-reconnect Write finish and record its post-write state.
+	releaseWrite()
+	select {
+	case res := <-firstPushCh:
+		if res.err != nil || !res.sent {
+			t.Fatalf("first PushSessions: sent=%v err=%v, want true/nil", res.sent, res.err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for first PushSessions to return")
+	}
+	if _, err := node.WaitEvent(ctx, EventRuntimeSessions); err != nil {
+		t.Fatalf("WaitEvent(first runtime.sessions): %v", err)
+	}
+
+	// Post-reconnect PushSessions with the same snapshot must NOT be suppressed.
+	sent, err := client.PushSessions(rows, nil)
+	if err != nil || !sent {
+		t.Fatalf("post-reconnect PushSessions: sent=%v err=%v, want true/nil", sent, err)
+	}
+	if _, err := node.WaitEvent(ctx, EventRuntimeSessions); err != nil {
+		t.Fatalf("WaitEvent(post-reconnect runtime.sessions): %v", err)
+	}
+
+	// A subsequent identical PushSessions after the post-reconnect push IS suppressed.
+	if sent, err := client.PushSessions(rows, nil); err != nil || sent {
+		t.Fatalf("duplicate PushSessions after resync: sent=%v err=%v, want false/nil", sent, err)
+	}
+}
+
+func TestClientPushSessionsConcurrentOrderMatchesCache(t *testing.T) {
+	ctx := testCtx(t)
+	node := startFakeNode(t, fakeNodeOptions{})
+
+	client, err := NewClient(Config{
+		Runtime:    "push-sessions-concurrent",
+		SocketPath: node.socketPath,
+		BaseRetry:  20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+
+	if err := client.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if _, err := client.WaitReady(ctx); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+
+	rowsA := []SessionRow{{SessionID: "s-1", Status: "working", Rev: 1}}
+	rowsB := []SessionRow{{SessionID: "s-1", Status: "idle", Rev: 2}}
+
+	for round := range 24 {
+		var sentCount atomic.Int32
+		errCh := make(chan error, 4)
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+
+		for _, batch := range [][]SessionRow{rowsA, rowsB, rowsA, rowsB} {
+			wg.Add(1)
+			go func(rows []SessionRow) {
+				defer wg.Done()
+				<-start
+				sent, err := client.PushSessions(rows, nil)
+				if err != nil {
+					errCh <- err
+					return
+				}
+				if sent {
+					sentCount.Add(1)
+				}
+			}(batch)
+		}
+		close(start)
+		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			t.Fatalf("round %d concurrent PushSessions error: %v", round, err)
+		}
+
+		n := int(sentCount.Load())
+		var lastStatus string
+		for range n {
+			ev, err := node.WaitEvent(ctx, EventRuntimeSessions)
+			if err != nil {
+				t.Fatalf("round %d WaitEvent: %v", round, err)
+			}
+			var payload SessionsEvent
+			if err := json.Unmarshal(ev.Params, &payload); err != nil {
+				t.Fatalf("round %d unmarshal sessions: %v", round, err)
+			}
+			if len(payload.Sessions) != 1 {
+				t.Fatalf("round %d unexpected sessions len=%d", round, len(payload.Sessions))
+			}
+			lastStatus = payload.Sessions[0].Status
+		}
+
+		var other, same []SessionRow
+		if lastStatus == "working" {
+			same, other = rowsA, rowsB
+		} else {
+			same, other = rowsB, rowsA
+		}
+		if sent, err := client.PushSessions(same, nil); err != nil || sent {
+			t.Fatalf("round %d PushSessions(lastWire=%s): sent=%v err=%v, want false/nil", round, lastStatus, sent, err)
+		}
+		if sent, err := client.PushSessions(other, nil); err != nil || !sent {
+			t.Fatalf("round %d PushSessions(other after lastWire=%s): sent=%v err=%v, want true/nil", round, lastStatus, sent, err)
+		}
+		if _, err := node.WaitEvent(ctx, EventRuntimeSessions); err != nil {
+			t.Fatalf("round %d WaitEvent(other): %v", round, err)
+		}
+	}
+}
+
+type blockingDeltaConn struct {
+	net.Conn
+	match        []byte
+	blockOnce    sync.Once
+	writeStarted chan struct{}
+	allowWrite   <-chan struct{}
+}
+
+func (c *blockingDeltaConn) Write(p []byte) (int, error) {
+	if bytes.Contains(p, c.match) {
+		c.blockOnce.Do(func() {
+			close(c.writeStarted)
+			<-c.allowWrite
+		})
+	}
+	return c.Conn.Write(p)
+}
+
+type signalingDeltaParams struct {
+	payload   SessionDeltaEvent
+	marshaled chan struct{}
+	once      sync.Once
+}
+
+func (p *signalingDeltaParams) MarshalJSON() ([]byte, error) {
+	p.once.Do(func() { close(p.marshaled) })
+	return json.Marshal(p.payload)
+}
+
+type gatedErrorParams struct {
+	started chan struct{}
+	allow   <-chan struct{}
+	err     error
+	once    sync.Once
+}
+
+func (p *gatedErrorParams) MarshalJSON() ([]byte, error) {
+	p.once.Do(func() { close(p.started) })
+	<-p.allow
+	return nil, p.err
+}
+
+func TestClientNotifyDedupConcurrentCoalesces(t *testing.T) {
+	ctx := testCtx(t)
+	node := startFakeNode(t, fakeNodeOptions{})
+
+	writeStarted := make(chan struct{})
+	allowWrite := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseWrite := func() { releaseOnce.Do(func() { close(allowWrite) }) }
+
+	client, err := NewClient(Config{
+		Runtime:    "notify-dedup-race",
+		SocketPath: node.socketPath,
+		Dial: func(dialCtx context.Context, addr string) (net.Conn, error) {
+			raw, err := (&net.Dialer{}).DialContext(dialCtx, "unix", addr)
+			if err != nil {
+				return nil, err
+			}
+			return &blockingDeltaConn{
+				Conn:         raw,
+				match:        []byte(`"dedup-payload"`),
+				writeStarted: writeStarted,
+				allowWrite:   allowWrite,
+			}, nil
+		},
+		BaseRetry: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	t.Cleanup(releaseWrite)
+
+	if err := client.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if _, err := client.WaitReady(ctx); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+
+	type notifyRes struct {
+		sent bool
+		err  error
+	}
+	g1Ch := make(chan notifyRes, 1)
+	go func() {
+		sent, err := client.NotifyDedup("ev-concurrent", EventSessionDelta, SessionDeltaEvent{
+			SessionID: "s1",
+			Text:      "dedup-payload",
+		})
+		g1Ch <- notifyRes{sent: sent, err: err}
+	}()
+
+	select {
+	case <-writeStarted:
+	case <-ctx.Done():
+		t.Fatal("first NotifyDedup did not reach socket Write")
+	}
+
+	g2Marshaled := make(chan struct{})
+	g2Ch := make(chan notifyRes, 1)
+	go func() {
+		sent, err := client.NotifyDedup("ev-concurrent", EventSessionDelta, &signalingDeltaParams{
+			payload:   SessionDeltaEvent{SessionID: "s1", Text: "dedup-payload"},
+			marshaled: g2Marshaled,
+		})
+		g2Ch <- notifyRes{sent: sent, err: err}
+	}()
+
+	duplicateStarted := false
+	select {
+	case <-g2Marshaled:
+		duplicateStarted = true
+	case <-time.After(50 * time.Millisecond):
+	}
+	releaseWrite()
+
+	r1 := <-g1Ch
+	r2 := <-g2Ch
+	if r1.err != nil || !r1.sent {
+		t.Fatalf("first NotifyDedup: sent=%v err=%v, want true/nil", r1.sent, r1.err)
+	}
+	if duplicateStarted {
+		t.Fatal("concurrent NotifyDedup with same key entered Notify while first send was in flight")
+	}
+	if r2.err != nil || r2.sent {
+		t.Fatalf("concurrent duplicate NotifyDedup: sent=%v err=%v, want false/nil", r2.sent, r2.err)
+	}
+
+	// Emit a sentinel event after both calls finish and verify only one "dedup-payload" frame reached the node.
+	if err := client.PushSessionDelta("s1", "sentinel"); err != nil {
+		t.Fatalf("PushSessionDelta sentinel: %v", err)
+	}
+	ev1, err := node.WaitEvent(ctx, EventSessionDelta)
+	if err != nil {
+		t.Fatalf("WaitEvent 1: %v", err)
+	}
+	var d1 SessionDeltaEvent
+	if err := json.Unmarshal(ev1.Params, &d1); err != nil {
+		t.Fatalf("unmarshal ev1: %v", err)
+	}
+	if d1.Text != "dedup-payload" {
+		t.Fatalf("first event text = %q, want dedup-payload", d1.Text)
+	}
+
+	ev2, err := node.WaitEvent(ctx, EventSessionDelta)
+	if err != nil {
+		t.Fatalf("WaitEvent 2: %v", err)
+	}
+	var d2 SessionDeltaEvent
+	if err := json.Unmarshal(ev2.Params, &d2); err != nil {
+		t.Fatalf("unmarshal ev2: %v", err)
+	}
+	if d2.Text != "sentinel" {
+		t.Fatalf("second event text = %q, want sentinel (duplicate NotifyDedup emitted extra frame)", d2.Text)
+	}
+}
+
+func TestClientNotifyDedupConcurrentRetriesAfterFirstFailure(t *testing.T) {
+	ctx := testCtx(t)
+	node := startFakeNode(t, fakeNodeOptions{})
+
+	client, err := NewClient(Config{
+		Runtime:    "notify-dedup-retry",
+		SocketPath: node.socketPath,
+		BaseRetry:  20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+
+	if err := client.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if _, err := client.WaitReady(ctx); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+
+	firstStarted := make(chan struct{})
+	allowFirst := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseFirst := func() { releaseOnce.Do(func() { close(allowFirst) }) }
+	t.Cleanup(releaseFirst)
+
+	type notifyRes struct {
+		sent bool
+		err  error
+	}
+	g1Ch := make(chan notifyRes, 1)
+	go func() {
+		sent, err := client.NotifyDedup("ev-retry", EventSessionDelta, &gatedErrorParams{
+			started: firstStarted,
+			allow:   allowFirst,
+			err:     errors.New("encode failed"),
+		})
+		g1Ch <- notifyRes{sent: sent, err: err}
+	}()
+
+	select {
+	case <-firstStarted:
+	case <-ctx.Done():
+		t.Fatal("first NotifyDedup did not start")
+	}
+
+	g2Ch := make(chan notifyRes, 1)
+	go func() {
+		sent, err := client.NotifyDedup("ev-retry", EventSessionDelta, SessionDeltaEvent{
+			SessionID: "s1",
+			Text:      "retry-ok",
+		})
+		g2Ch <- notifyRes{sent: sent, err: err}
+	}()
+
+	earlyReturn := false
+	select {
+	case r2 := <-g2Ch:
+		earlyReturn = true
+		t.Logf("second NotifyDedup returned before first settled: sent=%v err=%v", r2.sent, r2.err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	releaseFirst()
+
+	r1 := <-g1Ch
+	if r1.err == nil || r1.sent {
+		t.Fatalf("first failing NotifyDedup: sent=%v err=%v, want false/non-nil", r1.sent, r1.err)
+	}
+	if earlyReturn {
+		t.Fatal("second NotifyDedup ran concurrently instead of waiting for in-flight first call")
+	}
+	r2 := <-g2Ch
+	if r2.err != nil || !r2.sent {
+		t.Fatalf("second NotifyDedup after first failure: sent=%v err=%v, want true/nil", r2.sent, r2.err)
+	}
+
+	ev, err := node.WaitEvent(ctx, EventSessionDelta)
+	if err != nil {
+		t.Fatalf("WaitEvent: %v", err)
+	}
+	var delta SessionDeltaEvent
+	if err := json.Unmarshal(ev.Params, &delta); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if delta.Text != "retry-ok" {
+		t.Fatalf("event text = %q, want retry-ok", delta.Text)
+	}
+
+	if sent, err := client.NotifyDedup("ev-retry", EventSessionDelta, SessionDeltaEvent{SessionID: "s1", Text: "dup"}); err != nil || sent {
+		t.Fatalf("post-success duplicate NotifyDedup: sent=%v err=%v, want false/nil", sent, err)
+	}
+}
+
+type blockingHelloReadConn struct {
+	net.Conn
+	blockOnce   sync.Once
+	readBlocked chan struct{}
+	allowRead   <-chan struct{}
+}
+
+func (c *blockingHelloReadConn) Read(p []byte) (int, error) {
+	c.blockOnce.Do(func() {
+		close(c.readBlocked)
+		<-c.allowRead
+	})
+	return c.Conn.Read(p)
+}
+
+func TestClientPublishDescriptorDuringInFlightHelloSyncsAfterHandshake(t *testing.T) {
+	ctx := testCtx(t)
+	node := startFakeNode(t, fakeNodeOptions{
+		Features: []string{FeaturePreferRunning, FeatureDriverSPI},
+	})
+
+	readBlocked := make(chan struct{})
+	allowRead := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseRead := func() { releaseOnce.Do(func() { close(allowRead) }) }
+	t.Cleanup(releaseRead)
+
+	v1 := sampleDescriptor()
+	v1.DisplayName = "v1-initial"
+
+	client, err := NewClient(Config{
+		Runtime:    "desc-hello-race",
+		SocketPath: node.socketPath,
+		Descriptor: &v1,
+		Dial: func(dialCtx context.Context, addr string) (net.Conn, error) {
+			raw, err := (&net.Dialer{}).DialContext(dialCtx, "unix", addr)
+			if err != nil {
+				return nil, err
+			}
+			return &blockingHelloReadConn{
+				Conn:        raw,
+				readBlocked: readBlocked,
+				allowRead:   allowRead,
+			}, nil
+		},
+		BaseRetry: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+
+	if err := client.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	helloReq, err := node.WaitHello(ctx)
+	if err != nil {
+		t.Fatalf("WaitHello: %v", err)
+	}
+	if helloReq.Driver == nil || helloReq.Driver.DisplayName != "v1-initial" {
+		t.Fatalf("hello descriptor = %+v, want v1-initial", helloReq.Driver)
+	}
+	select {
+	case <-readBlocked:
+	case <-ctx.Done():
+		t.Fatal("hello read did not block")
+	}
+
+	// Update descriptor while runtime.hello is still in flight on the client side.
+	v2 := sampleDescriptor()
+	v2.DisplayName = "v2-during-hello"
+	if err := client.PublishDescriptor(v2); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("PublishDescriptor during hello = %v, want ErrNotConnected", err)
+	}
+
+	releaseRead()
+
+	if _, err := client.WaitReady(ctx); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	ev, err := node.WaitEvent(waitCtx, EventDriverDescriptorChanged)
+	if err != nil {
+		t.Fatalf("expected driver.descriptor.changed sync after hello, got %v", err)
+	}
+	var payload DriverDescriptorChangedEvent
+	if err := json.Unmarshal(ev.Params, &payload); err != nil {
+		t.Fatalf("unmarshal descriptor event: %v", err)
+	}
+	if payload.Descriptor.DisplayName != "v2-during-hello" {
+		t.Fatalf("synced descriptor = %q, want v2-during-hello", payload.Descriptor.DisplayName)
+	}
+}
+
+func TestClientPublishDescriptorConcurrentMatchesFinalWireOrder(t *testing.T) {
+	ctx := testCtx(t)
+	node := startFakeNode(t, fakeNodeOptions{
+		Features: []string{FeaturePreferRunning, FeatureDriverSPI},
+	})
+
+	initial := sampleDescriptor()
+	client, err := NewClient(Config{
+		Runtime:    "desc-order-race",
+		SocketPath: node.socketPath,
+		Descriptor: &initial,
+		BaseRetry:  20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+
+	if err := client.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if _, err := client.WaitReady(ctx); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+
+	manyAliases := make([]string, 400)
+	for i := range manyAliases {
+		manyAliases[i] = fmt.Sprintf("alias-%03d-%s", i, strings.Repeat("x", 32))
+	}
+
+	for round := range 25 {
+		big := sampleDescriptor()
+		big.DisplayName = fmt.Sprintf("big-%d", round)
+		big.Aliases = manyAliases
+
+		small := sampleDescriptor()
+		small.DisplayName = fmt.Sprintf("small-%d", round)
+		small.Aliases = []string{"s"}
+
+		start := make(chan struct{})
+		errCh := make(chan error, 2)
+		go func() {
+			<-start
+			errCh <- client.PublishDescriptor(big)
+		}()
+		go func() {
+			<-start
+			errCh <- client.PublishDescriptor(small)
+		}()
+		close(start)
+
+		for range 2 {
+			if err := <-errCh; err != nil {
+				t.Fatalf("round %d PublishDescriptor: %v", round, err)
+			}
+		}
+
+		var lastEvent DriverDescriptorChangedEvent
+		for range 2 {
+			ev, err := node.WaitEvent(ctx, EventDriverDescriptorChanged)
+			if err != nil {
+				t.Fatalf("round %d WaitEvent: %v", round, err)
+			}
+			if err := json.Unmarshal(ev.Params, &lastEvent); err != nil {
+				t.Fatalf("round %d unmarshal: %v", round, err)
+			}
+		}
+
+		var got DriverDescriptorResult
+		if err := node.CallClient(ctx, MethodDriverDescriptor, nil, &got); err != nil {
+			t.Fatalf("round %d driver.descriptor: %v", round, err)
+		}
+		if lastEvent.Descriptor.DisplayName != got.Descriptor.DisplayName {
+			t.Fatalf("round %d wire/state mismatch: last driver.descriptor.changed=%q, driver.descriptor=%q",
+				round, lastEvent.Descriptor.DisplayName, got.Descriptor.DisplayName)
+		}
 	}
 }

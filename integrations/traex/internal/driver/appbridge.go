@@ -12,6 +12,8 @@ import (
 	"github.com/nwverse/persona/integrations/traex/internal/apprun"
 )
 
+var errDriverClosed = errors.New("driver: closed")
+
 // ensureApp returns the shared app-server, starting it once. A previously held
 // client whose child process has exited is reaped and replaced, so a crash or
 // exit of the app-server is self-healing on the next request. The caller's
@@ -19,6 +21,10 @@ import (
 func (d *Driver) ensureApp(ctx context.Context) (*apprun.Server, error) {
 	for {
 		d.appMu.Lock()
+		if d.appClosed {
+			d.appMu.Unlock()
+			return nil, errDriverClosed
+		}
 		if d.app != nil {
 			app := d.app
 			if !app.Exited() {
@@ -28,6 +34,7 @@ func (d *Driver) ensureApp(ctx context.Context) (*apprun.Server, error) {
 			// Dead handle: detach and reap it before restarting.
 			d.app = nil
 			d.appMu.Unlock()
+			d.turns.completeAll()
 			_ = app.Close()
 		} else {
 			d.appMu.Unlock()
@@ -57,6 +64,11 @@ func (d *Driver) ensureApp(ctx context.Context) (*apprun.Server, error) {
 		}
 
 		d.appMu.Lock()
+		if d.appClosed {
+			d.appMu.Unlock()
+			_ = app.Close()
+			return nil, errDriverClosed
+		}
 		if d.app != nil {
 			// A concurrent start won (or another goroutine restarted after a
 			// crash); close the loser and return the winner.
@@ -67,8 +79,32 @@ func (d *Driver) ensureApp(ctx context.Context) (*apprun.Server, error) {
 		}
 		d.app = app
 		d.appMu.Unlock()
+		d.watchAppExit(app)
 		return app, nil
 	}
+}
+
+// watchAppExit settles orphaned turn signals as soon as the installed
+// app-server client shuts down or crashes without emitting turn/completed.
+func (d *Driver) watchAppExit(app *apprun.Server) {
+	client := app.Client()
+	if client == nil {
+		return
+	}
+	done := client.Done()
+	go func() {
+		select {
+		case <-done:
+			d.appMu.Lock()
+			stillCurrent := d.app == app
+			d.appMu.Unlock()
+			if stillCurrent {
+				d.turns.completeAll()
+			}
+		case <-d.closed:
+			d.turns.completeAll()
+		}
+	}()
 }
 
 func (d *Driver) currentApp() *apprun.Server {
@@ -109,19 +145,29 @@ func (d *Driver) handleAppEvent(method string, p *appserver.EventParams) {
 	if p == nil {
 		return
 	}
-	sid := d.resolveSessionID(p.ThreadID)
 	switch method {
 	case appserver.NotifyAgentMessageDelta:
-		if p.Delta == "" || sid == "" {
+		if p.Delta == "" {
+			return
+		}
+		sid := d.resolveSessionID(p.ThreadID)
+		if sid == "" {
 			return
 		}
 		_ = d.rt.PushSessionDelta(sid, p.Delta)
 	case appserver.NotifyItemCompleted:
-		if sid == "" || p.Item == nil {
+		if p.Item == nil {
+			return
+		}
+		if p.Item.Type != "" && p.Item.Type != "agentMessage" {
 			return
 		}
 		text := p.Item.Text
 		if text == "" {
+			return
+		}
+		sid := d.resolveSessionID(p.ThreadID)
+		if sid == "" {
 			return
 		}
 		item := runtimesdk.SessionItem{
@@ -133,19 +179,38 @@ func (d *Driver) handleAppEvent(method string, p *appserver.EventParams) {
 		}
 		d.emitLiveItem(sid, item)
 	case appserver.NotifyTurnCompleted:
+		turnID := eventTurnID(p)
 		// Resolve the interrupt settlement before emitting the boundary.
-		d.turns.complete(p.TurnID)
+		d.turns.complete(turnID)
 		// Empty delta is the stream-end boundary the node uses to clear the
 		// live buffer; then push a completion marker so the transcript has a
 		// terminal record.
+		sid := d.resolveSessionID(p.ThreadID)
 		if sid != "" {
 			_ = d.rt.PushSessionDelta(sid, "")
+			kind := "turn_end"
+			if p.Turn != nil && p.Turn.Status == "interrupted" {
+				kind = "turn_aborted"
+			}
 			d.emitLiveItem(sid, runtimesdk.SessionItem{
-				ID:   turnMarkerID(p.TurnID),
-				Kind: "turn_end", Role: "system",
+				ID:   turnMarkerID(turnID),
+				Kind: kind, Role: "system",
 			})
 		}
 	}
+}
+
+func eventTurnID(p *appserver.EventParams) string {
+	if p == nil {
+		return ""
+	}
+	if p.TurnID != "" {
+		return p.TurnID
+	}
+	if p.Turn != nil {
+		return p.Turn.ID
+	}
+	return ""
 }
 
 // turnMarkerID is the stable identity shared by the live turn/completed marker
@@ -161,6 +226,9 @@ func turnMarkerID(turnID string) string {
 // and ensures a live state exists. Known aliases (Persona-started sessions)
 // resolve to the hub id; unknown threads are keyed by their canonical id.
 func (d *Driver) resolveSessionID(threadID string) string {
+	if threadID == "" {
+		return ""
+	}
 	nodeID := d.identity.ResolveNodeID(threadID)
 	d.mu.Lock()
 	defer d.mu.Unlock()

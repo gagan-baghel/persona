@@ -1,11 +1,11 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -29,19 +29,6 @@ func projectState(t *testing.T, home string, state any) string {
 	p := filepath.Join(home, ".codex-global-state.json")
 	if err := os.WriteFile(p, b, 0o600); err != nil {
 		t.Fatal(err)
-	}
-	return p
-}
-
-func projectSQL(t *testing.T, home, sql string) string {
-	t.Helper()
-	p := filepath.Join(home, "state_5.sqlite")
-	cmd := exec.Command(sqlite3WithJSON(t), p)
-	// Read SQL as UTF-8 bytes; Windows sqlite builds may decode command-line SQL with the active code page.
-	cmd.Stdin = strings.NewReader(sql)
-	hideCodexSQLiteWindow(cmd)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("sqlite3: %v: %s", err, out)
 	}
 	return p
 }

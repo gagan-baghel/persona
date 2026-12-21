@@ -3,6 +3,7 @@ package connector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -492,5 +493,133 @@ func TestCheckWritePolicies(t *testing.T) {
 	twice := []WritePolicy{{Action: "example_note_add"}, {Action: "example_note_add"}}
 	if err := connectorwire.CheckWritePolicies("example", twice, connectorwire.KeptVerb); err == nil {
 		t.Error("an action listed twice was accepted")
+	}
+}
+
+type hookedPolicyFake struct {
+	*policyFake
+	describeFn func(ctx context.Context, name string, args json.RawMessage, protocol string) (Action, string, *AutoConfirmGrant, error)
+}
+
+func (f *hookedPolicyFake) Describe(ctx context.Context, name string, args json.RawMessage) (Action, string, error) {
+	act, sum, _, err := f.describeFn(ctx, name, args, "")
+	return act, sum, err
+}
+
+func (f *hookedPolicyFake) DescribeWithApproval(ctx context.Context, name string, args json.RawMessage, protocol string) (Action, string, *AutoConfirmGrant, error) {
+	return f.describeFn(ctx, name, args, protocol)
+}
+
+func (f *hookedPolicyFake) DoWithApproval(ctx context.Context, name string, args json.RawMessage, _ AutoConfirmApproval) (DoResult, error) {
+	text, err := f.Do(ctx, name, args)
+	return DoResult{Text: text}, err
+}
+
+func TestBatchWaitersNotDeclinedWhenLeaderDescribeFails(t *testing.T) {
+	pinBatchClock(t, time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))
+	waitFor := countWaiters(t)
+	leaderInDescribe := make(chan struct{})
+	releaseLeader := make(chan struct{})
+
+	base := newPolicyFake()
+	c := &hookedPolicyFake{
+		policyFake: base,
+		describeFn: func(_ context.Context, name string, args json.RawMessage, _ string) (Action, string, *AutoConfirmGrant, error) {
+			if strings.Contains(string(args), `"bad"`) {
+				close(leaderInDescribe)
+				<-releaseLeader
+				return Action{}, "", nil, errors.New("invalid note payload")
+			}
+			return Action{Name: name}, "Write " + name, nil, nil
+		},
+	}
+	r, _ := registryWith(t, c, nil)
+	ask := &countingAsk{allow: true}
+
+	var (
+		leaderRes proto.ToolResult
+		waiterRes proto.ToolResult
+		wg        sync.WaitGroup
+	)
+	wg.Go(func() {
+		leaderRes = r.Call(ownerIn("main-1"), exNote, json.RawMessage(`{"list":"a","text":"bad"}`), ask.ask)
+	})
+	<-leaderInDescribe
+	wg.Go(func() {
+		waiterRes = r.Call(ownerIn("main-1"), exNote, json.RawMessage(`{"list":"a","text":"good"}`), ask.ask)
+	})
+	waitFor(1)
+	close(releaseLeader)
+	wg.Wait()
+
+	if !leaderRes.IsError {
+		t.Fatalf("leader should fail Describe, got %+v", leaderRes)
+	}
+	if waiterRes.IsError {
+		t.Fatalf("valid sibling write was falsely declined when leader failed Describe: %+v", waiterRes)
+	}
+	if ask.n.Load() != 1 || base.runs() != 1 {
+		t.Fatalf("cards = %d, runs = %d, want 1 card and 1 execution for the valid sibling", ask.n.Load(), base.runs())
+	}
+}
+
+func TestBatchWaitersNotDeclinedWhenLeaderAutoConfirms(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	pinBatchClock(t, now)
+	oldAC := autoConfirmNow
+	autoConfirmNow = func() time.Time { return now }
+	t.Cleanup(func() { autoConfirmNow = oldAC })
+
+	waitFor := countWaiters(t)
+	leaderInDescribe := make(chan struct{})
+	releaseLeader := make(chan struct{})
+	var leaderEntered atomic.Bool
+
+	base := newPolicyFake()
+	c := &hookedPolicyFake{
+		policyFake: base,
+		describeFn: func(_ context.Context, name string, _ json.RawMessage, _ string) (Action, string, *AutoConfirmGrant, error) {
+			if leaderEntered.CompareAndSwap(false, true) {
+				close(leaderInDescribe)
+				<-releaseLeader
+			}
+			return Action{Name: name}, "Write " + name, &AutoConfirmGrant{
+				Token:     "tok-valid-123",
+				ExpiresAt: now.Add(30 * time.Second),
+			}, nil
+		},
+	}
+	r, _ := registryWith(t, c, nil)
+	if err := r.SetAutoConfirmPolicies([]AutoConfirmPolicy{{
+		Name:      "auto-note",
+		Extension: "example-ext",
+		Connector: "example",
+		Actions:   []string{exNote},
+	}}); err != nil {
+		t.Fatalf("SetAutoConfirmPolicies: %v", err)
+	}
+	ask := &countingAsk{allow: false}
+
+	var (
+		res1 proto.ToolResult
+		res2 proto.ToolResult
+		wg   sync.WaitGroup
+	)
+	wg.Go(func() {
+		res1 = r.Call(ownerIn("main-1"), exNote, json.RawMessage(`{"list":"a","text":"one"}`), ask.ask)
+	})
+	<-leaderInDescribe
+	wg.Go(func() {
+		res2 = r.Call(ownerIn("main-1"), exNote, json.RawMessage(`{"list":"a","text":"two"}`), ask.ask)
+	})
+	waitFor(1)
+	close(releaseLeader)
+	wg.Wait()
+
+	if res1.IsError || res2.IsError {
+		t.Fatalf("concurrent auto-confirmed batchable writes should both succeed: res1=%+v res2=%+v", res1, res2)
+	}
+	if ask.n.Load() != 0 || base.runs() != 2 {
+		t.Fatalf("cards = %d, runs = %d, want 0 cards and 2 executions", ask.n.Load(), base.runs())
 	}
 }

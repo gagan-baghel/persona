@@ -240,6 +240,14 @@ func (d *historyDriver) runOnce(ctx context.Context) error {
 	for _, i := range order {
 		src := approved[i]
 		info := infos[src.Name]
+		if !info.History {
+			d.setStatus(src.Name, func(st *sourceStatus) {
+				if st.State != "error" {
+					st.State = "unavailable"
+				}
+			})
+			continue
+		}
 		// Recheck consent and completion after backup and any preceding source.
 		if !d.sourceState(src, &info, e, e.Selection()).due() {
 			continue

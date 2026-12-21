@@ -1277,9 +1277,10 @@ func (c *Component) Remember(ctx context.Context, st PageStore, machine, sid str
 	}
 	tail := (p.Before == nil || *p.Before <= 0) && p.Through == nil && !page.MoreAfter && fullyCommitted
 	items := append([]proto.Item(nil), persistItems...)
-	// A watermark-bounded page with no newly committed sequence has nothing durable to write. The full live page
-	// is still shown by the caller; skip the store rather than writing an invalid empty range. Runtimes without a
-	// watermark keep the historical behavior (an empty equal-range page still confirms the tail).
+	// A watermark-bounded page with an uncommitted tail and no newly committed sequence has nothing durable to
+	// write: skip the store rather than writing an invalid empty range (the full live page is still shown by the
+	// caller). When the page's proven end is fully committed, an empty equal-range page confirms tail_seq and
+	// advances revision just as runtimes without a watermark do.
 	//
 	// A generation replacement is the exception: even with an empty committed prefix it must reach
 	// PutConversationPage so the new history atomically replaces the old generation's coverage/items/navigation
@@ -1287,19 +1288,22 @@ func (c *Component) Remember(ctx context.Context, st PageStore, machine, sid str
 	generationSwitch := previous != nil && page.History != expected
 	if page.CommittedToSeq != nil && (len(items) == 0 || persistThrough <= from) {
 		if !generationSwitch {
-			return nil
-		}
-		probeCtx, cancelProbe := context.WithTimeout(persistCtx, historyUpgradeTimeout)
-		generation, err := c.Generation(probeCtx, machine, sid, persistThrough)
-		cancelProbe()
-		if err != nil {
-			return err
-		}
-		if generation == "" {
-			return ErrGenerationUnavailable
-		}
-		if generation != page.History {
-			return db.ErrConversationHistoryChanged
+			if !fullyCommitted {
+				return nil
+			}
+		} else {
+			probeCtx, cancelProbe := context.WithTimeout(persistCtx, historyUpgradeTimeout)
+			generation, err := c.Generation(probeCtx, machine, sid, persistThrough)
+			cancelProbe()
+			if err != nil {
+				return err
+			}
+			if generation == "" {
+				return ErrGenerationUnavailable
+			}
+			if generation != page.History {
+				return db.ErrConversationHistoryChanged
+			}
 		}
 	}
 	through = persistThrough
