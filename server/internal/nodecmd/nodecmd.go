@@ -272,7 +272,7 @@ func runNode(ctx context.Context, args []string, b Build) error {
 	defer telemetry.StartNode(b.Version, telemetry.HubBlock(identity.HomeDir()), log.Printf).Stop()
 	// A resident node that starts later (a Mac's at the desktop sign-in, or one a deploy restarted) takes the
 	// connection over once that cuts no work: this one then ends cleanly, and the hub's next is relayed there.
-	local := node.DefaultLocalConfig()
+	local := standaloneLocalConfig(log.Default(), node.StartClaudePlugin)
 	n.ResidentSocket = local.AttachPath
 	if err = node.ServeStandalone(ctx, n, local, os.Stdin, os.Stdout); stdioEndedClean(ctx, err) {
 		err = nil
@@ -281,4 +281,12 @@ func runNode(ctx context.Context, args []string, b Build) error {
 	defer cancel()
 	n.StopUnusedHerdr(stop) // a herdr it started and nobody used does not outlive it (#10114)
 	return err
+}
+
+func standaloneLocalConfig(logger *log.Logger, startPlugin func(context.Context, *log.Logger)) node.LocalConfig {
+	local := node.DefaultLocalConfig()
+	if startPlugin != nil {
+		local.OnStandaloneClaimed = func(ctx context.Context) { startPlugin(ctx, logger) }
+	}
+	return local
 }

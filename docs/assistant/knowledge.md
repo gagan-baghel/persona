@@ -366,7 +366,11 @@ the failure times and notice receipt in `assistant.kb_outage` so they survive a 
      for the conversation's life; while the origins cannot be read, no conversation may ask), and a
      reference-only project, which has no summary to rewrite, refuses it; their merges and unmerges (an extension's `merge_into` through `kb.extension_update` too) only mark
      the projects, and the background writers' log lines (Agents' turns, to-dos' outcomes) wait for the cooldown. Only a
-     rewrite clears `dirty` and `refresh_asked` or moves `rewritten_at`. A writer never lowers a mark (except to retire the
+     rewrite clears `refresh_asked` or moves `rewritten_at`. A background pass can also clear `dirty` without a model call
+     when the last generated summary and its effective inputs still match. The comparison ignores empty chat links,
+     adjacent identical timeline lines and changes in the global tag suggestions. The timeline itself stays intact.
+     A change in time, source, state, writing instructions or summary requires a rewrite, as does an explicit refresh.
+     Older summaries without an input fingerprint follow the usual rewrite path. A writer never lowers a mark (except to retire the
      project: ignored, merged away), and raises one it set itself, or one its copy holds when that copy was read after the
      last rewrite: a copy read before it carries marks that rewrite took in, so writing it back brings back neither a refresh
      nor a rewrite. A rewrite that finds the project changed while the model wrote leaves the marks for the next round.

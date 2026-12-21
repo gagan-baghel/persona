@@ -457,6 +457,11 @@ export function useTranscript(mid: string, sid: string, opts: {
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [earlierPage, setEarlierPage] = useState<symbol>();
   const [replaceEpoch, setReplaceEpoch] = useState(0);
+  const replaceEpochNow = useRef(replaceEpoch);
+  replaceEpochNow.current = replaceEpoch;
+  // The earlier page that came back with nothing new at its cursor while it said more was left, as `stallKey` names it:
+  // asking for it again gets the same page, and the chat's automatic paging asked again and again (#36511).
+  const stalledEarlier = useRef<string | null>(null);
   const [reconcileEpoch, setReconcileEpoch] = useState(0);
   const [pageEpoch, setPageEpoch] = useState(0);
   const [liveUpdatedAfterPage, setLiveUpdatedAfterPage] = useState(false);
@@ -2445,6 +2450,8 @@ export function useTranscript(mid: string, sid: string, opts: {
     const before = crossingClear ? floor + 1 : expandedClear.current ? beforeClearCursor.current : itemsRef.current[0]?.seq;
     const recoverSequence = !crossingClear && !expandedClear.current && trimmedSequence.current === before;
     if (before === undefined || (!crossingClear && !hasMoreRef.current) || historyMissing.current || (delay > 0 && !options?.waitForRetry)) return Promise.resolve(undefined);
+    const stallKey = JSON.stringify([mid, sid, history.current, replaceEpochNow.current, before]);
+    if (!crossingClear && !expandedClear.current && stalledEarlier.current === stallKey) return Promise.resolve(undefined);
     const read: EarlierRead = { controller: new AbortController(), promise: Promise.resolve(undefined) };
     earlierInFlight.current = read;
     setLoadingEarlier(true);
@@ -2492,6 +2499,7 @@ export function useTranscript(mid: string, sid: string, opts: {
           commitEarlierPage();
         }
         updateHasMore(Boolean(p.has_more));
+        stalledEarlier.current = !include && !prepended && p.has_more ? stallKey : null;
         if (recoverSequence) recoverWindow.current(before, older);
         if (!crossingClear && !expandedClear.current) mergeEarlierIntoCache.current(older, Boolean(p.has_more));
         setError("");

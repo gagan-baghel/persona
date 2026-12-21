@@ -254,21 +254,51 @@ nonisolated extension SDKTelemetry {
         o.experimental.enableUnhandledCPPExceptionsV2 = true
         // Frames are counted from the display's updates, not a CADisplayLink that wakes the main thread every frame.
         o.experimental.enableUIUpdateLinkFramesTracking = true
-        // Never: a screenshot, the view hierarchy, a session replay (it goes as one msgpack item with the video and a
-        // recording whose breadcrumbs name the server's address and the views touched: SDKEnvelope cannot scrub it), the
-        // memory around a crash's addresses, the user's IP address, a request's or a response's headers, cookies or body,
-        // the SDK's sentry-trace and baggage headers (the hub ignores a trace that brings baggage; `traceparent` is the
-        // app's own), logs.
+        // Session replay (#36584), as the web app's: the whole session, every text and every image masked. The SDK masks
+        // UIKit's and SwiftUI's text and images and always web, PDF and video views; the views that draw their own text
+        // are named here. Of a request to the app's own API it keeps the method, status, sizes and the headers
+        // SDKEnvelope lists, never a body, and of any other request its timing. Each segment goes as one MessagePack
+        // item (its event, its recording, its video) that SDKEnvelope rewrites; the recording's breadcrumbs come from
+        // the scope, so they are scrubbed before the SDK keeps them (`beforeBreadcrumb`).
+        o.sessionReplay.sessionSampleRate = 1
+        o.sessionReplay.onErrorSampleRate = 1
+        o.sessionReplay.maskAllText = true
+        o.sessionReplay.maskAllImages = true
+        o.sessionReplay.maskedViewClasses = maskedViews
+        o.sessionReplay.networkDetailAllowUrls = [apiURLs]
+        o.sessionReplay.networkCaptureBodies = false
+        o.sessionReplay.networkRequestHeaders = SDKEnvelope.replayRequestHeaders
+        o.sessionReplay.networkResponseHeaders = SDKEnvelope.replayResponseHeaders
+        o.beforeBreadcrumb = { keptBreadcrumb($0) }
+        // Never: a screenshot, the view hierarchy, the memory around a crash's addresses, the user's IP address, a
+        // request's or a response's headers (but the replay's listed ones), cookies or body, the SDK's sentry-trace and
+        // baggage headers (the hub ignores a trace that brings baggage; `traceparent` is the app's own), logs.
         o.sendDefaultPii = false
         o.attachScreenshot = false
         o.attachViewHierarchy = false
         o.enableMemoryIntrospection = false
-        o.sessionReplay.sessionSampleRate = 0
-        o.sessionReplay.onErrorSampleRate = 0
         o.tracePropagationTargets = []
         o.enablePropagateTraceparent = false
         o.enableLogs = false
         return o
+    }
+
+    /// The views that draw their own text, which the SDK's text mask does not know: the terminal and the code editor's
+    /// line numbers.
+    static var maskedViews: [AnyClass] { [TerminalCanvas.self, CodeGutterView.self] }
+
+    /// The app's own API, whose requests a replay shows in detail: any server's `/api/v1`, but its telemetry and
+    /// error reports.
+    static var apiURLs: NSRegularExpression {
+        try! NSRegularExpression(pattern: "^https?://[^/?#]+(/[^?#]*)?/api/v1/(?!telemetry/|error-reports)")
+    }
+
+    /// A breadcrumb as the SDK may keep it (`SDKEnvelope.liveCrumb`); nil to drop it.
+    static func keptBreadcrumb(_ b: Breadcrumb) -> Breadcrumb? {
+        guard let kept = SDKEnvelope.liveCrumb(category: b.category, message: b.message, data: b.data) else { return nil }
+        b.message = kept.message
+        b.data = kept.data
+        return b
     }
 
     /// `options()`'s switches by name, for the tests (which do not import the SDK).
@@ -279,6 +309,12 @@ nonisolated extension SDKTelemetry {
             "sendDefaultPii": "\(o.sendDefaultPii)", "attachScreenshot": "\(o.attachScreenshot)",
             "attachViewHierarchy": "\(o.attachViewHierarchy)",
             "replaySession": "\(o.sessionReplay.sessionSampleRate)", "replayOnError": "\(o.sessionReplay.onErrorSampleRate)",
+            "replayMaskText": "\(o.sessionReplay.maskAllText)", "replayMaskImages": "\(o.sessionReplay.maskAllImages)",
+            "replayMaskedViews": o.sessionReplay.maskedViewClasses.map { String(describing: $0) }.joined(separator: ","),
+            "replayBodies": "\(o.sessionReplay.networkCaptureBodies)",
+            "replayRequestHeaders": o.sessionReplay.networkRequestHeaders.joined(separator: ","),
+            "replayResponseHeaders": o.sessionReplay.networkResponseHeaders.joined(separator: ","),
+            "beforeBreadcrumb": "\(o.beforeBreadcrumb != nil)",
             "networkBreadcrumbs": "\(o.enableNetworkBreadcrumbs)", "failedRequests": "\(o.enableCaptureFailedRequests)",
             "networkTracking": "\(o.enableNetworkTracking)", "fileIOTracing": "\(o.enableFileIOTracing)",
             "userInteractionTracing": "\(o.enableUserInteractionTracing)", "tracePropagationTargets": "\(o.tracePropagationTargets.count)",

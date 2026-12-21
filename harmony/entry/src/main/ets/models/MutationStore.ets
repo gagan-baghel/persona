@@ -20,7 +20,8 @@ export class MutationRecord {
 
 // Persist before admission. A restart or lost reply never silently creates a replacement write.
 export class MutationStore {
-  private static stores: Map<LocalStore, Map<string, MutationStore>> = new Map();
+  // An ephemeral LocalStore must not outlive its window just because it opened a repository.
+  private static stores: WeakMap<LocalStore, Map<string, MutationStore>> = new WeakMap();
   static forgetHub(local: LocalStore, hub: string): void {
     const scopes = MutationStore.stores.get(local); if (!scopes) return;
     for (const scope of scopes.keys()) if (isHubStateKey('mutations:' + scope, hub)) {

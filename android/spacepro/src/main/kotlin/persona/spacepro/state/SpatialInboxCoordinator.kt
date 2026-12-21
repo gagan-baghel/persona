@@ -277,8 +277,8 @@ object SpatialInboxModel {
             source = "github",
             sourceName = "GitHub",
             tag = "repo",
-            value = "nwverse/ci-bots",
-            name = "nwverse/ci-bots",
+            value = "example/demo-repo",
+            name = "example/demo-repo",
             createdAt = now.minusSeconds(14_400L).toString(),
         ),
     )

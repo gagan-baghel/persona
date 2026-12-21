@@ -120,6 +120,7 @@ internal fun ChatAppBindings.inGroup(names: GroupNames): ChatAppBindings {
         recovery = recovery.inGroup(names),
         assistantManagement = assistantManagement.inGroup(names),
         mainSender = mainSender.inGroup(names, coroutineScope),
+        files = files?.inGroup(names),
         draftVersions = { key -> source.draftVersions(names.raw(key)) },
         ports = ports?.inGroup(names),
         // The model panel also uses this provider to read launcher and model lists.

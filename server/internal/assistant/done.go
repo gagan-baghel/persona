@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/textfmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -162,7 +163,7 @@ func (s *Service) taskReplies(ctx context.Context, t Todo) (out []taskDoneReply,
 		if text == "" {
 			continue
 		}
-		if source == "" && sameRequest(ask, t.Notes) {
+		if source == "" && taskapp.SameTaskRequest(ask, t.Notes) {
 			ask = "" // the turn that answers the task's own prompt: the prompt is already in the input
 		}
 		r := taskDoneReply{
@@ -230,9 +231,6 @@ func (s *Service) lastTwoTurns(ctx context.Context, machine, sid string) (earlie
 var splitLastTurn = turnread.SplitLastTurn
 
 const userStoppedNotice = turnread.UserStoppedNotice
-
-// sameRequest: ask is the task's own prompt (as sent, maybe with context around it).
-func sameRequest(ask, prompt string) bool { return taskapp.SameTaskRequest(ask, prompt) }
 
 // clipMiddle keeps a long text's first and last n runes: a final answer says what was done first and what is left last.
 func clipMiddle(s string, n int) string { return textfmt.ClipMiddle(s, n) }
@@ -478,7 +476,14 @@ func (s *Service) autoFinishTaskRetry(t Todo, work time.Time, worked bool) {
 }
 
 func (s *Service) autoFinishTaskMode(t Todo, work time.Time, worked bool, immediateRetry bool, recovery *taskTurn) {
-	ctx, cancel := context.WithTimeout(context.Background(), taskDoneTimeout)
+	// The sweep leaves a turn alone while it is judged (resumeTurn). A service stopped for good judges nothing (the next
+	// one judges the turn), and stopped meanwhile, its writes and model calls fail with base (stopTasks).
+	base, leave, ok := s.tasks.turns.judging.Track(context.Background(), t.ID)
+	if !ok {
+		return
+	}
+	defer leave()
+	ctx, cancel := context.WithTimeout(base, taskDoneTimeout)
 	defer cancel()
 	if skip := autoDoneSkip(t, work, worked); skip != "" {
 		if skip == "reopened" {
@@ -487,16 +492,12 @@ func (s *Service) autoFinishTaskMode(t Todo, work time.Time, worked bool, immedi
 		s.turnJudged(ctx, t.ID, taskDoneCheck{}, nil, skip) // nothing to judge: the sweep does not ask again (task_turns.go)
 		return
 	}
-	s.tasks.turns.judging.Add(t.ID, 1) // the sweep leaves a turn alone while it is judged (resumeTurn)
-	defer s.tasks.turns.judging.Add(t.ID, -1)
 	defer s.judgingTurn(t.ID)() // another look at the same turn waits for this judgment (turnAgain)
 	if !worked {
 		work = t.CreatedAt
 	}
-	if !s.taskCompletionCurrent(ctx, t, work) {
-		return
-	}
-	if recovery != nil && !s.failedJudgmentCurrent(ctx, t, *recovery) {
+	if !s.taskCompletionCurrent(ctx, t, work) || recovery != nil && !s.failedJudgmentCurrent(ctx, t, *recovery) ||
+		s.tasks.turns.judging.Stopped() { // closed meanwhile: nothing is released (Close)
 		return
 	}
 	if e, ok := s.turnOf(ctx, t.ID); ok && e.Work.Equal(work) && e.deferredAction() != nil {
@@ -508,16 +509,20 @@ func (s *Service) autoFinishTaskMode(t Todo, work time.Time, worked bool, immedi
 		s.logf("task %s: read the round to judge: %v", t.ID, err)
 		return
 	}
+	if s.tasks.turns.judging.Stopped() { // closed meanwhile: no model is asked, and the next service judges the turn
+		return
+	}
 	c, err := s.judgeTaskDone(ctx, t)
-	if immediateRetry && err != nil && !ai.IsPaused(err) && !ai.IsNotConfigured(err) && ctx.Err() == nil {
+	if immediateRetry && err != nil && !ai.IsPaused(err) && !ai.IsNotConfigured(err) && ctx.Err() == nil && !s.tasks.turns.judging.Stopped() {
 		// One failed call (a model service hiccup, a reply that was no verdict) is asked once more before the task is
 		// left unjudged (#3111); no model at all is not asked again.
 		s.logf("task %s: done judge: %v (asked again)", t.ID, err)
-		select {
-		case <-time.After(taskDoneRetryAfter):
+		if s.tasks.turns.judging.After(ctx, taskDoneRetryAfter) { // a stop ends the wait: not asked (drainInflight)
 			c, err = s.judgeTaskDone(ctx, t)
-		case <-ctx.Done():
 		}
+	}
+	if s.tasks.turns.judging.Stopped() { // stopped while judged: no failure is counted or deferred, the next service judges
+		return
 	}
 	c.run = run
 	stateCtx := ctx
@@ -525,7 +530,7 @@ func (s *Service) autoFinishTaskMode(t Todo, work time.Time, worked bool, immedi
 		// A judge timeout expires its own context. Use a fresh one only to verify that this is still the same stopped
 		// stretch and to persist its retry; otherwise the timeout would bypass the service-failure budget entirely.
 		var cancelState context.CancelFunc
-		stateCtx, cancelState = context.WithTimeout(context.Background(), taskDoneTimeout)
+		stateCtx, cancelState = context.WithTimeout(base, taskDoneTimeout)
 		defer cancelState()
 	}
 	if !s.taskCompletionCurrent(stateCtx, t, work) {
@@ -677,7 +682,7 @@ func (s *Service) applyTaskDone(ctx context.Context, t Todo, work time.Time, wor
 		s.supervisionAllowed(ctx, superviseSignal{Kind: sigReview}) {
 		if until := s.taskInputDeadline(ctx, t); s.taskActivityNow().Before(until) &&
 			s.saveDeferredTaskAction(ctx, t.ID, work, c, deferredTaskAction{
-				DeferUntil: until, Parent: t.Supervision.Supervisor, ResultID: randomHex(12), Round: t.Supervision.Round,
+				DeferUntil: until, Parent: t.Supervision.Supervisor, ResultID: assistantwire.TaskResultID(randomHex(12)), Round: t.Supervision.Round,
 			}) {
 			s.logf("task %s: review deferred until %s (recent owner input)", t.ID, until.UTC().Format(time.RFC3339))
 			s.todosChanged(ctx)
@@ -692,8 +697,9 @@ func (s *Service) applyTaskDone(ctx context.Context, t Todo, work time.Time, wor
 	if c.DeliveryVerification != nil {
 		keepTaskCheckLocked(ctx, s, t, checkWork, c)
 	}
-	if cur, ok := s.todoNow(t.ID); ok && t.Supervision != nil && cur.Supervision != nil && cur.Supervision.Round != t.Supervision.Round {
-		return true // a rework came since the task was read for this judgment: it judged a round that is over
+	if cur, ok := s.todoNow(t.ID); ok && t.Supervision != nil && cur.Supervision != nil && (cur.Supervision.Round != t.Supervision.Round ||
+		!slices.EqualFunc(cur.Supervision.Reviews, t.Supervision.Reviews, func(x, y TaskReview) bool { return x.At.Equal(y.At) })) {
+		return true // a review came since the task was read for this judgment (a rework, a park): its round is over
 	}
 	if closed, stored = s.turnJudged(ctx, t.ID, c, err, ""); stored { // on its ledger before its signal: judged once, told once
 		s.superviseJudged(ctx, t, work, c, err) // never closed here: its supervisor reviews it (supervise.go)
@@ -735,10 +741,16 @@ func (s *Service) doneCheckRoute() {
 				return
 			}
 		}
+		ctx, leave, ok := s.tasks.turns.judging.Track(r.Context(), id) // the drain waits for it; stopped, its writes fail
+		if !ok {
+			apierr.Write(w, http.StatusServiceUnavailable, errors.New("todos service unavailable")) // stopped for good (stopTasks)
+			return
+		}
+		defer leave()
 		s.tasks.mu.Lock()
 		work, worked := s.tasks.working[id]
 		s.tasks.mu.Unlock()
-		ctx, cancel := context.WithTimeout(r.Context(), taskDoneTimeout)
+		ctx, cancel := context.WithTimeout(ctx, taskDoneTimeout)
 		defer cancel()
 		apply := in.Apply && autoDoneSkip(t, work, worked) == "" && s.taskRuntimeSettled(ctx, t)
 		if apply {
@@ -774,8 +786,10 @@ func (s *Service) doneCheckRoute() {
 			if !worked {
 				since = t.CreatedAt
 			}
-			if s.taskCompletionCurrent(ctx, t, since) { // nothing started or changed while it was judged
-				applied = !s.applyTaskDone(context.WithoutCancel(ctx), t, since, worked, c, nil)
+			if s.taskCompletionCurrent(ctx, t, since) && !s.tasks.turns.judging.Stopped() { // nothing started or changed while it was judged
+				actx, release := s.tasks.turns.judging.Detach(ctx, taskDoneTimeout) // not ended by the request's end, only by a stop
+				applied = !s.applyTaskDone(actx, t, since, worked, c, nil)
+				release()
 			}
 		}
 		if c.reasonKey == checkReasonAgyUnlinked {
@@ -836,7 +850,7 @@ func (s *Service) advanceFromLastReplies(ctx context.Context, t Todo) {
 			t = cur
 		}
 		if s.advanceTaskReplyAt(ctx, t, m.ID, a.SessionID, text, replyAt) {
-			go s.askAcceptance(t, m.ID, a.SessionID, text) // deployed: verified, by the supervising assistant or the owner
+			s.tasks.turns.judging.Go(ctx, t.ID, func(ctx context.Context) { s.askAcceptance(ctx, t, m.ID, a.SessionID, text) }) // deployed: verified, by the supervising assistant or the owner
 		}
 	}
 }

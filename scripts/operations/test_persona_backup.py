@@ -126,6 +126,8 @@ class FakeRestic:
                                   "total_bytes_processed": 20, "total_files_processed": 3}}))
             if sys.argv[1] == "stats":
                 print(json.dumps({{"total_size": 1000, "snapshots_count": 4}}))
+            if "dump" in sys.argv:
+                sys.stdout.write("PGDMP fake dump\\n")
             sys.exit(int(os.environ.get("FAKE_RESTIC_EXIT", "0")))
             """))
 
@@ -392,6 +394,64 @@ class CommandTests(TempTest):
         inst = Install(self.root)
         self.assertEqual(inst.main("drill", "--record-drill"), 1)
 
+    def test_drill_offsite_restores_from_the_copy(self):
+        pg_restore = fake_exe.write(self.root / "pg_restore", fake_exe.PYTHON + "import sys\nsys.stdin.buffer.read()\n")
+        inst = Install(self.root, offsite="S3_ENDPOINT=https://objects.example.com\nS3_BUCKET=b\n"
+                                          "S3_REGION=auto\nAWS_ACCESS_KEY_ID=AKEXAMPLE1\n"
+                                          "AWS_SECRET_ACCESS_KEY=secretexample\n",
+                       config={"pg_restore": str(pg_restore)})
+        self.assertEqual(inst.main("drill", "--offsite", "--no-files"), 0)
+        dumps = [c for c in inst.restic.calls() if "dump" in c["argv"]]
+        self.assertEqual([c["argv"][-1] for c in dumps], ["/hub.pgdump", "/manager.pgdump"])
+        for call in dumps:
+            self.assertEqual(call["argv"][:2], ["-o", "s3.region=auto"])
+            self.assertEqual(call["env"]["RESTIC_REPOSITORY"], "s3:https://objects.example.com/b")
+        details = inst.status()["drill"]["details"]
+        self.assertEqual(details["repository"], "offsite")
+        self.assertEqual(details["hub_dump_bytes"], len("PGDMP fake dump\n"))
+
+    def test_drill_reads_the_primary_repository_by_default(self):
+        pg_restore = fake_exe.write(self.root / "pg_restore", fake_exe.PYTHON + "import sys\nsys.stdin.buffer.read()\n")
+        inst = Install(self.root, config={"pg_restore": str(pg_restore)})
+        self.assertEqual(inst.main("drill", "--no-files"), 0)
+        self.assertEqual({c["env"]["RESTIC_REPOSITORY"] for c in inst.restic.calls() if "dump" in c["argv"]},
+                         {"sftp:backup:/r"})
+        self.assertEqual(inst.status()["drill"]["details"]["repository"], "primary")
+
+    def test_drill_offsite_needs_the_copy_configured(self):
+        inst = Install(self.root, offsite="S3_ENDPOINT=\n")
+        self.assertEqual(inst.main("drill", "--offsite", "--no-files"), 1)
+        self.assertIn("not configured", inst.status()["drill"]["last_error"])
+        self.assertEqual([c for c in inst.restic.calls() if c["argv"] != ["version"]], [])
+
+    OFFSITE = ("S3_ENDPOINT=https://objects.example.com\nS3_BUCKET=b\nS3_REGION=auto\n"
+               "AWS_ACCESS_KEY_ID=AKEXAMPLE1\nAWS_SECRET_ACCESS_KEY=secretexample\n")
+
+    def test_check_reads_the_primary_repository_then_the_copy(self):
+        inst = Install(self.root, offsite=self.OFFSITE)
+        self.assertEqual(inst.main("check"), 0)
+        checks = [c for c in inst.restic.calls() if "check" in c["argv"]]
+        self.assertEqual([c["env"]["RESTIC_REPOSITORY"] for c in checks],
+                         ["sftp:backup:/r", "s3:https://objects.example.com/b"])
+        self.assertTrue(all("--read-data-subset=5%" in c["argv"] for c in checks))
+        status = inst.status()
+        self.assertEqual((status["check"]["last_result"], status["check-offsite"]["last_result"]), ("ok", "ok"))
+
+    def test_check_skips_the_copy_until_configured(self):
+        inst = Install(self.root)
+        self.assertEqual(inst.main("check"), 0)
+        self.assertEqual(len([c for c in inst.restic.calls() if "check" in c["argv"]]), 1)
+        self.assertEqual(inst.status()["check-offsite"]["last_result"], "skipped")
+        self.assertEqual(inst.main("check", "--offsite"), 1)
+
+    def test_one_failed_check_of_the_copy_is_a_problem(self):
+        inst = Install(self.root, offsite=self.OFFSITE)
+        self.assertEqual(inst.main("check", "--offsite"), 0)
+        os.environ["FAKE_RESTIC_EXIT"] = "1"
+        self.assertEqual(inst.main("check", "--offsite"), 1)
+        problems = pb.status_problems(inst.status(), 3, datetime.datetime.now(datetime.timezone.utc))
+        self.assertTrue(any(p.startswith("the last check-offsite failed: ") for p in problems), problems)
+
 
 class StatusTests(unittest.TestCase):
     NOW = datetime.datetime(2026, 12, 20, 12, 0, tzinfo=datetime.timezone.utc)
@@ -402,6 +462,13 @@ class StatusTests(unittest.TestCase):
         self.assertIn("4.0 hours ago", pb.status_problems(stale, 3, self.NOW)[0])
         fresh = {"run": {"last_success": "2026-12-20T11:30:00Z"}}
         self.assertEqual(pb.status_problems(fresh, 3, self.NOW), [])
+
+    def test_one_failure_counts_only_for_checks_and_drills(self):
+        once = {"last_result": "failed", "consecutive_failures": 1, "last_error": "pack 1a2b does not exist"}
+        status = {"run": {"last_success": "2026-12-20T11:30:00Z"}, "prune": dict(once), "drill": dict(once)}
+        self.assertEqual(pb.status_problems(status, 3, self.NOW), ["the last drill failed: pack 1a2b does not exist"])
+        status["prune"]["consecutive_failures"] = 2
+        self.assertIn("prune failed 2 times in a row", pb.status_problems(status, 3, self.NOW))
 
 
 class UnitTests(unittest.TestCase):

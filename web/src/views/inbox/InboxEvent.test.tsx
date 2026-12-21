@@ -923,31 +923,27 @@ describe("收件箱事件：详情", () => {
     expect(chatShown()).toBe(true); // the panel stays open
     expect(around().at(-1)).toContain("around=100");
   });
-  it.skipIf(!installedMailbox)("a mail item starts collapsed; Original reads and marks its body, then a chain entry opens that UID (#5471)", async () => {
+  it.skipIf(!installedMailbox)("a mail item expands inline read-only without auto-marking seen; a chain entry opens that UID and Mark as read writes flags (#5471, #36556)", async () => {
     await preloadMailbox("Body");
     const item: InboxItem = { ...agentSuggestion, mail: { ...agentSuggestion.mail!, uids: [88, 89] } };
     const reads = () => calls.list.map((c) => c.path).filter((p) => p.startsWith("/mail/messages/") && !p.endsWith("/flags"));
     const flags = () => calls.list.map((c) => c.path).filter((p) => p.endsWith("/flags"));
     act(() => root.render(<InboxDetail item={item} loaded />));
     await flush();
-    expect(host.querySelector('[data-event-body="embedded"]')).toBeNull();
-    expect(buttons()).toContain("看原文");
-    expect(reads()).toEqual([]);
-    expect(flags()).toEqual([]);
-    expect(host.textContent).not.toContain("mail body 89");
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="inbox-original-row-toggle"]')!.click());
-    await flush();
     expect(host.querySelector('[data-event-body="embedded"]')).not.toBeNull();
     expect(reads()).toEqual(["/mail/messages/a1/89?mailbox=INBOX"]);
-    expect(flags()).toEqual(["/mail/messages/a1/89/flags"]); // an unseen body is really opened, not a seen fixture
+    expect(flags()).toEqual([]);
     expect(host.textContent).toContain("mail body 89");
     const received = host.querySelector('[data-chain-entry="received"]')!;
     await act(async () => received.querySelector("button")!.click());
     await flush();
     expect(host.querySelector('[data-event-body="embedded"]')).not.toBeNull();
     expect(reads().at(-1)).toBe("/mail/messages/a1/88?mailbox=INBOX");
-    expect(flags().at(-1)).toBe("/mail/messages/a1/88/flags");
+    expect(flags()).toEqual([]);
     expect(host.textContent).toContain("mail body 88");
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="mail-mark-read"]')!.click());
+    await flush();
+    expect(flags()).toEqual(["/mail/messages/a1/88/flags"]);
     await press("查看最新邮件");
     await flush();
     expect(reads().at(-1)).toBe("/mail/messages/a1/89?mailbox=INBOX");

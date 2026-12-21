@@ -362,6 +362,10 @@ func (s *Service) stuckWatch(ctx context.Context, now time.Time, reads *stuckWat
 	tasks := s.todosWhere(ctx, "*", func(t *Todo) bool {
 		return t.Supervision != nil && (t.DoneAt == nil || t.failedStart())
 	})
+	// Only a stopped stretch needs a history fallback. Bound the extra node
+	// reads across the entire pass, independently of the normal list cache.
+	historyCtx, cancel := context.WithTimeout(ctx, agentReachMax)
+	defer cancel()
 	var cases []supervisequeue.Observation
 	pending := s.autopullPendingCards()
 	open := map[string]bool{}
@@ -451,6 +455,10 @@ func (s *Service) stuckWatch(ctx context.Context, now time.Time, reads *stuckWat
 			}
 			var proven map[[2]string]bool
 			if c.cause == stuckStopped {
+				if withHistory := s.stoppedHistory(historyCtx, t, agents, supersededAgents(t, agents)); len(withHistory) > len(agents) {
+					agents = withHistory
+					s.watchTurn(ctx, t, agents)
+				}
 				proven = s.roundProofs(ctx, t, agents).ProvenSet(agents)
 			}
 			c.detail = stuckDetail(t, c, retries, agents, proven)

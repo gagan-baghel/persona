@@ -5,11 +5,12 @@ import { parse, type Route } from "../router";
 import type { LongFrameEntry } from "./frames";
 import { FLUSH_MS } from "./sender";
 import type { SendReply, WebSpan } from "./sender";
+import { BISECT_RUNS } from "./sheet-bisect";
 import { NAME_WINDOW_MS, PROBE_MS, startRum, SWITCH_MAX_MS, TYPING_PAUSE_MS, type RumDeps } from "./rum";
 
 type HubMsg = Record<string, unknown>;
 
-function harness(opts: { ratio?: number; reply?: SendReply; build?: string; sdk?: boolean; idle?: boolean; link?: RumDeps["link"]; status?: (url: string) => number } = {}) {
+function harness(opts: { ratio?: number; reply?: SendReply; build?: string; sdk?: boolean; sdkSpan?: RumDeps["sdkSpan"]; idle?: boolean; link?: RumDeps["link"]; status?: (url: string) => number } = {}) {
   let t = 1_000;
   let ids = 0;
   const timers: { at: number; id: number; fn: () => void }[] = [];
@@ -86,6 +87,7 @@ function harness(opts: { ratio?: number; reply?: SendReply; build?: string; sdk?
     pathPattern,
     build: opts.build,
     sdk: () => opts.sdk ?? false,
+    sdkSpan: opts.sdkSpan,
     link: opts.link,
     crumb: (op, status) => crumbs.push(`${op} ${status}`),
     errorContext: (fn) => (context = fn),
@@ -415,5 +417,56 @@ describe("the layout probe", () => {
     const quiet = harness({ idle: false });
     await quiet.advance(2 * PROBE_MS + FLUSH_MS);
     expect(quiet.spans().filter((s) => s.kind === "probe")).toHaveLength(0);
+  });
+
+  it("bisects the style sheets through the SDK once they change, at most BISECT_RUNS times, and never without the SDK", async () => {
+    page(`<main><p>words</p></main>`);
+    const addSheet = () => document.head.append(Object.assign(document.createElement("style"), { textContent: ".x { color: red }" }));
+    addSheet();
+    const all: { name: string; attrs: Record<string, string | number> }[] = [];
+    const runs = () => all.filter((r) => r.name === "layout.sheets");
+    const h = harness({ idle: true, sdk: true, sdkSpan: (name, attrs) => all.push({ name, attrs }) });
+    await h.advance(PROBE_MS + FLUSH_MS);
+    expect(runs()).toHaveLength(1);
+    expect(runs()[0]).toMatchObject({ name: "layout.sheets", attrs: { run: 1, measured: 1, left: 0, "sheet.0.src": "other", "sheet.0.kind": "style" } });
+    expect(JSON.stringify(all)).not.toContain("words");
+    await h.advance(PROBE_MS);
+    expect(runs()).toHaveLength(1); // the same sheets: nothing to run again
+    for (let i = 0; i < BISECT_RUNS + 2; i++) {
+      addSheet();
+      await h.advance(PROBE_MS);
+    }
+    expect(runs().map((r) => r.attrs.run)).toEqual(Array.from({ length: BISECT_RUNS }, (_, i) => i + 1));
+    expect(runs().slice(1).every((r) => r.attrs.measured === 1)).toBe(true); // only the sheet new since the last run
+    // no entry sheet on this page: no :has() rule run
+    expect(all.filter((r) => r.name === "layout.has_rules")).toEqual([]);
+
+    const off: unknown[] = [];
+    const without = harness({ idle: true, sdk: false, sdkSpan: (...a) => off.push(a) });
+    await without.advance(2 * PROBE_MS + FLUSH_MS);
+    expect(off).toEqual([]);
+    document.head.innerHTML = "";
+  });
+
+  it("sends what else is on the page through the SDK, again only when something else adds to it", async () => {
+    page(`<main><p>words</p></main>`);
+    const all: { name: string; attrs: Record<string, string | number> }[] = [];
+    const pages = () => all.filter((r) => r.name === "layout.page").map((r) => r.attrs);
+    const h = harness({ idle: true, sdk: true, sdkSpan: (name, attrs) => all.push({ name, attrs }) });
+    await h.advance(PROBE_MS + FLUSH_MS);
+    expect(pages()).toHaveLength(1);
+    expect(pages()[0]).toMatchObject({ shadow_roots: 0, foreign_style_nodes: 0 });
+    for (const key of ["outside_root", "outside_root_unmanaged", "shadow_roots", "foreign_sheets", "foreign_style_nodes", "foreign_link_nodes", "elements"]) {
+      expect(typeof pages()[0][key], key).toBe("number");
+    }
+    await h.advance(PROBE_MS);
+    expect(pages()).toHaveLength(1);
+    const injected = document.createElement("div");
+    injected.attachShadow({ mode: "open" });
+    document.body.append(injected);
+    await h.advance(PROBE_MS);
+    expect(pages()).toHaveLength(2);
+    expect(pages()[1]).toMatchObject({ shadow_roots: 1 });
+    injected.remove();
   });
 });

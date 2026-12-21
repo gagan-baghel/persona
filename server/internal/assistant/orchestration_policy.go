@@ -285,6 +285,9 @@ func (s *Service) tryAutonomousHubCard(ctx context.Context, ix proto.Interaction
 }
 
 func (s *Service) tryAutonomousAgentCard(ctx context.Context, ix proto.Interaction, confirmsOutbound bool) (proto.Resolution, bool) {
+	if ix.Kind == proto.IxPlan {
+		ix.PlanThen = s.planApprovalMode(ix)
+	}
 	return autonomy.ExecuteAgentCard(ctx, s.autonomyEngine(), s.store(), s.autonomousCaller(ctx, ix.MachineID, ix.SessionID), ix, ownerAuthLinkQuestion(ix), func() bool { return confirmsOutbound || s.isPrivacySpaceOutbound(ctx, ix) })
 }
 

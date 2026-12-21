@@ -319,6 +319,11 @@ Keep routing and `interaction_answer` admission aligned: a zero-push test alone 
 Exercise the actual answer, its assistant attribution, origin reload and expiry, with the interactive side chat as a
 negative control. Bypass still permits a conservative command gate to ask about an unresolved executable expansion;
 that card's recipient is a separate decision from whether the shell command was classified.
+A route can name a reviewer for a source the Agent list never shows (a desktop runtime's headless child agent):
+admission that resolves the source through `findAgent` then strands the card. Answer it from the card, and keep the
+private, unattended and hidden-folder refusals on the lookup. Resolve only the caller's machine by name; the card's
+machine id is an id, and an old one can be another computer's name. Treat a conversation the manager started
+(`startedAssistantOn`) as an assistant conversation before any list shows it: its folder and the card's may say nothing.
 
 For native Codex children, test the reply at the app-server boundary too (#26078). Approval can arrive before the
 first inventory update. The same-home parent can identify the dispatch, while the original child and card occurrence
@@ -798,6 +803,11 @@ may legitimately repeat an earlier answer, so retirement follows the landed stre
   in-person decision (P0). A blocked status that asks nothing must therefore be recognized and get no card. Claude Code's usage-limit wait
   (`Usage limit reached · … Continuing automatically at <time>` / `Continuing shortly`, below the input box) rang phones at every
   5-hour reset until `screen.LimitAutoContinue` recognized it (#29724).
+- A Codex terminal can be waiting for input before its app-server has a turn (#36594). A history scan gap can
+  hide that terminal. Ending its card also closes the channel message and releases the notification guard, so
+  recreating the same dialog with a new creation time rings again. Keep the occurrence through short gaps.
+  Handing a card back sends no keys and cannot confirm an interrupt. Set the startup update override only for
+  explicit remote terminals because a config flag on plain local Codex changes shared daemon selection.
 - A Codex thread can have a live pane and an app-server write lease (#21618). After checking the lease epoch, send
   terminal keys and close to the session's verified pane. If a screen answer returns `codex_read_only`, record the
   failed delivery and suppress the same dialog as a hand-back to the computer.

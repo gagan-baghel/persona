@@ -20,6 +20,18 @@ import (
 
 const sendAsUserScope = "im:message:send_as_user"
 
+// hasChatMembersReadScope reports whether scopes includes any of the official
+// scopes accepted by `im chat.members bots`.
+func hasChatMembersReadScope(scopes []string) bool {
+	for _, s := range scopes {
+		switch strings.TrimSpace(s) {
+		case "im:chat:readonly", "im:chat", "im:chat.group_info:readonly", "im:chat.members:read":
+			return true
+		}
+	}
+	return false
+}
+
 // validLarkReplyMessageID reports whether id is a safe Lark Open Platform
 // message ID ("om_...") suitable for lark-cli im +messages-reply.
 func validLarkReplyMessageID(id string) bool {
@@ -203,6 +215,15 @@ func (c *Connector) PrepareOutbound(ctx context.Context, req connectorwire.Outbo
 				botScope = connectorwire.OutboundChatScopeGroup
 				userScope = connectorwire.OutboundChatScopeGroup
 			}
+		}
+	}
+
+	if botErr == nil && !excluded && botScope == connectorwire.OutboundChatScopeGroup &&
+		strings.EqualFold(strings.TrimSpace(botChat.ChatType), "public") &&
+		authErr == nil && auth.LoggedIn && !auth.Expired &&
+		hasChatMembersReadScope(auth.GrantedScopes) {
+		if c.confirmBotAbsentInChat(ctx, auth, target) {
+			botErr = &adapter.Error{Kind: adapter.KindBotNotInChat}
 		}
 	}
 
@@ -428,6 +449,9 @@ func (c *Connector) SendOutbound(ctx context.Context, req connectorwire.Outbound
 		raw, err = c.runner.SendTextAs(ctx, identity, target, sendText, requestKey)
 	}
 	if err != nil {
+		if identity == "bot" && adapter.KindOf(err) == adapter.KindBotNotInChat {
+			c.runner.InvalidateChatCache(target)
+		}
 		return mapOutboundSendError(lang, err), nil
 	}
 	ref := proto.CleanMessageRef(adapter.SentMessageID(raw))
@@ -444,6 +468,40 @@ func (c *Connector) SendOutbound(ctx context.Context, req connectorwire.Outbound
 			"identity": identity,
 		},
 	}, nil
+}
+
+func (c *Connector) confirmBotAbsentInChat(ctx context.Context, auth adapter.AuthStatus, target string) bool {
+	if c == nil || c.runner == nil {
+		return false
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, prepareChatMembersTimeout)
+	defer cancel()
+
+	botOpenID := ""
+	if auth.AppID != "" {
+		c.inboxMu.Lock()
+		if c.inboxBotAppID == auth.AppID {
+			botOpenID = c.inboxBotOpenID
+		}
+		c.inboxMu.Unlock()
+	}
+	if botOpenID == "" {
+		id, err := c.runner.BotOpenID(lookupCtx)
+		if err != nil || !adapter.ValidOpenID(id) {
+			return false
+		}
+		botOpenID = id
+		if auth.AppID != "" {
+			c.inboxMu.Lock()
+			c.inboxBotAppID, c.inboxBotOpenID = auth.AppID, id
+			c.inboxMu.Unlock()
+		}
+	}
+	bots, err := c.runner.ChatBotOpenIDsAs(lookupCtx, "user", target)
+	if err != nil {
+		return false
+	}
+	return !slices.Contains(bots, botOpenID)
 }
 
 func (c *Connector) outboundChatExcluded(ctx context.Context, identity, target string) bool {
@@ -691,6 +749,9 @@ func (c *Connector) verifyAndPreviewReplyTargetWithCache(ctx context.Context, la
 		case adapter.KindRateLimited:
 			return unavailable(i18n.T(lang, "assistant-outbound.larkcli_unavailable"))
 		case adapter.KindBotNotInChat:
+			if identity == "bot" {
+				c.runner.InvalidateChatCache(target)
+			}
 			return refuse(i18n.T(lang, "assistant-outbound.bot_not_in_chat"))
 		case adapter.KindMissingPermission:
 			return refuse(i18n.T(lang, "assistant-outbound.larkcli_missing_permission"))

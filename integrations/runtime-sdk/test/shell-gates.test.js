@@ -208,3 +208,29 @@ test('matchShellGate handles shell comments, heredocs, and case patterns inside 
     assert.equal(matchShellGate(cmd, gates), undefined, `unexpected gate hit for: ${cmd}`)
   }
 })
+
+test('matchShellGate handles double-quoted parameter expansion without quote desync', () => {
+  const bypassed = [
+    'echo "${x:-"\'"}"; send""-mail --to alice',
+    'echo "${x:-"${y:-"\'"}"}"; send""-mail --to alice',
+    'echo "$\\\n{x:-"\'"}"; send""-mail --to alice',
+    'echo $"${x:-"\'"}"; send""-mail --to alice',
+    'echo "${x:-"a}"}"; send""-mail --to alice',
+    'echo "${x:-"\' $(send""-mail --to alice)"}"',
+    'echo "${x:-"\' `send""-mail --to alice`"}"',
+    'echo "$(echo "${x:-")"}" ; send""-mail --to alice)"',
+    'echo "$(echo "${x:-"${y:-")"}"}" ; send""-mail --to alice)"',
+  ]
+  for (const cmd of bypassed) {
+    assert.equal(matchShellGate(cmd, gates)?.name, 'mail_send', `expected gate hit for: ${cmd}`)
+  }
+
+  const safe = [
+    'echo "${x:-"my-send-mail-helper"}"',
+    'echo "${x:-"\'"}"; echo ok',
+    'echo "$(echo "${x:-")"}" ; echo ok)"',
+  ]
+  for (const cmd of safe) {
+    assert.equal(matchShellGate(cmd, gates), undefined, `unexpected gate hit for: ${cmd}`)
+  }
+})

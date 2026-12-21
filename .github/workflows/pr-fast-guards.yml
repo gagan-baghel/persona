@@ -308,6 +308,9 @@ jobs:
           existing=$(git -C "$GITHUB_WORKSPACE" ls-tree --name-only "$BASE" -- "$helper")
           if [[ -z "$existing" ]]; then source=HEAD; fi
           git -C "$GITHUB_WORKSPACE" show "$source:$helper" > "$RUNNER_TEMP/archguard_delta.py"
+          if git -C "$GITHUB_WORKSPACE" cat-file -e "$source:scripts/ci/_proc.py" 2>/dev/null; then
+            git -C "$GITHUB_WORKSPACE" show "$source:scripts/ci/_proc.py" > "$RUNNER_TEMP/_proc.py"
+          fi
           python3 -I -B "$RUNNER_TEMP/archguard_delta.py" --base "$BASE"
       # Path-gated JSONL cross-check: export a deterministic trace from the real
       # turnfsm kernel and validate its edges/guards/invariants against the TLA
@@ -377,6 +380,9 @@ jobs:
             source=HEAD
           fi
           git -C "$GITHUB_WORKSPACE" show "$source:$helper" > "$RUNNER_TEMP/archguard_delta.py"
+          if git -C "$GITHUB_WORKSPACE" cat-file -e "$source:scripts/ci/_proc.py" 2>/dev/null; then
+            git -C "$GITHUB_WORKSPACE" show "$source:scripts/ci/_proc.py" > "$RUNNER_TEMP/_proc.py"
+          fi
           /usr/bin/time -f 'cross-cutting-guards: elapsed=%es max_rss=%MKB' \
             python3 -I -B "$RUNNER_TEMP/archguard_delta.py" --suite cross-cutting --base "$BASE"
 

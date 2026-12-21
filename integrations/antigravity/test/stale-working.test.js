@@ -679,3 +679,74 @@ test('live crashed turn owner stays busy across quiet files past staleNativeWork
   await until('queued message delivers after dead owner recovery', () =>
     fx.runtime.idle() && fx.row()?.last_text === 'Recovered after both pids died.', SLOW)
 })
+
+test('unexpected agy acp exit (code=2) guards against late SQLite RUNNING flush while genuine new external steps still unmask', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-crash-stale-'))
+  const config = join(home, 'config')
+  const logs = join(config, 'brain', RAW, '.system_generated/logs')
+  mkdirSync(logs, { recursive: true })
+  writeFileSync(join(logs, 'transcript_full.jsonl'), baseRecords.map((r) => JSON.stringify(r)).join('\n') + '\n')
+  const db = new DatabaseSync(join(config, 'conversation_summaries.db'))
+  db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle INTEGER, killed INTEGER, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
+  const setSummary = (status, count, modifiedAt = new Date().toISOString()) => {
+    db.prepare('INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, 0, 0, ?, ?, ?, ?)')
+      .run(RAW, status, count, 'Crash stale example', JSON.stringify([`file://${home}`]), modifiedAt)
+  }
+  // Start IDLE at step_count=4 so finishNative is NOT nativeWorking when agy acp crashes.
+  setSummary('CASCADE_RUN_STATUS_IDLE', 4)
+
+  const crashFake = join(home, 'fake-crash-acp.mjs')
+  writeFileSync(crashFake, `
+import { createInterface } from 'node:readline'
+if (process.argv.includes('models')) { console.log('test-model\\tTest Model'); process.exit(0) }
+const send = (v) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...v }) + '\\n')
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const req = JSON.parse(line)
+  if (req.method === 'initialize') return send({ id: req.id, result: { agentInfo: { version: '1.6.0' }, agentCapabilities: { sessionCapabilities: {} } } })
+  if (req.method === 'session/resume' || req.method === 'session/new') {
+    return send({ id: req.id, result: { sessionId: req.params?.sessionId || '${RAW}', modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] }, models: { currentModelId: 'test-model', availableModels: [{ modelId: 'test-model', name: 'Test Model' }] } } })
+  }
+  if (req.method === 'session/prompt') process.exit(2)
+  if (req.id !== undefined) send({ id: req.id, result: {} })
+})
+`)
+  const binary = join(home, 'agy')
+  writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${crashFake}' "$@"\n`)
+  chmodSync(binary, 0o700)
+
+  const node = await startFakeNode(t)
+  const runtime = createAgyRuntime({ home, agyDir: config, agyBin: binary, socketPath: node.path, log: () => {} })
+  runtime.start()
+  t.after(async () => { await runtime.stop(); db.close(); rmSync(home, { recursive: true, force: true }) })
+  await node.ready
+  const row = () => node.last('runtime.sessions')?.sessions.find((s) => s.session_id === SESSION)
+  await until('initial inventory', () => row()?.status === 'done', SLOW)
+
+  await node.peer.call('session.send', { session_id: SESSION, text: 'Trigger crash' })
+  await until('crash settled with turn_error', () => runtime.idle() && row()?.turn_error === 'agy acp exited (2)', SLOW)
+  assert.notEqual(row()?.status, 'working')
+  assert.equal(row()?.turn_error_kind, 'transient')
+  assert.equal(readFileSync(join(config, 'brain', RAW, STALE_WORKING), 'utf8').trim(), '4')
+
+  // Simulate a post-crash SQLite WAL flush bumping step_count (4 -> 5) with RUNNING status.
+  setSummary('CASCADE_RUN_STATUS_RUNNING', 5)
+  await node.peer.call('session.rename', { session_id: SESSION, title: 'After post-crash flush' })
+  await until('post-crash flush stays non-working', () => row()?.title === 'After post-crash flush' && row()?.status !== 'working', SLOW)
+  assert.equal(readFileSync(join(config, 'brain', RAW, STALE_WORKING), 'utf8').trim(), '5')
+
+  // A subsequent genuinely new external process writing further steps (5 -> 6) still unmasks working.
+  setSummary('CASCADE_RUN_STATUS_RUNNING', 6)
+  await node.peer.call('session.rename', { session_id: SESSION, title: 'Desktop took over' })
+  await until('genuine new external steps unmask working', () => row()?.title === 'Desktop took over' && row()?.status === 'working', SLOW)
+})
+
+test('same-process dead childPid owner record immediately unlocks stuck RUNNING without quiet wait', async (t) => {
+  const fx = await setupSession(t, {
+    triggerStale: 'none',
+    summaryStatus: 'CASCADE_RUN_STATUS_RUNNING',
+  })
+  writeFileSync(join(fx.brainDir, STALE_WORKING), `p:${process.pid}:999992\n`)
+  await fx.restart({ isPidDead: (pid) => pid === 999992 })
+  assert.notEqual(fx.row()?.status, 'working', 'same-process dead childPid must immediately clear working')
+  await fx.node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' })
+})

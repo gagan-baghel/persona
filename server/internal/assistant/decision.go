@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardburst"
 	"github.com/nwverse/persona/server/internal/assistant/decisionformat"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
@@ -35,14 +36,14 @@ import (
 
 // Why only the owner can decide (task_review why_owner).
 const (
-	whyIrreversible  = "irreversible"
-	whyVisible       = "visible_to_others"
-	whyPriority      = "priority"
-	whyAcceptance    = "acceptance"
-	whyOnlyOwnerKnow = "only_owner_knows"
+	whyIrreversible  = cardburst.WhyIrreversible
+	whyVisible       = cardburst.WhyVisible
+	whyPriority      = cardburst.WhyPriority
+	whyAcceptance    = cardburst.WhyAcceptance
+	whyOnlyOwnerKnow = cardburst.WhyOnlyOwnerKnow
 )
 
-var whyOwners = []string{whyIrreversible, whyVisible, whyPriority, whyAcceptance, whyOnlyOwnerKnow}
+var whyOwners = cardburst.WhyOwners
 
 // The fixed answers every decision takes besides its options: the owner cannot answer it as asked.
 const (
@@ -125,16 +126,7 @@ type decisionSpec struct {
 	VisualEvidence                                                       *visualEvidence
 }
 
-// decisionPushLevel is the push level of a decision the owner is asked, by why it is theirs. Choosing what comes
-// first (priority) is the owner's call but no emergency: P1, in Needs you without ringing through low-distraction
-// mode. A step that cannot be undone, one others will see, a delivery to accept or what only the owner knows stays
-// P0 (decision rights).
-func decisionPushLevel(why string) string {
-	if why == whyPriority {
-		return assistantwire.LevelP1
-	}
-	return assistantwire.LevelP0
-}
+func decisionPushLevel(why string) string { return cardburst.DecisionPushLevel(why) }
 
 // neverDefault: the decision is never taken by default (it cannot be undone, or other people will see it).
 func neverDefault(why string) bool { return why == whyIrreversible || why == whyVisible }

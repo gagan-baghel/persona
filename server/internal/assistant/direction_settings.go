@@ -17,8 +17,6 @@ import (
 
 func directionPromptSettingKey(id string) string { return settings.DirectionPromptKey(id) }
 
-func directionPromptSettingID(key string) (string, bool) { return settings.DirectionPromptID(key) }
-
 func directionAutoReviewPolicySettingKey(id string) string {
 	return settings.DirectionAutoReviewPolicyKey(id)
 }

@@ -567,6 +567,8 @@ type NodeInfoQuery struct {
 	ManagerEpoch int64 `json:"manager_epoch,omitempty"`
 	// ManagerScope isolates manager epochs per logical manager scope (empty defaults to "assistant").
 	ManagerScope string `json:"manager_scope,omitempty"`
+	// Probation marks a Stage-A handover probation handshake so the node keeps its handover hold active until Confirm.
+	Probation bool `json:"probation,omitempty"`
 }
 
 // ReplayPoint is a connection's resume token (rpc.Peer.ResumePoint) and the last frame the manager read on it. The

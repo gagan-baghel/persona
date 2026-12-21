@@ -65,7 +65,7 @@ func (s core) threadMessage(ctx context.Context, ev botcard.MessageEvent, st Fei
 		return
 	}
 	// Who gets it is settled before anything is written; with no one, the words are still recorded and the user is told so.
-	routes, routeErr := s.threadRoutes(ctx, t.ID, st.Features)
+	routes, routeErr := s.threadRoutes(ctx, t.ID, st.Features, t.Isolated)
 	var pinned *modelDelivery
 	if len(routes) > 0 && routes[0].Kind == targetPersona {
 		d, matched := s.prepareModel(ctx, ev, content, routes[0], topic, st.Features)

@@ -406,9 +406,10 @@ func (h larkHost) AcceptAction(ctx context.Context, a *botcard.CardAction) (stri
 			ask.Chosen = "" // the recommended one: taken as OK takes it
 		}
 	} else if at := a.Str("asked_at"); at != "" { // a button of a briefing card: it accepts the round it was asked in (briefing.go)
-		result, err = s.acceptReviewRound(withOwnerDecisionAnswer(withoutCompositeOneShot(ctx)), id, at)
+		passCtx := ownerPassContext(s, withOwnerDecisionAnswer(withoutCompositeOneShot(ctx)), id, "", at)
+		result, err = s.acceptReviewRound(passCtx, id, at)
 	} else {
-		result, err = s.acceptTry(answerCtx, id, card)
+		result, err = s.acceptTry(ownerPassContext(s, answerCtx, id, card, ""), id, card)
 	}
 	if errors.Is(err, errAcceptStore) { // the asks could not be read or saved: not accepted, the button works again
 		return "error", i18n.T(l, "http-status.unavailable")
@@ -463,7 +464,7 @@ func (h larkHost) StartAgent(ctx context.Context, machine string, params map[str
 // startChatAgent starts the coding agent the owner asked for on the Lark bot's /start card.
 func (s *Service) startChatAgent(ctx context.Context, machine string, params map[string]any) (proto.Session, error) {
 	str := func(k string) string { v, _ := params[k].(string); return strings.TrimSpace(v) }
-	resolved, _, err := s.models().ResolveLaunch(ctx, models.LaunchResolveReq{
+	resolved, _, err := s.models().ResolveLaunch(models.WithPersonStart(ctx), models.LaunchResolveReq{
 		Draft: assistantwire.LaunchDraftInput{
 			Machine: machine, Workdir: str("cwd"), Host: str("host"), Preset: str("tier"),
 			Runtime: str("runtime"), Channel: str("channel"), Launcher: str("launcher"),
@@ -516,6 +517,7 @@ func (h larkHost) TodoOfThread(chatID, threadID string) (assistantwire.ChatTodo,
 		return assistantwire.ChatTodo{}, false
 	}
 	out := assistantwire.ChatTodo{ID: t.ID, Title: t.Title, Done: t.DoneAt != nil}
+	_, out.Isolated = taskConversationBinding(t)
 	if t.Thread != nil {
 		out.ThreadTitle = t.Thread.Title
 	}

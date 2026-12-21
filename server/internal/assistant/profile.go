@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
 	"github.com/nwverse/persona/server/internal/assistant/idleclose"
+	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 	"net/http"
@@ -784,16 +785,16 @@ var (
 	todosV2DigestWindowOptions     = []int{0, 30, 60, 120}
 	// memoryExtensionStandingOptions are the standing budgets the owner may choose, in bytes: 4 KB (the default),
 	// 8 KB, 16 KB and 32 KB remain valid settings for older hubs.
-	memoryExtensionStandingOptions = []int{memoryExtensionStandingDefault, 8192, 16384, 32768}
+	memoryExtensionStandingOptions = []int{memoryapp.StandingDefault, 8192, 16384, 32768}
 )
 
 // memoryExtensionStandingBytes is the owner's choice of the memory extension's standing budget (Settings.
-// MemoryExtensionStandingBytes); an unset or unknown value is memoryExtensionStandingDefault.
+// MemoryExtensionStandingBytes); an unset or unknown value is memoryapp.StandingDefault.
 func (v Settings) memoryExtensionStandingBytes() int {
 	if v.MemoryExtensionStandingBytes != nil && slices.Contains(memoryExtensionStandingOptions, *v.MemoryExtensionStandingBytes) {
 		return *v.MemoryExtensionStandingBytes
 	}
-	return memoryExtensionStandingDefault
+	return memoryapp.StandingDefault
 }
 
 // memoryExtensionStandingBytes is the owner's choice as saved now (settingsLastGood: a failed read keeps the last one
@@ -1396,11 +1397,12 @@ type assistantView struct {
 	CoveredByTask                   bool   `json:"covered_by_task"`
 	// RecordingDays, DeliveryGate and DoneNeedsDelivery are in effect, like MainTasksQuiet. RecordingDays is the old
 	// name of RecordingAudioDays, for clients from before #16412 (0: forever).
-	RecordingDays      int    `json:"recording_days"`
-	RecordingAudioDays int    `json:"recording_audio_days"`
-	RecordingTextDays  int    `json:"recording_text_days"`
-	DeliveryGate       string `json:"delivery_gate"`
-	DoneNeedsDelivery  bool   `json:"done_needs_delivery"`
+	RecordingDays      int                            `json:"recording_days"`
+	RecordingAudioDays int                            `json:"recording_audio_days"`
+	RecordingTextDays  int                            `json:"recording_text_days"`
+	DeliveryGate       string                         `json:"delivery_gate"`
+	DoneNeedsDelivery  bool                           `json:"done_needs_delivery"`
+	GitHubAuthStatus   assistantwire.GitHubAuthStatus `json:"github_auth_status"`
 	// MinutesDays is in effect: 0 means forever (the default); otherwise never fewer than RecordingTextDays.
 	MinutesDays int `json:"minutes_days"`
 	// KBTopics is in effect, like MainTasksQuiet.
@@ -1422,7 +1424,8 @@ type assistantView struct {
 	AgentBackgroundSearch         bool     `json:"agent_background_search"`
 	ConversationTopicsContext     bool     `json:"conversation_topics_context"`
 	ConversationTopicsAuto        bool     `json:"conversation_topics_auto"`
-	TasksKernel                   bool     `json:"tasks_kernel"` // Deprecated: Keep for clients that still check assistant.tasks-kernel.
+	TasksKernel                   bool     `json:"tasks_kernel"`       // Deprecated: Keep for clients that still check assistant.tasks-kernel.
+	TaskConversations             bool     `json:"task_conversations"` // explicit independent task starts are supported
 	TodosV2AutoSeen               string   `json:"todos_v2_auto_seen"`
 	TodosV2PendingReviewSLAHours  int      `json:"todos_v2_pending_review_sla_hours"`
 	TodosV2CanWaitSLAHours        int      `json:"todos_v2_can_wait_sla_hours"`
@@ -1651,6 +1654,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		ConversationTopicsAuto:          settings.BoolOn(v.ConversationTopicsAuto),
 		AutoApproveReversibleSettings:   s.autoApproveReversibleSettings(ctx, v),
 		TasksKernel:                     true,
+		TaskConversations:               true,
 		TodosV2AutoSeen:                 v.todosV2AutoSeenMode(),
 		TodosV2PendingReviewSLAHours:    v.todosV2PendingReviewSLAHours(),
 		TodosV2CanWaitSLAHours:          v.todosV2CanWaitSLAHours(),
@@ -1678,6 +1682,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		DeliveryGate:                    deliveryGateOf(v),
 		DoneNeedsDelivery:               deliveryGateOf(v) == deliveryGateLive, IdleCloseHours: int(idleclose.IdleAfter(v.IdleCloseHours) / time.Hour),
 		DoneCloseMinutes:               int(idleclose.DoneAfter(v.DoneCloseMinutes) / time.Minute),
+		GitHubAuthStatus:               s.githubAuthStatus(ctx),
 		ArchiveClosedDays:              int(s.archiveClosedAfter(ctx) / (24 * time.Hour)),
 		ReviewSamplePercent:            s.reviewSamplePercent(ctx),
 		InterjectBackground:            v.InterjectBackground != nil && *v.InterjectBackground,
@@ -1944,7 +1949,9 @@ func (s *Service) profileRoutes() {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(res)
 	})
-	provenance.Serve(provenance.NewHost(s, s, s.memory, s.skillImport().RestoreArchive, s.rulebooks().RestoreSnapshot, func(ctx context.Context) {
+	provenance.Serve(provenance.NewHost(s, s, s.memory, func(ctx context.Context, machine, space string) (string, string, error) {
+		return provenance.ResolveMemoryTarget(ctx, s, machine, s.settings(ctx).MachineID, space, s.trackKnown, s.spaceCwd, errNoAssistantMachine, errMemoryMachineOffline, badRequest)
+	}, s.skillImport().RestoreArchive, s.rulebooks().RestoreSnapshot, func(ctx context.Context) {
 		provenance.ResyncFleetSkills(ctx, s.ext, s.logicalHistory().PhysicalDevices(), s.DeviceList(ctx))
 	}))
 }
@@ -2005,23 +2012,9 @@ func (s *Service) warm(launcher string) {
 	}
 }
 
-// memory runs one memory operation (node/memory.go) on the assistant's machine.
+// memory runs one memory operation (node/memory.go) on the assistant's machine (or an explicit machine_id).
 func (s *Service) memory(ctx context.Context, op map[string]any, out any) error {
-	d, ok := s.device(ctx, s.settings(ctx).MachineID)
-	if !ok {
-		return errNoAssistantMachine
-	}
-	space, _ := op["space"].(string)
-	delete(op, "space")
-	if !s.trackKnown(ctx, space) {
-		return badRequest(fmt.Errorf("space %q: not a registered space", space))
-	}
-	cwd := s.spaceCwd(ctx, d, space) // a space keeps a memory of its own (docs/assistant/health.md)
-	if cwd == "" {
-		return errMemoryMachineOffline
-	}
-	op["cwd"] = cwd
-	return s.call(ctx, d.ID, DeviceAssistantMemory, op, out)
+	return provenance.RunMemoryOp(ctx, s, op, out, s.settings(ctx).MachineID, s.trackKnown, s.spaceCwd, errNoAssistantMachine, errMemoryMachineOffline, badRequest)
 }
 
 // assistantDefaultLauncher returns the main chat's effective default launcher without mutating s.prefs' cache.

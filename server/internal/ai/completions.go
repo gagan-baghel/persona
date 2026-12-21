@@ -38,7 +38,7 @@ func (c *Client) chatCompletionsWithBreakdown(ctx context.Context, hc *http.Clie
 	if r.MaxTokens > 0 {
 		body["max_tokens"] = r.MaxTokens
 	}
-	effort := ConnectionReasoningEffort(c.cfg.BaseURL, "chat", c.cfg.Model, effortForRequest(c.cfg.ReasoningEffort, r))
+	effort := ConnectionReasoningEffort(c.cfg.BaseURL, "chat", c.cfg.Model, effortForRequest(c.cfg, r))
 	if c.cfg.ModelNoEffort {
 		effort = ""
 	}

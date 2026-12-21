@@ -17,14 +17,15 @@ import (
 // card when the bot can. The ask is a fact of the hub, not of the card: with no card due it is kept all the same (NoCard),
 // and the briefing, the board and the snapshot list it. A card that did not go out (the bot's status unreadable, the send
 // failed) is kept as an ask without one yet, listed the same, and retryAcceptance posts it.
-func (s *Service) askAcceptance(t Todo, machine, session, reply string) {
-	s.askAcceptanceRound(t, machine, session, reply, false)
+func (s *Service) askAcceptance(ctx context.Context, t Todo, machine, session, reply string) {
+	s.askAcceptanceRound(ctx, t, machine, session, reply, false)
 }
 
 // askAcceptanceRound is askAcceptance; again: the owner is to look after all (task_review user_check), so an ask of this
-// round already passed (by the assistant or the supervisor) gives way to a new one, its cards dead from then on.
-func (s *Service) askAcceptanceRound(t Todo, machine, session, reply string, again bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+// round already passed (by the assistant or the supervisor) gives way to a new one, its cards dead from then on. It
+// outlasts its caller, never the stop: the model is not asked, nor the ask kept, once stopped for good (stopTasks).
+func (s *Service) askAcceptanceRound(ctx context.Context, t Todo, machine, session, reply string, again bool) {
+	ctx, cancel := s.tasks.turns.judging.Detach(ctx, 2*time.Minute)
 	defer cancel()
 	b := &s.accept
 	b.mu.Lock()
@@ -151,15 +152,15 @@ func (s *Service) postAsk(ctx context.Context, t Todo, a acceptAsk) bool {
 	}
 	var st FeishuStatus
 	var stErr error
-	if !a.ForBriefing {
+	if !a.ForBriefing && !a.NoCard {
 		st, stErr = s.chat().Status(ctx)
 	}
 	switch {
 	case a.ForBriefing:
 		a.NoCard = true // a decision that can wait: the briefing lists it, or its card goes out once it is pushed (decision_wait.go)
-	case s.quietHoldsAsk(ctx, &a):
-		a.NoCard = true // low-distraction mode: a conclusion or a "Please verify" is the briefing's and the board's, not a card's
-		s.logf("task %s: %s: low-distraction mode, kept for the briefing and the board without a card", t.ID, askKind(&a))
+	case a.NoCard || s.quietHoldsAsk(ctx, &a):
+		a.NoCard = true // keep the ask on the board without a chat card or a later chat retry
+		s.logf("task %s: %s kept without a chat card", t.ID, askKind(&a))
 	case stErr != nil:
 		s.logf("task %s: acceptance: %v (its card is tried again later)", t.ID, stErr)
 	case st.Ready && st.Features.Reports:
@@ -181,7 +182,7 @@ func (s *Service) postAsk(ctx context.Context, t Todo, a acceptAsk) bool {
 	posted := a.MessageID != "" // read before a is shared: a retry may set its card once the book has it
 	// The ask is kept whether or not the caller still waits: a tool call given up on while the bot's status was read
 	// must not leave it in memory only, gone with the next restart (#3804).
-	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	sctx, cancel := s.tasks.turns.judging.Detach(ctx, 30*time.Second)
 	defer cancel()
 	b.mu.Lock()
 	if c := b.asks[t.ID]; c != nil && c.AskedAt.IsZero() {

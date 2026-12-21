@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile"
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile/spaceprofileadapt"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
+	"github.com/nwverse/persona/server/internal/assistant/taskconversation"
 	"github.com/nwverse/persona/server/internal/assistant/writerlease"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -302,6 +303,9 @@ type relayMsg struct {
 	ConfirmFails int       `json:"confirm_fails,omitempty"`
 	// DeliveryQueued records that the logical input queue or runtime accepted this exact send for later execution.
 	DeliveryQueued bool `json:"delivery_queued,omitempty"`
+	// ReviewRefusal retains a terminal refusal while its task receipt cannot
+	// be written. A drain retries only the ledger write, never the send.
+	ReviewRefusal assistantwire.TaskResultState `json:"review_refusal,omitempty"`
 	// Quote: the owner's message the sender carried (conversation_send / conversation_new quote), as the hub verified
 	Quote *relayRequest `json:"quote,omitempty"`
 	// Chat: what a chat_reply tells (chat_reply.go, #10777), so a later batch of the same chat merges into it. A version
@@ -1271,7 +1275,7 @@ func (s *Service) relayDelivered(ctx context.Context, to string, msg relayMsg) {
 		s.askRelayDelivered(to, msg)
 		if signals, ok := decodeDigestSignals(msg.Signals); ok {
 			s.noteStuckWakeReceived(ctx, to, msg, signals)
-			s.markTaskResultOutcome(ctx, signals, taskResultDelivered)
+			s.markTaskResultOutcome(ctx, signals, assistantwire.TaskResultDelivered)
 			s.prMergeWakeTold(ctx, signals)
 			s.parkedDueDelivered(ctx, signals)
 			s.todoReadyTold(ctx, signals)
@@ -1766,6 +1770,7 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 		Quote     string   `json:"quote"`
 		Tier      string   `json:"tier"`
 		Pin       bool     `json:"pin"`
+		Task      bool     `json:"task"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
 		return "", err
@@ -1834,7 +1839,11 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 	c, err := s.startSystemEvent(sctx, targetMachine, event, func(machine, body string) (proto.Session, error) {
 		delivery := msg
 		delivery.Text, speed = body, s.models().AssistantStartSpeedOf(sctx, cmp.Or(machine, s.settings(sctx).MachineID), preset)
-		return s.startSignedIn(sctx, StartParams{Text: prompts.MessageSourceText(relayText(delivery, words), msg.source()), MachineID: machine, Space: space, Origin: OriginSpawned, OriginRef: self, Launcher: preset.Launcher, Model: preset.Model, Effort: preset.Effort, ServiceTier: speed.ServiceTier(), RequireLauncher: a.Tier != "", Visitor: requestrole.NotOwner(ctx), DMVisitor: requestrole.Visitor(ctx)})
+		params := StartParams{Task: a.Task, TaskText: a.Text, Text: prompts.MessageSourceText(relayText(delivery, words), msg.source()), MachineID: machine, Space: space, Origin: OriginSpawned, OriginRef: self, Launcher: preset.Launcher, Model: preset.Model, Effort: preset.Effort, ServiceTier: speed.ServiceTier(), RequireLauncher: a.Tier != "", Visitor: requestrole.NotOwner(ctx), DMVisitor: requestrole.Visitor(ctx)}
+		if a.Task {
+			return s.startUserWith(sctx, params, s.startSignedIn)
+		}
+		return s.startSignedIn(sctx, params)
 	})
 	if err != nil && c.SessionID == "" {
 		return "", err
@@ -1890,6 +1899,9 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 		} else {
 			note += " It is born with tags: " + strings.Join(tags, ", ") + "."
 		}
+	}
+	if a.Task {
+		note += " Task: " + taskconversation.ID(c) + "."
 	}
 	return fmt.Sprintf("Started conversation %s; it is working on the message now and is named after its first turn. It shows up in the app's sidebar.%s", c.SessionID, note), nil
 }
@@ -2227,4 +2239,83 @@ func (s *Service) accessibleConversationOnMachine(ctx context.Context, machine, 
 		}
 	}
 	return s.lookupConversationOnMachines(ctx, machines, id, func(c proto.Session) bool { return !s.crossSpaceDenied(ctx, callerSpace, spaceOf(c)) })
+}
+
+// taskConversationHost adapts existing task persistence and conversation delivery; it keeps no additional state.
+type taskConversationHost struct{ s *Service }
+
+func (h taskConversationHost) Lang(ctx context.Context) i18n.Lang { return h.s.lang(ctx) }
+func (h taskConversationHost) Load(ctx context.Context) error     { return h.s.ensureTodosLoaded(ctx) }
+func taskConversationLinks(task Todo) []db.TodoAgentRow {
+	links := make([]db.TodoAgentRow, 0, len(task.Agents))
+	for _, a := range task.Agents {
+		links = append(links, db.TodoAgentRow{MachineID: a.MachineID, SessionID: a.SessionID, Via: a.Via, DismissedAt: a.DismissedAt})
+	}
+	return links
+}
+func taskConversationRead(task Todo) taskconversation.Task {
+	return taskconversation.Restore(db.TodoRow{ID: task.ID, Title: task.Title, Notes: task.Notes, Origin: task.Origin}, taskConversationLinks(task), task.Supervision != nil, task.DoneAt != nil || task.CancelledAt != nil)
+}
+func (h taskConversationHost) Find(id string) (taskconversation.Task, bool) {
+	task, exists := h.s.todoNow(id)
+	return taskConversationRead(task), exists
+}
+func (h taskConversationHost) Insert(ctx context.Context, id, request string) (taskconversation.Task, error) {
+	row := h.s.newTaskTodoRow(ctx, id, clip(oneLine(request), 140), request, h.s.settings(ctx).Main, "", "", "", "", "")
+	row.ItemType = db.ItemTypeTask
+	task, err := h.s.insertTodo(ctx, row)
+	return taskConversationRead(task), err
+}
+func (h taskConversationHost) Link(ctx context.Context, id string, session proto.Session) error {
+	task, _ := h.s.todoNow(id)
+	return h.s.linkTodoAgentMembership(ctx, id, session.MachineID, session.SessionID, task.Title, session.Cwd, session.Agent, "", "manual", taskconversation.Via, todoAgentLinkMode{started: true})
+}
+func (h taskConversationHost) Supervise(ctx context.Context, id, origin string) error {
+	return h.s.superviseTodo(ctx, id, origin, nil, 0)
+}
+func (h taskConversationHost) Overview(ctx context.Context, id, origin string) {
+	if _, err := h.s.appendFeed(ctx, origin, feedTask, id, nil); err != nil {
+		h.s.logf("task %s: overview: %v", id, err)
+	}
+}
+func (h taskConversationHost) Send(ctx context.Context, p StartParams, session proto.Session) error {
+	text := p.Text
+	if p.Origin == "" || p.Origin == OriginUser {
+		text = prompts.ProtectUserMessage(text)
+	}
+	params := map[string]any{"session_id": session.SessionID, "text": text, "client_msg_id": taskconversation.MessageID(session)}
+	if len(p.Images) > 0 {
+		params["images"] = p.Images
+	}
+	params, err := h.s.SendParams(ctx, SendParams{MachineID: session.MachineID, SessionID: session.SessionID, Params: params})
+	if err != nil {
+		return err
+	}
+	return h.s.sendOnce(ctx, session.MachineID, params)
+}
+func (h taskConversationHost) Archive(ctx context.Context, session proto.Session) {
+	_, _ = h.s.setArchived(ctx, session.MachineID, session.SessionID, true, titleByUser)
+}
+func (h taskConversationHost) Start(ctx context.Context, p StartParams, start func(context.Context, StartParams) (proto.Session, error)) (proto.Session, error) {
+	return h.s.startUserWith(ctx, p, start)
+}
+func (h taskConversationHost) Tasks() []taskconversation.Task {
+	h.s.todos.mu.RLock()
+	defer h.s.todos.mu.RUnlock()
+	tasks := make([]taskconversation.Task, 0)
+	for _, task := range h.s.todos.todos {
+		tasks = append(tasks, taskConversationRead(*task))
+	}
+	return tasks
+}
+func (h taskConversationHost) Root(ctx context.Context, session string) string {
+	return h.s.logicalSessionRoot(ctx, session)
+}
+func (s *Service) taskConversationOf(ctx context.Context, machine, session string) (Todo, bool, error) {
+	id, found, err := taskconversation.Of(ctx, taskConversationHost{s}, machine, session)
+	task, _ := s.todoNow(id)
+	return task, found, err
+}
+func taskConversationBinding(task Todo) (SessionRef, bool) {
+	return taskconversation.Binding(taskConversationLinks(task))
 }

@@ -779,6 +779,22 @@ size. Every build prints each language's count (#7418; before, a build under its
 see them was a scratch build with the constant at 1 B). While the PR waits, `main` may raise the budget for its own
 changes: merge it, keep its note, and append yours with a new pair.
 
+## An automatic pager needs a stop that its own scrolling cannot reset (#36511)
+
+- The chat pages older history by itself while the top is in reach, at most `MAX_AUTO_EARLIER_FILLS` in a row. The scroll that keeps the reader's place after a page lands is a scroll too: counted as the reader's (any `scrollTop >= 300`, any upward delta), it re-armed the pager forever, and a page that came back with nothing new while it said more was left was asked for again at the same cursor. In production that was the same 703-byte page every few hundred milliseconds, and the chat redrawing each time. Re-arm only on the reader's own wheel, touch, key or scrollbar drag, and don't ask again for a cursor that brought nothing.
+
+## A key that changes the page makes every layout read in its event a whole-page layout (#36790)
+
+- Typing into a text box lays the box out as part of the edit, so a size check that reads the box's `scrollHeight` in the key's event costs nothing on its own (on the mock, 30 keys in a new comment forced 1 layout). It costs a whole-page layout when the key also changed something else on the page. A quote card's note writes itself to the quote store on every key, and the card in the composer shows the new words. On a page where a layout took about 30 ms, that was 29.3 s in ten minutes of writing one note.
+- Skip the read when it cannot change anything: while the box holds one line, keep the line's room (font and width, read right after a measurement, when the page is already laid out) and measure the words on a canvas, which lays nothing out. And give derived lists the same identity when their entries are the same: `CommentMarks` rebuilt its marks from the quote list on every key and measured every mark's range again, though none had moved.
+- Measure with the dev server and a trace with JS stacks (`disabled-by-default-devtools.timeline.stack`): count the `Layout` events that carry a stack, per key, by the source line on top.
+
+## A merge that changes nothing returns what it was given (#36534)
+
+- `mergeItems` built a new array on every call, so a batch that only repeated what the chat had still gave React new items. Every line was then recomputed, every effect keyed on the items ran again, and the scroll effect read `scrollHeight` (a forced page layout). In production, after a switch into some chats, the page did this eight to ten times a second for over a minute: React's scheduler ran each round, with no input, request or socket message behind it.
+- A merge keeps an unchanged item's object and returns `have` when nothing changed (`stabilizeById` in `lib/stable-lines.ts`), so the same batch merged again is dropped before any render. Any loop that repeats such a batch then ends by itself.
+- An effect that runs on every items change must stay cheap. `restoreOutbox` read every localStorage key on each update; it now reads them only when the kept copies, the store's list or the sends in flight changed. Another tab's writes reach the page as `storage` events.
+
 ## A new top-level function moves the first screen by more than its own bytes (#36378)
 
 - The minifier names a chunk's top-level bindings in order. One more top-level function (a helper, a new hook module) renames everything after it in `app-first`, and the first screen's brotli count moves with the renames. #36378's few dozen lines measured +179, +295, +307 and +369 B for ja depending on how they were arranged, and inlining its hook into ChatView came out larger than keeping it in a module of its own. A helper used by only one function costs less nested inside it.

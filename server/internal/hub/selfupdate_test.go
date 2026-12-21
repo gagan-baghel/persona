@@ -105,15 +105,15 @@ func gz(b []byte) []byte {
 
 func TestPlannedSwitchRequiresReportedEmptyFleet(t *testing.T) {
 	h := newTestHub(t)
-	if h.verifyIdleRoster(true) {
+	if h.verifyIdleRoster(true) == nil {
 		t.Fatal("no inventory report")
 	}
 	h.devices.upOpen = map[string]bool{h.devicesOwner(): true}
-	if !h.verifyIdleRoster(true) {
+	if h.verifyIdleRoster(true) != nil {
 		t.Fatal("stable, explicitly empty fleet blocked")
 	}
 	h.cfg.Machines = []MachineConfig{{ID: "missing"}}
-	if h.verifyIdleRoster(true) {
+	if h.verifyIdleRoster(true) == nil {
 		t.Fatal("missing configured peer")
 	}
 }
@@ -826,7 +826,7 @@ func TestUpdateDownloadsEveryNodePlatformInTheRelease(t *testing.T) {
 	}
 	// A never-connected machine cannot prove idle. Exercise the platform
 	// download contract with the operator-confirmed path instead.
-	if h.verifyIdleRoster(true) {
+	if h.verifyIdleRoster(true) == nil {
 		t.Fatal("a never-connected node authorized a planned restart")
 	}
 	if err := h.upd.begin(context.Background(), true); err != nil {

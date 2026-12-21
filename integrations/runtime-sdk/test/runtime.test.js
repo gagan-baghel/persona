@@ -2780,10 +2780,25 @@ test('an idle probe reads the driver again and checks native activity even when 
   const check = () => n.peer.call('runtime.check_idle', {})
   assert.deepEqual(await check(), { idle: true })
   for (const patch of [{ status: 'working' }, { status: 'unknown' }, { status: undefined }, { state: 'unknown' },
+    { compaction: {} }, { compaction: { state: 'future' } }, { compaction: null },
+    { state: null }, { state: false }, { queued: {} }, { subagents: [null] }, { workflows: [null] },
+    { workflows: [{ status: 'stalled' }] }, { workflows: [{ status: 'failed', phase_stats: [{ running: 1 }] }] },
+    { workflows: [{ status: 'completed', agents: [{ status: 'running' }] }] },
+    { background_working: true }, { background_waiting: true }, { pending_switch: {} }, { compaction: { state: 'running' } },
+    { workflows: [{ running: true, status: 'completed' }] }, { workflows: [{ status: 'running' }] },
+    { workflows: [{ status: 'completed', agents_running: 1 }] }, { workflows: [{ status: 'future' }] },
     { pending_interactions: 1 }, { queued: ['queued'] }, { background: [{}] }, { subagents: [{ running: true }] }]) {
     rows = [{ session_id: 's', status: 'idle', ...patch }]
     assert.deepEqual(await check(), { idle: false })
   }
+  rows = [{ session_id: 's', status: 'interrupted', state: '', workflows: [{ status: 'completed', agents: [{ status: 'done' }] }] }]
+  assert.deepEqual(await check(), { idle: true })
+  for (const state of ['done', 'failed']) {
+    rows[0].compaction = { state }
+    assert.deepEqual(await check(), { idle: true })
+  }
+  rows[0].workflows[0].running = true
+  assert.deepEqual(await check(), { idle: false })
   rows = null
   assert.deepEqual(await check(), { idle: false })
   rows = []

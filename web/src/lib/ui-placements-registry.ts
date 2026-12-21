@@ -445,6 +445,10 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
     items("core/media.health-intake-toolbar", "core/media.health-refresh", "core/media.health-edit-items",
       "core/media.health-chat-history", "core/media.health-new-chat"),
     surface("core/media.health-intake-surface"),
+    {
+      ...items("core/media.health-starter", "module/health/starter-prompts", "module/health/starter-retry"),
+      migratedHosts: ["web/src/modules/health/HealthWorkspace.tsx"],
+    },
   ],
   "media.recording-and-voice": [
     items("core/media.voice-and-recording-toolbar",

@@ -76,6 +76,60 @@ func TestParkedIsRefusedWithoutEachRequiredField(t *testing.T) {
 	}
 }
 
+func TestTaskReviewParkUnlistedHistory(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	f.setSessions("box")
+	id := todo.Agents[0].SessionID
+	f.answerNode("session.info", func(string, json.RawMessage) (any, error) {
+		return map[string]any{"session_id": id, "stop_cause": proto.StopTaskCompleted}, nil
+	})
+	if _, err := reviewErr(s, todo.ID, waitingPark()); err == nil || !strings.Contains(err.Error(), "cannot confirm") {
+		t.Fatalf("old info passed: %v", err)
+	}
+	f.answerNode("session.info", func(_ string, raw json.RawMessage) (any, error) {
+		if !strings.Contains(string(raw), `"check_stopped":true`) {
+			t.Error("missing stop request")
+		}
+		return map[string]any{"session_id": id, "confirmed_stopped": true}, nil
+	})
+	if s.taskRuntimeSettled(t.Context(), todo) {
+		t.Fatal("missing transcript settled a turn")
+	}
+	if _, err := reviewErr(s, todo.ID, waitingPark()); err != nil {
+		t.Fatal(err)
+	}
+	cur := todoNow(s, todo.ID)
+	if cur.Supervision.parking() == nil || !cur.Agents[0].active() || len(s.stuckWatch(t.Context(), time.Now().Add(2*time.Hour), nil)) != 0 {
+		t.Fatal("park did not retain its Agent and silence the stuck watch")
+	}
+	if _, ok := allStoppedSignal(cur, []Todo{cur}, nil, time.Now().Add(time.Hour)); ok {
+		t.Fatal("parked task escalated")
+	}
+}
+
+func TestArchivedTurnStillNeedsNativeEnd(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	f.setSessions("box")
+	id := todo.Agents[0].SessionID
+	row := proto.Session{SessionID: id, Agent: "codex", SourceKind: "codex_history", Status: proto.StatusOffline, Rev: 14, UpdatedAt: time.Now(), Capabilities: &proto.SessionCapabilities{Read: true}}
+	f.answerNode("session.info", func(string, json.RawMessage) (any, error) {
+		return map[string]any{"session_id": id, "confirmed_stopped": true, "stopped_history": row}, nil
+	})
+	f.setItems(proto.Item{Role: "assistant", Kind: proto.KindText, Text: "waiting for review"})
+	if s.taskRuntimeSettled(t.Context(), todo) {
+		t.Fatal("open history was judged")
+	}
+	row.Rev++
+	f.setItems(proto.Item{ID: "end", Kind: "turn_duration", TurnDuration: &proto.TurnDuration{TurnID: "turn"}, TS: time.Now()})
+	if !s.taskRuntimeSettled(t.Context(), todo) {
+		t.Fatal("verified archive still holds settlement")
+	}
+	rows := s.stoppedHistory(t.Context(), todo, nil, nil)
+	if holders := taskSettleHolders(todo, rows, s.roundProofs(t.Context(), todo, rows).ProvenSet(rows), nil); holders != "" {
+		t.Fatal(holders)
+	}
+}
+
 func TestTaskReviewParkRequiresExternalObjectAndIdleAgent(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	agentTurn(s, f, proto.StatusWorking, "", 0)

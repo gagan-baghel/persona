@@ -91,6 +91,7 @@ type fleetNode struct {
 	sessions          []proto.Session
 	lists             int // how many times its whole list was read (Sessions)
 	connected         time.Time
+	generation        *byte
 	// away: its node is not connected (Summary and List say not reachable); its sessions stay as last listed.
 	away bool
 	// shownUntil: shown as before until then while its node is away (Shown, devices.Shown.Until); unlisted: its node
@@ -266,7 +267,7 @@ func (d *fleetDevs) Shown(id string) (devices.Shown, bool) {
 	if n == nil {
 		return devices.Shown{}, false
 	}
-	return devices.Shown{Listed: !n.unlisted, Until: n.shownUntil}, true
+	return devices.Shown{Listed: !n.unlisted, Until: n.shownUntil, Generation: n.generation}, true
 }
 
 func (d *fleetDevs) AtomicSessionsSnapshot(dst []proto.Session, id string) ([]proto.Session, bool, bool) {

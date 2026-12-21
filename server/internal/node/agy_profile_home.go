@@ -1,8 +1,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/agentexec/agy/agygeminidir"
 	"github.com/nwverse/persona/server/internal/agentexec/agy/profile"
-	"github.com/nwverse/persona/server/internal/node/agygeminidir"
 )
 
 // Profile home/data layout and environment construction. The pure path,

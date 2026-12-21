@@ -2532,6 +2532,7 @@ export struct AssistantCards {
             } else {
               Column({ space: Tokens.spaceXs }) {
                 Text(tr('perm_reason_unverified').replace('{machine}', this.planTaskMachineText(item, index)))
+                  .id('plan.task.permission.blocked')
                   .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
                   .minFontScale(Tokens.typeMinScale('caption'))
                   .maxFontScale(Tokens.typeMaxScale('caption'))
@@ -2557,6 +2558,7 @@ export struct AssistantCards {
             Text((this.planTaskExecChoice(item, index)!.reason || '').trim() === 'unverified'
               ? tr('perm_reason_unverified').replace('{machine}', this.planTaskMachineText(item, index))
               : tr(permissionBlockedReasonKey(this.planTaskExecChoice(item, index)!.reason)))
+              .id('plan.task.permission.blocked.detail')
               .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
               .minFontScale(Tokens.typeMinScale('caption'))
               .maxFontScale(Tokens.typeMaxScale('caption'))

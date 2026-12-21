@@ -40,13 +40,16 @@ func TestOwnerDeliveryWaiverDecision(t *testing.T) {
 	at := created.Add(2 * time.Hour)
 	reopen := created.Add(24 * time.Hour)
 	rows := []db.TodoDecisionRow{
-		{ID: "dec_card", TodoID: "t1", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "conv1", CreatedAt: at},
-		{ID: "dec_ask", TodoID: "t1", Source: db.DecisionManual, AskID: "todo:decision@round", CreatedAt: at},
-		{ID: "dec_agent", TodoID: "t1", Source: db.DecisionAgent, CreatedAt: at},
-		{ID: "dec_bare", TodoID: "t1", Source: db.DecisionManual, CreatedAt: at},
-		{ID: "dec_sup", TodoID: "t1", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "c", SupersededBy: "dec_new", CreatedAt: at},
-		{ID: "dec_old", TodoID: "t1", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "c", CreatedAt: created.Add(-time.Hour)},
-		{ID: "dec_reopen", TodoID: "t1", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "c", CreatedAt: at},
+		{ID: "dec_card", TodoID: "t1", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "conv1", Choice: "通过，结项", CreatedAt: at},
+		{ID: "dec_ask", TodoID: "t1", Source: db.DecisionManual, AskID: "todo:decision@round", Choice: "把两个 MR 改成参考链接后关单", CreatedAt: at},
+		{ID: "dec_agent", TodoID: "t1", Source: db.DecisionAgent, Choice: "通过，结项", CreatedAt: at},
+		{ID: "dec_bare", TodoID: "t1", Source: db.DecisionManual, Choice: "通过，结项", CreatedAt: at},
+		{ID: "dec_sup", TodoID: "t1", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "c", Choice: "通过，结项", SupersededBy: "dec_new", CreatedAt: at},
+		{ID: "dec_old", TodoID: "t1", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "c", Choice: "通过，结项", CreatedAt: created.Add(-time.Hour)},
+		{ID: "dec_reopen", TodoID: "t1", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "c", Choice: "通过，结项", CreatedAt: at},
+		{ID: "dec_blank_choice", TodoID: "t1", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "c", CreatedAt: at},
+		{ID: "dec_defer", TodoID: "t1", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "c", Choice: "先不合，12-19 复盘", CreatedAt: at},
+		{ID: "dec_keep", TodoID: "t1", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "c", Choice: "保持 RESOLVED，等完整回归后再关", CreatedAt: at},
 	}
 	for _, tc := range []struct {
 		name string
@@ -61,12 +64,101 @@ func TestOwnerDeliveryWaiverDecision(t *testing.T) {
 		{name: "superseded rejected", id: "dec_sup"},
 		{name: "before task rejected", id: "dec_old"},
 		{name: "before reopen rejected", id: "dec_reopen", reop: &reopen},
+		{name: "blank choice rejected", id: "dec_blank_choice"},
+		{name: "deferring choice rejected", id: "dec_defer"},
+		{name: "keep-until-regression choice rejected", id: "dec_keep"},
 		{name: "unknown id", id: "dec_missing"},
 		{name: "empty id", want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := OwnerDeliveryWaiverDecision(rows, tc.id, created, tc.reop); got != tc.want {
 				t.Fatalf("OwnerDeliveryWaiverDecision=%v want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestDeliveryWaiverPurposeOKRealSamples pins the two real production
+// decisions that must pass and the two same-task high-trust decisions that must
+// be refused (the cross-purpose reuse the review flagged).
+func TestDeliveryWaiverPurposeOKRealSamples(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		choice string
+		want   bool
+	}{
+		// Real positive decisions (verbatim durable Choice).
+		{name: "cbcb approved and close", choice: "通过，结项", want: true},
+		{name: "c51 reclassify links then close (long sentence)", choice: "把两个 MR 改成参考链接后关单", want: true},
+		// Real negative high-trust decisions on the same c51 task.
+		{name: "c51 do not merge until review", choice: "先不合，12-19 跟其它 Draft 一起复盘", want: false},
+		{name: "c51 keep resolved pending regression", choice: "保持 RESOLVED，等完整回归后再关", want: false},
+		{name: "mixed approval but defer merge wins", choice: "通过验收，但先不合，等回归后再关", want: false},
+		{name: "chinese cannot close", choice: "不可以关，还要再观察", want: false},
+		{name: "english cannot close", choice: "cannot close yet", want: false},
+		// Generic boundary cases.
+		{name: "empty", choice: "   ", want: false},
+		{name: "unrelated execution choice", choice: "加入 ad_effect_workspace", want: false},
+		{name: "hide the pages", choice: "隐藏这两页", want: false},
+		{name: "english approve", choice: "Approve and close", want: true},
+		{name: "english live", choice: "It is live, close it", want: true},
+		{name: "english not yet", choice: "Not merged yet, wait", want: false},
+		{name: "substring trap alive", choice: "alive status unknown", want: false},
+		{name: "substring trap yesterday", choice: "answered yesterday", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := DeliveryWaiverPurposeOK(tc.choice); got != tc.want {
+				t.Fatalf("DeliveryWaiverPurposeOK(%q)=%v want %v", tc.choice, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDeliveryWaiverPurposeOKReviewFindings(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		choice string
+		want   bool
+	}{
+		{name: "straight apostrophe refusal", choice: "can't close"},
+		{name: "curly apostrophe refusal", choice: "Can’t close the task"},
+		{name: "other contracted refusal", choice: "Shouldn’t close the task"},
+		{name: "chinese close refusal", choice: "不结项"},
+		{name: "chinese approval followed by refusal", choice: "验收通过，但不结项"},
+		{name: "chinese deployment withheld", choice: "确认交付，但不上线"},
+		{name: "unrelated chinese confirmation", choice: "确认这个调查结论"},
+		{name: "unrelated chinese investigation", choice: "通过日志排查"},
+		{name: "unrelated chinese agreement", choice: "同意这个排查方向"},
+		{name: "unrelated chinese permission", choice: "可以调整样式"},
+		{name: "unrelated reference links", choice: "附上参考链接"},
+		{name: "unrelated chinese deployment mention", choice: "查看已上线版本"},
+		{name: "bare english approval", choice: "Approved"},
+		{name: "unrelated english approval", choice: "Approve the investigation"},
+		{name: "unrelated english close", choice: "Close the browser tab"},
+		{name: "unrelated task manager close", choice: "Close task manager"},
+		{name: "unrelated english live", choice: "Review the live logs"},
+		{name: "english explicit close", choice: "Close the task.", want: true},
+		{name: "existing close task label", choice: "Close task", want: true},
+		{name: "english explicit deploy", choice: "It’s live!", want: true},
+		{name: "deployment to production", choice: "Deployed to production.", want: true},
+		{name: "deployment to a named test target", choice: "Deployed to the local hub", want: true},
+		{name: "negated qualified deployment", choice: "Not deployed to production"},
+		{name: "deployment mentioned in another action", choice: "Review what was deployed to production"},
+		{name: "deployment with no target", choice: "Deployed to ..."},
+		{name: "english explicit delivery change", choice: "Change delivery form", want: true},
+		{name: "chinese explicit delivery", choice: "确认交付", want: true},
+		{name: "chinese explicit close", choice: "关单", want: true},
+		{name: "chinese explicit deploy", choice: "确认上线", want: true},
+		{name: "chinese explicit link change", choice: "把两个 PR 改成参考链接", want: true},
+		{name: "japanese established close label", choice: " 承認してクローズ。 ", want: true},
+		{name: "japanese established deploy label", choice: "デプロイ済み", want: true},
+		{name: "japanese generic approval", choice: "承認"},
+		{name: "japanese close refusal", choice: "承認してクローズしない"},
+		{name: "japanese deploy followed by refusal", choice: "デプロイ済み, クローズしません"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := DeliveryWaiverPurposeOK(tc.choice); got != tc.want {
+				t.Fatalf("DeliveryWaiverPurposeOK(%q)=%v want %v", tc.choice, got, tc.want)
 			}
 		})
 	}

@@ -99,7 +99,7 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 	)
 	assistant(experimental, high, off,
 		"space_local_review_enabled", "approval_plain_explain", "autopull_idle_directions",
-		"autopull_replenish_idle_directions", "claude_interactive", "memory_dreaming", "chat_reply_relay",
+		"autopull_replenish_idle_directions", "claude_interactive", "memory_dreaming", "memory_dreaming_leaders", "chat_reply_relay",
 		"memory_entity_non_main", "memory_applicability", "memory_handoff_standing",
 	)
 	add(account, experimental, high, off, "inbox.todo_forward.enabled")

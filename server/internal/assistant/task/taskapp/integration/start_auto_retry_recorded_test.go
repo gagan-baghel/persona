@@ -1351,6 +1351,8 @@ func TestAutoRetryLauncherScopePrecheckNotSentDoesNotIncrementRetryCount(t *test
 			}); err != nil {
 				t.Errorf("PutSetting managed launchers: %v", err)
 			}
+			// The direct store write bypasses the models component's cache invalidation; let its 5 s TTL pass.
+			time.Sleep(5*time.Second + 200*time.Millisecond)
 		}
 	}
 	h.onStart = func(_ *autoRetryHub, _ map[string]any) (string, error) {

@@ -1457,12 +1457,11 @@
   },
   {
     "name": "agent_archive",
-    "description": "Archive a coding agent's session (from agents_list) when the user asks to archive or tidy agents: it moves it to Archived in the app, deletes nothing, and agent_unarchive restores it (never remove a session otherwise). Persona also calls the agent's own archive tool where present (Codex); the result reports native: done/pending/unsupported. Without close the agent stays open on its computer. With close its agent and terminal tab are closed too (transcript kept; stopped until resumed): an agent in the caller's custody chain (its sub-agent, or the caller is its Space lead, an ancestor or main) closes directly with no phone confirmation, as does one outside it (logged) unless the caller is an unattended, guest, Inbox, side-chat, meeting or Space turn, or one that read outside content, or the agent is in a Space or on an unconfirmed computer: then the phone asks (declined: no change). A busy agent is refused: working, waiting for an answer or background work, and for close also a /loop, queued messages or a serving port. If close fails the session stays archived and open; the result says why — tell the user that, not that it closed. `force: true` cancels and closes an Agent stuck on a terminal confirmation before archiving (as `paseo archive --force`); use only when the user asks; pending permissions and plans are rejected or cancelled, never approved; busy agents, background work, subagents, queued messages, loops and serving ports stay refused; a failed close leaves it visible; force implies close and asks no second card. Not for Persona conversations (conversation_archive).",
+    "description": "Archive a coding agent's session (from agents_list) when the user asks to archive or tidy agents: it moves to Archived, nothing is deleted, and agent_unarchive restores it (never remove a session otherwise). Its own archive tool, where present (Codex), is called too (native: done/pending/unsupported). Without close it stays open on its computer. With close its agent and terminal tab are closed too (transcript kept; stopped until resumed): an agent in the caller's custody chain (its sub-agent, or the caller is its Space lead, an ancestor or main) closes directly with no phone confirmation, as does one outside it (logged) unless the caller is an unattended, guest, Inbox, side-chat, meeting or Space turn, or one that read outside content, or the agent is in a Space or on an unconfirmed computer: then the phone asks (declined: no change). A busy agent is refused: working, waiting for an answer or background work, and for close also a /loop, queued messages or a serving port. If close fails it stays archived and open: tell the user why, not that it closed. `force: true` (only when the user asks) cancels and closes an Agent stuck on a terminal confirmation before archiving: pending permissions and plans are rejected or cancelled, never approved; busy refusals and subagents still refuse; a failed close leaves it visible; force implies close, no second card. Not for Persona conversations (conversation_archive).",
     "input_schema": {
       "type": "object",
       "required": [
-        "machine",
-        "session_id"
+        "machine"
       ],
       "properties": {
         "machine": {
@@ -1473,9 +1472,17 @@
           "type": "string",
           "description": "the agent's session id, or its first 8 characters"
         },
+        "session_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50,
+          "description": "instead of session_id: several sessions on this machine, one result line each"
+        },
         "force": {
           "type": "boolean",
-          "description": "cancel and close a confirmation-blocked Agent before archiving; only when the user asks; never approve its pending request"
+          "description": "cancel and close a confirmation-blocked Agent; only when the user asks"
         },
         "close": {
           "type": "boolean",
@@ -2077,7 +2084,7 @@
   },
   {
     "name": "message_send",
-    "description": "Send IM (no CLI/ask_user); approval/oc_ bot grant; keep id/key; verify uncertain. Name issues, tickets, clusters, services, tasks, docs, or code changes by verified title/link without repeating linked IDs; render code/DB enums/fields in plain words unless needed for debugging/search. If unnamed, state role + ID once (never invent names); keep exact IDs for search, logs (`LogID`/`trace_id`), or user requests. In cold-start chat (outside an active thread), anchor the topic and name/link remaining items instead of bare ratios; favor one-glance clarity over telegram brevity. In everyday chat, unpack doc/KB/PRD noun compounds into spoken verb phrases and reuse recent chat wording over KB jargon.",
+    "description": "IM (no CLI/ask_user); approval/oc_ grant; verify uncertain. Name issues, tickets, clusters, services, tasks, docs, or code changes by verified title/link without repeating linked IDs; render code/DB enums/fields in plain words unless needed for debugging/search. If unnamed, state role + ID once (never invent names); keep exact IDs for search, logs (`LogID`/`trace_id`), or user requests. In cold-start chat (outside an active thread), anchor the topic and name/link remaining items instead of bare ratios; favor one-glance clarity over telegram brevity. In everyday chat, unpack doc/KB/PRD noun compounds into spoken verb phrases and reuse recent chat wording over KB jargon.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -2086,7 +2093,7 @@
         },
         "target": {
           "type": "string",
-          "description": "oc_/ou_/feedId; resolve."
+          "description": "oc_/ou_/feedId"
         },
         "text": {
           "type": "string",
@@ -2097,7 +2104,7 @@
           "items": {
             "type": "object"
           },
-          "description": "{user_id(ou_/num/all),name}"
+          "description": "{user_id,name}"
         },
         "reply_to": {
           "type": "string"
@@ -2139,6 +2146,9 @@
           "maxLength": 200
         },
         "allow_long": {
+          "type": "boolean"
+        },
+        "allow_truncated_url": {
           "type": "boolean"
         },
         "purpose": {
@@ -6528,16 +6538,20 @@
   },
   {
     "name": "task_get",
-    "description": "按 ID 读任务；默认 summary，full 完整。",
+    "description": "按 ID 读任务；默认 summary，full 完整。ids: up to 20 compact rows.",
     "input_schema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "id"
-      ],
       "properties": {
         "id": {
           "type": "string"
+        },
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20
         },
         "view": {
           "type": "string",

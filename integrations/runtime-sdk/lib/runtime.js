@@ -270,13 +270,25 @@ async function ask(interaction,{signal,timeoutSeconds}={}){const sessionId=inter
 async function request(source, method, params, signal) {
   if (method === "runtime.check_idle") {
     const rev = bindingRevision
-    const rows = await driver.listSessions()
-    const quiet = row => !!row?.session_id && ['idle', 'done', 'offline', 'interrupted'].includes(row.status) &&
-      !row.starting && !row.pending_interactions && !row.background?.length && !row.queued?.length &&
-      !row.subagents?.some(s => s.running) && (!row.state || ['idle', 'unread', 'offline'].includes(row.state))
+    const rows = await driver.listSessions({ forIdle: true })
+    const all = (xs, ok) => xs === undefined || (Array.isArray(xs) && xs.every(ok))
+    const ended = w => !w?.running && !w?.agents_running && ['completed', 'failed', 'killed'].includes(w?.status) &&
+      all(w.phase_stats, p => p?.running === 0) &&
+      all(w.agents, a => !a?.running && ['done', 'failed', 'stopped'].includes(a?.status))
+    const empty = xs => xs === undefined || (Array.isArray(xs) && !xs.length)
+    const quiet = row => typeof row?.session_id === 'string' && row.session_id.trim() &&
+      ['idle', 'done', 'offline', 'interrupted'].includes(row.status) &&
+      [undefined, '', 'idle', 'unread', 'offline'].includes(row.state) &&
+      !row.starting && !row.pending_interactions && !row.pending_switch &&
+      (row.compaction === undefined || ['done', 'failed'].includes(row.compaction?.state)) &&
+      !row.background_working && !row.background_waiting && empty(row.background) && empty(row.queued) &&
+      all(row.subagents, s => s?.running === false) && all(row.workflows, ended)
     return { idle: !signal?.aborted && source === peer && rev === bindingRevision &&
       Array.isArray(rows) && rows.every(quiet) && ![...pending.values()].some(n => n > 0) &&
       (!driver.checkIdle || driver.checkIdle() === true) }
+  }
+  if (method === "launchers.orchestrator.check" && typeof driver.checkOrchestrator === "function") {
+    return driver.checkOrchestrator(params)
   }
   if (method === "session.check_resume" && typeof driver.checkResume === "function") {
     return driver.checkResume(params, signal)

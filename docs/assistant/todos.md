@@ -2,6 +2,25 @@
 
 Record something to do, hand it to one or several Agents, and see in To-dos which Agents are working on it, what each is doing and how far the overall task has progressed; Agents can also be grouped by to-do on the Agents page.
 
+## Independent task conversations (#36741)
+
+People can explicitly start a new task with its own conversation, without choosing a runtime or configuring a group.
+The existing conversation-start API accepts `task: true`; `conversation_new` accepts the same option. Check
+`task_conversations` in the assistant profile before sending the option to an older manager. Ordinary conversation
+creation remains unchanged. A successful task start includes `task_id` beside `session`.
+
+The manager starts an empty conversation, creates the managed task and saves its session link before delivering the
+first instruction. The existing task links retain that identity after a manager restart or a worker release. The task
+ID and first-message delivery key are deterministic for that conversation, so an uncertain start can be reconciled
+without creating another task. Follow up through that conversation; a missing task execution does not fall back to
+the main conversation.
+
+Automatic task context contains only that task's request and state. It reuses the existing shared-memory assembler
+with the task and project coordinates, including applicability, provenance and byte budgets. General published rules
+can serve several tasks; unrelated task histories and global work snapshots are not automatically copied. Ordinary
+memory settings and other conversation types keep their existing behavior. The main conversation's existing task
+and workbench projections provide the overview; a delivery topic is optional.
+
 ## Proposing a priority change
 
 An outside caller with decision access can send this body to `POST /api/v1/decisions` or use it as the decision in `decision.raise`.

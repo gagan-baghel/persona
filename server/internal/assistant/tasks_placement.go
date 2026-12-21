@@ -132,7 +132,7 @@ func (s *Service) healthyPlace(ctx context.Context, t *PlanTask) bool {
 	var moved bool
 	if t.tierChoice != nil && t.tierChoice.QuotaBlocked {
 		alt, moved = s.models().HealthyMachine(ctx, launcher, m.ID, func(alt Device) bool {
-			return s.models().TaskQuotaCheck(ctx, alt.ID, launcher, t.Model).Available && suitable(alt)
+			return s.models().TaskQuotaCheck(t.tierChoice.TaskQuotaContext(ctx), alt.ID, launcher, t.Model).Available && suitable(alt)
 		})
 		if moved {
 			note = s.models().QuotaMachineDetourNote(ctx, m, alt, t.tierChoice)
@@ -540,7 +540,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		checkFinalQuota = rerouted || tierPickRes.Tier.Launcher != t.Launcher || checkedModel != t.Model
 	}
 	if checkFinalQuota && t.Launcher != "" {
-		if block := s.models().TaskQuotaBlock(ctx, m.ID, t.Launcher, t.Model); block != nil {
+		if block := s.models().TaskQuotaBlock(tierPickRes.TaskQuotaContext(ctx), m.ID, t.Launcher, t.Model); block != nil {
 			return "", "", errors.New(block.QuotaNote)
 		}
 	}
@@ -615,7 +615,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	if err := s.checkRequestStart(ctx, *t); err != nil {
 		return "", "", err
 	}
-	if err := permconfirm.ValidateTaskPermissionStart(t.PermissionConfirmation, t.Readonly, t.Permission, m.ID, m.Engine, permissionWorkspace(*t), t.backendHost(), resolved, fit); err != nil {
+	if err := permconfirm.ValidateTaskPermissionStart(t.PermissionConfirmation, t.Readonly, t.Permission, t.Capability, m.ID, m.Engine, permissionWorkspace(*t), t.backendHost(), resolved, fit); err != nil {
 		return "", "", err
 	}
 	if t.ExecutionDecisionID != "" {
@@ -1105,8 +1105,9 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		}
 		break
 	}
-	finish := func(mid string, sess proto.Session) (string, string, error) {
+	finish := func(mid string, sess proto.Session, live bool) (string, string, error) {
 		t.NativePermission = sess.PermissionMode
+		resolved.Workdir = t.Cwd
 		resolved.DelegatedReadScopes = t.DelegatedReadScopes
 		resolved.Agent, resolved.ActualModel = cmp.Or(sess.Agent, resolved.Agent), sess.Model
 		t.Resolved = &resolved
@@ -1126,6 +1127,9 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 			meta.ParentKind, meta.ParentMachine, meta.ParentSession = todoCustodyParent(parent)
 		}
 		s.recordCustodyResolvedLaunch(ctx, mid, sess.SessionID, resolved, meta)
+		if err := s.checkStartedPermission(ctx, t, mid, sess, live); err != nil {
+			return mid, sess.SessionID, err
+		}
 		if ct, _ := params[proto.ParamContentTaint].(*proto.ContentTaint); ct.Active() {
 			s.autonomyEngine().SetSessionContentTaint(s.canonical(mid), sess.SessionID, ct, time.Now())
 		}
@@ -1164,7 +1168,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 				s.logf("task %s: workspace already holds late session %s/%s; adopting instead of failing", t.TodoID, rm, rsid)
 				sess, _ := s.session(context.WithoutCancel(ctx), rm, rsid)
 				sess.SessionID = rsid
-				return finish(rm, sess)
+				return finish(rm, sess, true)
 			}
 		}
 		if startResultUnknown(err) {
@@ -1181,7 +1185,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 								sess.SessionID = rsid
 								if !startfailure.SessionBelongsToOtherTodo(sess, t.TodoID, linked) {
 									s.logf("task %s: start.status(%s) confirmed session %s/%s; adopting", t.TodoID, opID, m.ID, rsid)
-									return finish(m.ID, sess)
+									return finish(m.ID, sess, true)
 								}
 							}
 						}
@@ -1200,7 +1204,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 					session, found := s.adoptStartedSession(lookup, m, s.models().StartLauncher(ctx, picked), t.Cwd, expectID, nil)
 					cancel()
 					if found {
-						return finish(m.ID, session)
+						return finish(m.ID, session, true)
 					}
 				}
 				return "", "", err
@@ -1210,7 +1214,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 			// once, with no failure receipt, retry or reroute (and no duplicate agent on another computer, #6540).
 			if sess, ok := s.adoptTaskStartSession(ctx, m, s.models().StartLauncher(ctx, picked), t.Cwd, expectID, knownIDs, t.TodoID); ok {
 				s.logf("task %s: start answered late on %s; adopted session %s from the machine's own list", t.TodoID, m.ID, sess.SessionID)
-				return finish(m.ID, sess)
+				return finish(m.ID, sess, true)
 			}
 			// Nothing found, and the link took the answer (it closed, or the machine is not reachable now): the
 			// node may not have had the start at all. Wait for the link to come back and look once more; still
@@ -1222,7 +1226,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 					// of time, so a retry never opens a second agent beside one still being built (#6540).
 					if sess, ok := s.adoptTaskStartSessionUntil(ctx, m, s.models().StartLauncher(ctx, picked), t.Cwd, expectID, knownIDs, startMayHaveArrived(err, sentAt), t.TodoID); ok {
 						s.logf("task %s: start's link dropped; adopted session %s on %s after it reconnected", t.TodoID, sess.SessionID, m.ID)
-						return finish(m.ID, sess)
+						return finish(m.ID, sess, true)
 					}
 				}
 				return "", "", startLinkLost{err: err, machine: m.Name, back: back}
@@ -1282,7 +1286,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		}
 		t.noteWhy(i18n.T(s.lang(ctx), "assistant-tasks.ultracode_skipped", i18n.Args{"reason": skipped}))
 	}
-	return finish(m.ID, res.Session)
+	return finish(m.ID, res.Session, false)
 }
 
 // taskStartAdoptWait bounds how long after an unanswered task start the hub asks the machine for the session its
@@ -1526,14 +1530,14 @@ func (s *Service) resolvePlanTask(ctx context.Context, t *PlanTask, draftFn func
 	if spawn, ok := ctx.Value(taskSpawnLaunchKey{}).(assistantwire.LaunchCallerInput); ok {
 		req.DraftFn, req.Caller, req.IgnorePresetPermission = launchadapt.DraftFromTaskSpawn, spawn, true
 	}
-	resolved, pick, err := s.models().ResolveLaunch(ctx, req)
+	resolved, pick, err := s.models().ResolveTaskPlacement(ctx, req)
 	if failed := models.HealthBlockedLauncher(err); failed != "" && t.canReroute() {
 		candidate := *t
 		candidate.Launcher = failed
 		if s.previewHealthPlacement(ctx, &candidate) {
 			req.Target = nil
 			req.Draft.Machine, req.Draft.Workdir = candidate.Machine, candidate.Cwd
-			resolved, pick, err = s.models().ResolveLaunch(ctx, req)
+			resolved, pick, err = s.models().ResolveTaskPlacement(ctx, req)
 			if err == nil {
 				t.Machine, t.Cwd, t.Why, t.Reroute, t.Placement, t.WorkspaceResolved = candidate.Machine, candidate.Cwd, candidate.Why, candidate.Reroute, candidate.Placement, candidate.WorkspaceResolved
 			}
@@ -1545,7 +1549,6 @@ func (s *Service) resolvePlanTask(ctx context.Context, t *PlanTask, draftFn func
 	if t.Resolved != nil && !t.Resolved.SameExplicitChoices(resolved) {
 		return assistantwire.ResolvedLaunchWire{}, pick, models.StartAgent{}, nil, errors.New("resolved launch drifted from explicit preflight choices")
 	}
-	pick = s.models().CheckResolvedTaskQuota(ctx, resolved, pick)
 	cp, params := resolved, map[string]any{}
 	t.Resolved = &cp
 	s.models().ApplyResolvedToParams(ctx, resolved, params)

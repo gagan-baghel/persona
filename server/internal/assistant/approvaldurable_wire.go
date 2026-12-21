@@ -122,21 +122,22 @@ func buildRepositoryAddDurable(machine, session, tool string, in repositorySaveR
 }
 
 type messageSendInput struct {
-	Channel        string                 `json:"channel"`
-	Target         string                 `json:"target"`
-	Text           string                 `json:"text"`
-	Mentions       []outboundtext.Mention `json:"mentions,omitempty"`
-	ReplyTo        string                 `json:"reply_to,omitempty"`
-	ReplyInThread  bool                   `json:"reply_in_thread,omitempty"`
-	SourceAccount  string                 `json:"source_account,omitempty"`
-	Key            string                 `json:"idempotency_key"`
-	MsgType        string                 `json:"msg_type,omitempty"`
-	SingleAsk      string                 `json:"single_ask,omitempty"`
-	SourceFacts    []string               `json:"source_facts,omitempty"`
-	PriorThreadRef string                 `json:"prior_thread_ref,omitempty"`
-	AllowLong      bool                   `json:"allow_long,omitempty"`
-	Purpose        string                 `json:"purpose,omitempty"`
-	Verbatim       bool                   `json:"verbatim,omitempty"`
+	Channel           string                 `json:"channel"`
+	Target            string                 `json:"target"`
+	Text              string                 `json:"text"`
+	Mentions          []outboundtext.Mention `json:"mentions,omitempty"`
+	ReplyTo           string                 `json:"reply_to,omitempty"`
+	ReplyInThread     bool                   `json:"reply_in_thread,omitempty"`
+	SourceAccount     string                 `json:"source_account,omitempty"`
+	Key               string                 `json:"idempotency_key"`
+	MsgType           string                 `json:"msg_type,omitempty"`
+	SingleAsk         string                 `json:"single_ask,omitempty"`
+	SourceFacts       []string               `json:"source_facts,omitempty"`
+	PriorThreadRef    string                 `json:"prior_thread_ref,omitempty"`
+	AllowLong         bool                   `json:"allow_long,omitempty"`
+	AllowTruncatedURL bool                   `json:"allow_truncated_url,omitempty"`
+	Purpose           string                 `json:"purpose,omitempty"`
+	Verbatim          bool                   `json:"verbatim,omitempty"`
 }
 
 type messageSendDurableMeta struct {

@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -57,6 +58,13 @@ func TestRelayFailureClassification(t *testing.T) {
 		{"the manager's pick is gone", errors.New("the picked model is gone"), FailureGone},
 		{"not_found", coded("not_found"), FailureGone},
 
+		{"input identity conflict", coded("message_identity_reused"), FailureRefused},
+		{"dismissed input", coded("input_dismissed"), FailureRefused},
+		{"store conflict", db.ErrMessageIdentityReused, FailureRefused},
+		{"wrapped store conflict", fmt.Errorf("receipt: %w", db.ErrMessageIdentityReused), FailureRefused},
+		{"legacy receipt", errors.New("message identity reused for different input"), FailureRefused},
+		{"legacy manager", &rpc.Error{Code: "internal", Message: "receipt: message identity reused for different input"}, FailureRefused},
+		{"ambiguous delivery", errors.Join(db.ErrMessageIdentityReused, rpc.ErrDropped), FailureInDoubt},
 		{"the manager's own refusal", errors.New("the model pick cannot be read"), FailureLocal},
 		{"the manager's own localized refusal", i18n.Err("external-adapter.scope_required"), FailureLocal},
 
@@ -336,5 +344,31 @@ func TestPermanentRPCError(t *testing.T) {
 		if code, perm := PermanentRPCError(tc.err); code != tc.wantCode || perm != tc.wantPerm {
 			t.Errorf("PermanentRPCError(%q) = (%q, %v), want (%q, %v)", tc.err, code, perm, tc.wantCode, tc.wantPerm)
 		}
+	}
+}
+
+func TestTaskResultModelRefusalPreservesUncertainty(t *testing.T) {
+	for _, tc := range []struct {
+		name, receipt                string
+		tried, doubted, queued, want bool
+	}{
+		{"confirmed refusal", "none", false, false, false, true},
+		{"previous attempt", "none", true, false, false, false},
+		{"previous doubt", "none", false, true, false, false},
+		{"logical input queue", "none", false, false, true, false},
+		{"missing receipt", "", false, false, false, false},
+		{"unknown receipt", "unknown", false, false, false, false},
+		{"positive receipt", "yes", false, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := &rpc.Error{Code: proto.CodeOrchestratorOverrideUnsupported, Message: "model mismatch"}
+			if tc.receipt != "" {
+				err.Data, _ = json.Marshal(map[string]string{"delivered": tc.receipt})
+			}
+			notTaken := SendNotTaken(err, classifyRelayTestError(err), err.Code, assistantwire.CodeMachineOffline)
+			if got := ReviewRefusalRetryable(err.Code, tc.tried, tc.doubted, tc.queued, notTaken); got != tc.want {
+				t.Fatalf("retryable = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

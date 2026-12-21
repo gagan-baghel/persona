@@ -799,7 +799,11 @@ func TestDistBudget(t *testing.T) {
 	// catalog's retry backoff lifted once the sign-in differs from the one a failed discovery started with (#35881,
 	// `integrations/antigravity/{src,lib}/models.{ts,js}` and `lib/runtime.js`), adds 604 B packed (main measured
 	// 554,114 B at 6792437212; 554,718 B with this change, exact measured size).
-	const budget = 554_718
+	// Binding Antigravity companion model catalog caching, live ACP fallback, and sign-out latching to
+	// verified OAuth credential stamps with monotonic flight supersession (`integrations/antigravity/lib/runtime.js`)
+	// adds 737 B packed (554,718 B -> 555,455 B, exact measured size).
+	// The Antigravity MCP receipt watcher fallback brings the measured packed size to 555,591 B on Linux (Go 1.27.1).
+	const budget = 555_591
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

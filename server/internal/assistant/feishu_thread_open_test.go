@@ -469,7 +469,7 @@ func TestTakenTopicLeavesNoTodoBehind(t *testing.T) {
 func TestThreadOpenStopsWhenSupervisionCannotBeStored(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
 	database := todoTestDB(t)
-	e := newThreadEnv(t, overrideDB(database, failingSupervisionStore{}))
+	e := newThreadEnv(t, overrideDB(database, &failingSupervisionStore{}))
 	cardsBefore := feedRefs(e.s, "m1", feedTask)
 	e.deliver(rootEvent("om_supervision_down", "发版"))
 	if got := todoCount(e.s); got != 0 {

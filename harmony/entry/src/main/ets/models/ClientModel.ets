@@ -184,6 +184,7 @@ import { bundleManager, common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { util } from '@kit.ArkTS';
 import { HubTransport, EndpointConfig, HttpFailure } from '../platform/HubTransport';
+import type { DebugMockHubLaunch } from '../platform/DebugMockHubLaunch';
 import { CredentialVault } from '../platform/CredentialVault';
 import { LocalStore } from '../platform/LocalStore';
 import { sessionRelations, SessionRelations, unavailableSessionSources } from './SessionRelations';
@@ -1841,7 +1842,7 @@ export class ClientModel {
     if (this.directoryParent) { this.directoryParent.publishDirectory(); return; }
     const sessions = new Map<string, ResourceRow>(), machines = new Map<string, ResourceRow>();
     const profiles = new Set<string>(this.profiles.map((profile: HubProfile) => profile.id));
-    if (this.demo) profiles.add(this.profile.id);
+    if (this.demo || this.profile.debugMock) profiles.add(this.profile.id);
     const views: ClientModel[] = [this]; for (const view of this.views.values()) views.push(view);
     for (const view of views) {
       if (view.retired || !profiles.has(view.profile.id) || this.forgettingProfiles.has(view.profile.id)) continue;
@@ -1862,8 +1863,12 @@ export class ClientModel {
   private refreshTask: Promise<void> | undefined;
   private refreshOwner: string = '';
   private vault: CredentialVault | undefined;
-  private local: LocalStore = new LocalStore();
-  private readonly offlineOutbox: OfflineOutboxQueue = new OfflineOutboxQueue(this.local);
+  private local: LocalStore;
+  private readonly offlineOutbox: OfflineOutboxQueue;
+  constructor(local: LocalStore = new LocalStore()) {
+    this.local = local;
+    this.offlineOutbox = new OfflineOutboxQueue(local);
+  }
   private context: common.UIAbilityContext | undefined;
   widgetMeetings: Object[] = [];
   widgetMeetingsScope: string = '';
@@ -2463,6 +2468,68 @@ export class ClientModel {
     });
   }
 
+  // A fresh window model keeps the mock out of the paired client's profile list, vault and background services.
+  private debugWindow: ClientModel | undefined;
+  windowModel(): ClientModel { return this.debugWindow || this; }
+
+  closeDebugMockHub(): void {
+    const previous = this.debugWindow;
+    if (!previous) return;
+    this.debugWindow = undefined;
+    previous.retired = true;
+    previous.closePendingRoute();
+    previous.repository?.close();
+    previous.background().catch(() => {}).finally(() => previous.local.close()).catch(() => {});
+    setClientLanguage(this.language);
+  }
+
+  connectDebugMockHub(context: common.UIAbilityContext, spec: DebugMockHubLaunch): ClientModel {
+    const config = new EndpointConfig(spec.url, '', spec.token, '');
+    config.debugLoopbackMock = true;
+    // HubTransport checks the installed bundle and endpoint independently of Want parsing.
+    const probe = new HubTransport(config);
+    this.closeDebugMockHub();
+    const model = new ClientModel(new LocalStore('mock-' + util.generateRandomUUID() + '.db', false));
+    this.debugWindow = model;
+    model.cancelPendingRoute = (): void => probe.close();
+    model.detached = true;
+    model.reconnectPaused = true;
+    model.section = 0;
+    model.appearance = spec.appearance ?? 0;
+    model.language = spec.language || 'default';
+    setClientLanguage(model.language);
+    model.openDebugMockHub(context, probe, spec).catch(() => {
+      if (!model.retired) { model.error = 'failed'; model.ready = true; }
+    });
+    return model;
+  }
+
+  private async openDebugMockHub(context: common.UIAbilityContext, probe: HubTransport, spec: DebugMockHubLaunch): Promise<void> {
+    const profile = new HubProfile('debug-mock-hub', 'Mock Hub', spec.url);
+    profile.debugMock = true;
+    try {
+      await this.local.open(context);
+      if (this.retired) { await this.local.close(); return; }
+      const roster = Wire.parse(await probe.request('/api/v1/managers'));
+      profile.manager = resolveManagerScope('', Wire.text(roster, 'default'),
+        Wire.rows(roster, 'managers').map((row: Record<string, Object>) => Wire.text(row, 'id')));
+    } finally { this.cancelPendingRoute = undefined; probe.close(); }
+    if (this.retired) return;
+    this.profile = profile;
+    this.rosterDefaultId = profile.manager;
+    this.activeUrl = profile.baseUrl;
+    const config = new EndpointConfig(profile.baseUrl, '', spec.token, '', profile.manager);
+    config.debugLoopbackMock = true;
+    const repo = new HubRepository(config, this.local);
+    this.repository = repo;
+    await repo.mutations?.load();
+    if (this.retired) return;
+    // Wait for hello capabilities before the normal Assistant destination opens and requests its feed.
+    const current = (): boolean => !this.retired && this.repository === repo;
+    await this.connectHubSocket(repo.transport, '', current, current, (error: Error): void => this.failure(error));
+    if (current()) this.ready = true;
+  }
+
   async initialize(context: common.UIAbilityContext): Promise<void> {
     const bootStart = Date.now();
     this.context = context;
@@ -2494,7 +2561,11 @@ export class ClientModel {
     this.style = storedPhoneInterfaceStyle(savedStyle);
     this.alerts = Wire.bool(preferences, 'alerts', true); this.language = Wire.text(preferences, 'language', 'default');
     if (!['default', 'en-US', 'zh-CN', 'ja-JP'].includes(this.language)) this.language = 'default';
-    i18n.System.setAppPreferredLanguage(this.language); initializeClientLanguage(this.language);
+    if (!this.debugWindow) {
+      try { i18n.System.setAppPreferredLanguage(this.language); }
+      catch (_) { /* Keep the saved in-app language even if the system rejects the preference. */ }
+      initializeClientLanguage(this.language);
+    }
     const saved = Wire.parse(phase.profilesRaw);
     this.profiles = Wire.rows(saved, 'profiles').map((item: Record<string, Object>) => {
       const profile = new HubProfile(Wire.text(item, 'id'), Wire.text(item, 'name'), Wire.text(item, 'baseUrl'));
@@ -3472,7 +3543,9 @@ export class ClientModel {
       if (type === 'hello') {
         this.helloGeneration = -1;
         const hubId = Wire.text(data, 'hub_id');
-        if (hubId && hubId !== this.profile.hubId) { this.repository?.close(); this.error = 'identity_changed'; return; }
+        // Only the ephemeral window learns its identity from the first hello, never a paired profile.
+        const expectedHub = this.profile.debugMock ? this.helloHub || hubId : this.profile.hubId;
+        if (hubId && hubId !== expectedHub) { this.repository?.close(); this.error = 'identity_changed'; return; }
         const helloCompat = evaluateHubCompat({
           protocol: Wire.has(data, 'protocol') ? Wire.number(data, 'protocol', 0) : undefined,
           min_client_protocol: Wire.has(data, 'min_client_protocol') ? Wire.number(data, 'min_client_protocol', 0) : undefined,
@@ -3482,7 +3555,7 @@ export class ClientModel {
           this.applyHubCompatRejection(helloCompat);
           return;
         }
-        if (hubId && hubId === this.profile.hubId) {
+        if (hubId && hubId === expectedHub) {
           this.helloHub = hubId; this.helloScope = this.scope(); this.helloGeneration = this.generation;
           this.helloVersion = Wire.text(data, 'server_version'); this.helloFeatures = Wire.strings(data, 'features');
         }
@@ -3493,7 +3566,7 @@ export class ClientModel {
         if (Object.keys(data).every((key: string) => ['type', 'manager', 'sidebar', 'event_seq'].includes(key))) return;
       }
       this.workspace?.onEvent(data);
-      if (type === 'tool_call') this.deviceEvent?.(payload);
+      if (type === 'tool_call' && !this.profile.debugMock) this.deviceEvent?.(payload);
       if ((type === 'urgent_call' || type === 'live_calls' ||
         (type === 'conversation_deleted' && (!Wire.text(data, 'manager') || Wire.text(data, 'manager') === this.profile.manager))) &&
         !this.detached) this.callEvent?.(type, data);
