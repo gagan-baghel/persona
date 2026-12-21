@@ -23,6 +23,30 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func registerAskCard(t *testing.T, s *assistant.Service, hub *stopGateHub, ix proto.Interaction) func() {
+	t.Helper()
+	ready := make(chan struct{})
+	var once sync.Once
+	hub.hookMu.Lock()
+	prev := hub.onTell
+	hub.onTell = func(event string, params any) {
+		if event == assistantwire.EventFleetInteraction {
+			if fi, ok := params.(assistantwire.FleetInteraction); ok && fi.Interaction.ID == ix.ID {
+				once.Do(func() { close(ready) })
+			}
+		}
+		if prev != nil {
+			prev(event, params)
+		}
+	}
+	hub.hookMu.Unlock()
+	askCtx, cancelAsk := context.WithCancel(t.Context())
+	t.Cleanup(cancelAsk)
+	go func() { _, _ = s.AskCard(askCtx, ix) }()
+	waitChan(t, "AskCard registered "+ix.ID, 5*time.Second, ready)
+	return cancelAsk
+}
+
 func feishuReadyStatusJSON() json.RawMessage {
 	raw, _ := json.Marshal(assistantwire.FeishuStatus{
 		Ready:    true,
@@ -99,10 +123,9 @@ func TestManagerStopDisarmsReportTimersAndCancelsPostReportAsks(t *testing.T) {
 		}, nil)
 		stopMgr, stopped, _ := startBusHubRun(t, s1, helloHub(t))
 
-		// Put ix into s1's live fleet interactions via AskCard so taskWaits returns true, and trigger taskReport.
-		askCtx, cancelAsk := context.WithCancel(t.Context())
+		// Put ix into s1's live fleet interactions via AskCard and wait for registration so taskWaits is deterministic.
+		cancelAsk := registerAskCard(t, s1, hub, ix)
 		defer cancelAsk()
-		go func() { _, _ = s1.AskCard(askCtx, ix) }()
 		waitRow := rr5Codex("01a27901-rpt-a", "box", "Parent", proto.StatusIdle, proto.StateNeedsYou, time.Now().UTC(), 15)
 		waitRow.PendingInteractions = 1
 		hub.setSessions("box", waitRow)
@@ -187,9 +210,8 @@ func TestManagerStopDisarmsReportTimersAndCancelsPostReportAsks(t *testing.T) {
 		}, nil)
 		stopMgr, stopped, _ := startBusHubRun(t, s1, helloHub(t))
 
-		askCtx, cancelAsk := context.WithCancel(t.Context())
+		cancelAsk := registerAskCard(t, s1, hub, ix)
 		defer cancelAsk()
-		go func() { _, _ = s1.AskCard(askCtx, ix) }()
 		waitRow := rr5Codex("01a27901-rpt-b", "box", "Parent", proto.StatusIdle, proto.StateNeedsYou, time.Now().UTC(), 15)
 		waitRow.PendingInteractions = 1
 		hub.setSessions("box", waitRow)
@@ -682,9 +704,8 @@ func TestWriterLeaseFenceCancelsTaskSupervisionModelNodeAndCardCalls(t *testing.
 		Kind: "question", Questions: []proto.Question{{Question: "Confirm?", Options: []proto.QuestionOption{{Label: "Yes"}}}},
 		CreatedAt: time.Now().UTC(),
 	}
-	askCtx, cancelAsk := context.WithCancel(t.Context())
+	cancelAsk := registerAskCard(t, s1, hub, cardIx)
 	defer cancelAsk()
-	go func() { _, _ = s1.AskCard(askCtx, cardIx) }()
 	s1.InteractionRaised(t.Context(), assistant.InteractionRaised{Interaction: cardIx})
 	s1.InteractionAnnounced(t.Context(), assistant.InteractionAnnounced{Interaction: cardIx})
 	if pollUntil(120*time.Millisecond, func() bool { return postFenceCards.Load() > 0 }) {
