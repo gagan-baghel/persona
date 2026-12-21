@@ -710,7 +710,9 @@ engine: the same pick, the same message that carries it out, the same time bound
   binding and its record's pane go, so its row does not show the Codex and a message to it is not typed into it), no
   other thread is guessed for the pane, and the node looks for the thread for five more minutes (`watchLateCodex`):
   once it shows, it is bound to the pane and takes the conversation; a pane back at its shell ends the look. Meanwhile
-  the session switched away from is listed with the switch (`pending_switch`), though it is dropped: the thread may
+  the session switched away from is listed with the switch (`pending_switch`), though it is dropped, however long ago it
+  was picked and with a row of its own when nothing else lists it (an Antigravity pane's); a record the thread writes
+  is held for the next connection's Node, as a switch's are (`switch_share.go`): the thread may
   still make a session under an id of its own, which a manager tells a visitor's start from (docs/assistant/assistant.md,
   "Guest conversations"). A start whose codex-start file was never claimed withdraws it (so a line the shell runs late
   finds nothing) and falls back as before.

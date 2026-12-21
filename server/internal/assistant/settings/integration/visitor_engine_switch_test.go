@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -36,6 +37,19 @@ func (w *visitorWorld) whole(whole bool) {
 	w.hub.fleetTestHub.mu.Lock()
 	defer w.hub.fleetTestHub.mu.Unlock()
 	w.hub.whole["server"] = whole
+}
+
+// aged makes the owner's starts larkx's book holds as under way sent ago, as the manager reads them once it restarts.
+func (w *visitorWorld) aged(ago time.Duration) {
+	var b map[string]any
+	_, err := w.db.Setting(w.t.Context(), "assistant.larkx_dm_owner_starts", &b)
+	must(w.t, err)
+	for _, o := range b["owners"].(map[string]any) {
+		o.(map[string]any)["at"] = time.Now().Add(-ago)
+	}
+	must(w.t, w.db.PutSetting(w.t.Context(), "assistant.larkx_dm_owner_starts", b))
+	w.bus, w.devices = nil, nil
+	w.restart(w.db)
 }
 
 // The owner's message carrying out the engine switch they picked for their Agent makes the other engine's session under
@@ -122,6 +136,40 @@ func TestVisitorStartsWhileAComputersListIsNotWhole(t *testing.T) {
 				t.Errorf("a visitor's start while server's list was not whole: sent %d, stopped %v: %s", len(w.hub.agentStarts())-starts, w.stoppedNow(), out)
 			}
 			w.whole(true)
+			w.hub.list("server", w.switchedFrom(id, w.ownAgent))
+			w.ownersApp(id, out, sentBefore)
+		})
+	}
+}
+
+// The message carrying out the owner's switch to the other engine may make its session up to thirteen minutes after it
+// is sent: the hub waits up to eight for it, then the node looks five more for a Codex thread that did not show in time.
+// Its start stays under way for fifteen, though an older node lists no switch meanwhile; past that, a node lists the
+// switch while it looks, however long ago it was picked. A visitor's start answered under that thread's id is stopped
+// and refused either way; nothing of it is theirs, and the owner's keeps mail_list, also after a restart.
+func TestVisitorStartsAnsweredWhileAnOwnersSwitchIsLookedForLate(t *testing.T) {
+	for _, listed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "an older node", true: "a node listing its look"}[listed], func(t *testing.T) {
+			w := newVisitorWorld(t)
+			var forks assistantwire.AgentForksResult
+			must(t, w.overBus().Call(t.Context(), assistantwire.MethodAgentForks, map[string]any{"machine_id": "server", "session_id": w.ownAgent,
+				"start": "switch-late"}, &forks))
+			if !forks.Forks {
+				t.Fatalf("the owner's %q may not be switched", w.ownAgent)
+			}
+			w.aged(map[bool]time.Duration{false: 10*time.Minute + 10*time.Second, true: 16 * time.Minute}[listed])
+			if listed {
+				w.relist(w.ownAgent, &proto.PendingSwitch{Launcher: "codex", Agent: "codex", At: w.at.Add(-25 * time.Hour)})
+			}
+			const id = "owner-late-codex"
+			sentBefore := w.sentNow()
+			w.answersUnder(id)
+			out, refused := w.on("full session", w.full, true).Call("agent_start", `{"machine":"server","cwd":"/home/u/work/sw","prompt":"build it"}`)
+			w.answersUnder("")
+			if !refused || !slices.Contains(w.stoppedNow(), id) || !strings.Contains(out, "had not answered yet") {
+				t.Errorf("a visitor's start answered under the owner's late Codex thread: stopped %v: %s", w.stoppedNow(), out)
+			}
+			w.relist(w.ownAgent, nil)
 			w.hub.list("server", w.switchedFrom(id, w.ownAgent))
 			w.ownersApp(id, out, sentBefore)
 		})

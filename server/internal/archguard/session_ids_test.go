@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Every way a session comes to be under a new id is guarded (#33523). A private-DM visitor's start answered under an id
@@ -288,4 +289,73 @@ func nodeIDMakers(t *testing.T, dir string) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// An owner's start whose answer names no session (the message carrying out a switch to the other engine) is under way
+// for ownerStartingFor (larkxdm/visitor_starts.go), longer than such a message's session may take to show: the hub's
+// wait for it (switchSendWait, hub/clientop/send.go) or the node's checks and carry (switchProbeWait,
+// engineSwitchBudget), whichever is longer, then the node's look for a late Codex thread (lateCodexWait), with two
+// minutes for the list to catch up. A node lists the switch all that while, but an older one does not (#33523).
+func TestAnOwnersSwitchIsUnderWayWhileItsSessionMayCome(t *testing.T) {
+	longest := max(duration(t, "hub/clientop", "switchSendWait"), duration(t, "node", "switchProbeWait")+duration(t, "node", "engineSwitchBudget")) +
+		duration(t, "node", "lateCodexWait")
+	if under := duration(t, "assistant/larkxdm", "ownerStartingFor"); under < longest+2*time.Minute {
+		t.Errorf("ownerStartingFor is %v, but a switch's session may show up to %v after its message is sent", under, longest)
+	}
+}
+
+// duration is the time.Duration constant or variable name of the package in dir (under server/internal), as its
+// declaration spells it: numbers, time's units and the package's others, added, subtracted and multiplied.
+func duration(t *testing.T, dir, name string) time.Duration {
+	t.Helper()
+	decls := map[string]ast.Expr{}
+	for _, path := range nonTestGoFiles(t, filepath.Join("..", dir)) {
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range file.Decls {
+			if g, ok := d.(*ast.GenDecl); ok && (g.Tok == token.CONST || g.Tok == token.VAR) {
+				for _, spec := range g.Specs {
+					v := spec.(*ast.ValueSpec)
+					for i, n := range v.Names {
+						if i < len(v.Values) {
+							decls[n.Name] = v.Values[i]
+						}
+					}
+				}
+			}
+		}
+	}
+	units := map[string]time.Duration{"Nanosecond": time.Nanosecond, "Microsecond": time.Microsecond, "Millisecond": time.Millisecond,
+		"Second": time.Second, "Minute": time.Minute, "Hour": time.Hour}
+	var eval func(ast.Expr) (time.Duration, bool)
+	eval = func(e ast.Expr) (time.Duration, bool) {
+		switch e := e.(type) {
+		case *ast.BasicLit:
+			n, err := strconv.ParseInt(e.Value, 0, 64)
+			return time.Duration(n), e.Kind == token.INT && err == nil
+		case *ast.ParenExpr:
+			return eval(e.X)
+		case *ast.SelectorExpr:
+			unit, ok := units[e.Sel.Name]
+			x, isIdent := e.X.(*ast.Ident)
+			return unit, ok && isIdent && x.Name == "time"
+		case *ast.Ident:
+			if d, ok := decls[e.Name]; ok {
+				return eval(d)
+			}
+		case *ast.BinaryExpr:
+			x, okX := eval(e.X)
+			y, okY := eval(e.Y)
+			got, ok := map[token.Token]time.Duration{token.ADD: x + y, token.SUB: x - y, token.MUL: x * y}[e.Op]
+			return got, ok && okX && okY
+		}
+		return 0, false
+	}
+	d, ok := eval(&ast.Ident{Name: name})
+	if !ok {
+		t.Fatalf("internal/%s declares no duration %s that reads plainly", dir, name)
+	}
+	return d
 }

@@ -64,8 +64,9 @@ const ownerLost = "\x00lost"
 
 // givenFor is how long the id the hub gives a start (anyone's), or one any start is answered under, names that start:
 // until its own records hold it. ownerStartingFor is how long an owner's start whose answer is never heard of is taken
-// for one under way: the longest a start waits for its computer.
-const givenFor, ownerStartingFor = 30 * time.Minute, 10 * time.Minute
+// for one under way: the longest a start waits for its computer, and a message carrying out an engine switch may take
+// to make its session (the hub's wait for it, then the node's look for a late Codex thread; archguard holds it so).
+const givenFor, ownerStartingFor = 30 * time.Minute, 15 * time.Minute
 
 // readOwners reads the owner's book into b once (b.mu held; with no store there is none), keeping what was noted while
 // it could not be read.

@@ -955,10 +955,11 @@ func (n *Node) decorateIn(s *proto.Session, pass *codexListPass) {
 	if hasState && !flight {
 		ps = st.PendingSwitch
 	}
+	late := n.switches().lateOf(s.SessionID) // its thread looked for still: under way, as old as it is, until the look ends
 	if ps == nil {
-		ps = cmp.Or(n.unrecordedSwitch(s.SessionID), n.switches().lateOf(s.SessionID))
+		ps = cmp.Or(n.unrecordedSwitch(s.SessionID), late)
 	}
-	if ps != nil && !flight && !n.switches().busy(s.SessionID) && time.Since(ps.At) > switchMaxAge {
+	if ps != nil && !flight && late == nil && !n.switches().busy(s.SessionID) && time.Since(ps.At) > switchMaxAge {
 		ps = nil // dropped by the next message that would carry it out: not shown as waiting meanwhile
 	}
 	var model *proto.QueuedModel

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -556,16 +557,31 @@ func TestSwitchShareKeepsTheRecordOfTheSessionAnEngineSwitchStarts(t *testing.T)
 }
 
 // A switch under way is listed as one until it ends, however long before its message it was picked: its row and the
-// session's own still show it once switchMaxAge passes while the other engine starts (#33523).
+// session's own still show it once switchMaxAge passes while the other engine starts, or while the thread of a Codex it
+// started is looked for late (watchLateCodex), its own row then when nothing else lists the session (its pane is no
+// longer the session's). The thread's record, naming the session's stretch (an Antigravity pane's by its
+// conversation), is a switch's, kept for the next connection's Node (#33523).
 func TestASwitchUnderWayIsListedPastItsAge(t *testing.T) {
-	n, _ := testNode(t)
 	ps := proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now().Add(-switchMaxAge - time.Second)}
-	n.putPendingSwitch(sidA, &ps)
-	n.switches().begin(sidA, proto.Session{SessionID: sidA, Starting: true, SessionPending: &proto.SessionPending{PendingSwitch: &ps}})
-	defer n.switches().end(sidA)
-	for _, s := range append(n.switches().listed(map[string]bool{}), proto.Session{SessionID: sidA}) {
-		if n.decorate(&s); s.PendingSwitchValue() == nil {
-			t.Errorf("a switch under way past switchMaxAge is not listed: %+v", s)
+	for _, late := range []bool{false, true} {
+		n, _ := testNode(t)
+		row, leg := proto.Session{SessionID: sidA, Starting: !late, SessionPending: &proto.SessionPending{PendingSwitch: &ps}}, sidA
+		if late {
+			leg = "agy-c1"
+			defer n.switches().looking(row, leg)()
+		} else {
+			n.putPendingSwitch(sidA, &ps)
+			n.switches().begin(sidA, row)
+			defer n.switches().end(sidA)
+		}
+		listed := slices.DeleteFunc(n.sessionList(t.Context(), false), func(s proto.Session) bool { return s.SessionID != sidA })
+		for _, s := range append(listed, proto.Session{SessionID: sidA}) {
+			if n.decorate(&s); len(listed) != 1 || s.PendingSwitchValue() == nil {
+				t.Errorf("a switch under way (late %v) past switchMaxAge is not listed (%d rows): %+v", late, len(listed), s)
+			}
+		}
+		if !n.switches().keep(n, switchedThread, sessionState{EngineHistory: []proto.EngineLeg{{SessionID: leg, Agent: "claude"}}}) {
+			t.Errorf("the record of the thread a switch (late %v) made is not kept", late)
 		}
 	}
 }
