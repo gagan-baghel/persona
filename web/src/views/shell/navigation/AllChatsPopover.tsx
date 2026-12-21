@@ -1,29 +1,29 @@
 // Every Persona chat in a panel beside the sidebar (Persona chats › All Persona chats): search them, pick one and go,
 // while the chat on the main screen and the sidebar stay as they are. The full page (tags, archiving, many at once) is
 // the link at the panel's foot, and a ⌘ / Ctrl click on the sidebar row still opens it. Loaded on the first open.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+// Each chat is the sidebar's own row (SessionRow, #38161), so a draft, a count, what opened it, its computer and its
+// time read here as they do there, by the same display preferences; the panel adds only its list box around them.
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../../i18n";
 import { useCloseOnBack } from "../../../lib/back-close";
-import { autoOrigin, matchesOrigin, PRIMARY_ORIGIN_FILTERS, primaryOriginLabel, type OriginFilter, type TaskChatFallback } from "../../../lib/conversation-origins";
+import { matchesOrigin, PRIMARY_ORIGIN_FILTERS, primaryOriginLabel, type OriginFilter, type TaskChatFallback } from "../../../lib/conversation-origins";
 import { useTaskChatFallback } from "../../../lib/task-chat-origins";
 import { conversationPinsOrthogonal, resolveSidebarPinnedConversations } from "../../../lib/assistant-conversation-pins";
 import { conversationTitle, groupByDay } from "../../../lib/conversations";
 import { sidebarLeaders } from "../../sidebar-persona-order";
-import { activityOf, shortTime } from "../../../lib/format";
-import { executionMachineId, isSwitchedMachine, machineWithHub } from "../../../lib/mesh";
+import { directionHint, type LeaderCounts } from "../../../lib/direction-names";
 import { href, navigate, type Route } from "../../../lib/router";
 import { composing } from "../../../lib/send-history";
 import { useStore } from "../../../lib/store";
 import type { Session } from "../../../lib/types";
 import { cx, IconButton, useExit } from "../../../ui/atoms";
-import { OriginMark } from "../../../ui/ChannelMark";
 import { Icon } from "../../../ui/icons";
 import { Chip } from "../../inbox/InboxParts";
-import { conversationMachineProps, renderConversationRowDecorations, useConversationRowDisplay } from "./ConversationRowDecorations";
+import type { GoFn, RegFn } from "../../SidebarParts";
+import { SessionRow } from "./SidebarRows";
 import { useEscapeClose } from "../../../ui/overlay";
 import { SEARCH_FOCUS } from "../../../ui/SearchField";
-import { StatusMark } from "../../../ui/StatusMark";
 import { usePopoverPointerLeave } from "../../assistant/usePopoverPointerLeave";
 import { currentMacTitlebarInset } from "../../../lib/mac-chrome";
 
@@ -35,8 +35,11 @@ const NO_CHATS: Session[] = [];
 const ENTER = "pop-in 180ms var(--ease-out-strong) both";
 const OUT_MS = 140;
 const OUT: Keyframe[] = [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(-2px) scale(0.96)" }];
+// the sidebar's keyboard walk and hover card are the sidebar's: its rows here take part in neither
+const NO_REG: RegFn = () => () => {};
+const NO_HOVER = () => {};
 
-export function AllChatsPopover({ open, onClose, anchor, chats, background, taskChats, activeKey, routeOf, originFilters = false, closeOnPointerLeave = false, openedByKeyboard = false, initialPointerOutside = false }: {
+export function AllChatsPopover({ open, onClose, anchor, chats, background, taskChats, counts, activeKey, routeOf, originFilters = false, closeOnPointerLeave = false, openedByKeyboard = false, initialPointerOutside = false }: {
   open: boolean;
   onClose: () => void;
   /** The sidebar row it opens from: the panel sits right of the sidebar, level with it. */
@@ -45,6 +48,8 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, task
   background?: string;
   /** Older-hub scheduled-task fallback when `Session.origin` is absent (#25038). */
   taskChats?: TaskChatFallback;
+  /** The sidebar's per-chat counts (what waits on you, what runs under it), for the same hint at a row's end. */
+  counts?: ReadonlyMap<string, LeaderCounts>;
   /** The sidebar's open row (`j:<session id>` for a chat), drawn lit. */
   activeKey: string;
   routeOf: (s: Session) => Route;
@@ -58,9 +63,7 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, task
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  const machines = useStore((st) => st.machines);
   const assistant = useStore((st) => st.assistant);
-  const assistantMachine = assistant?.machine_id;
   const effectiveBackground = background ?? assistant?.background_supervisor;
   const fallbackTaskChats = useTaskChatFallback(open && !taskChats ? chats : NO_CHATS, assistant?.main, effectiveBackground);
   const resolvedTaskChats = taskChats ?? fallbackTaskChats;
@@ -71,7 +74,6 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, task
   const [at, setAt] = useState(0);
   const [place, setPlace] = useState<{ left: number; top: number; maxHeight: number; origin: string } | null>(null);
   const orthogonal = conversationPinsOrthogonal(assistant);
-  const rowDisplay = useConversationRowDisplay();
   const leaderIds = useMemo(() => sidebarLeaders(assistant), [assistant]);
   const leaderSet = useMemo(() => new Set(leaderIds), [leaderIds]);
   const hasDirections = useMemo(() => chats.some((s) => leaderSet.has(s.session_id)), [chats, leaderSet]);
@@ -118,6 +120,19 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, task
     return out;
   }, [chats, query, originFilters, filter, effectiveBackground, resolvedTaskChats, assistant, orthogonal, directionsOnly, leaderIds, leaderSet]);
   const flat = useMemo(() => groups.flatMap((g) => g.items), [groups]);
+  // a row's link opens its chat and closes the panel (a ⌘ / Ctrl / Shift click is the browser's); the pointer on a row
+  // selects it, found by its key. Both stay the same between renders, so moving the selection redraws two rows.
+  const goRow = useCallback<GoFn>((to) => (e) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+    e.preventDefault();
+    navigate(to);
+    onClose();
+  }, [onClose]);
+  const indexOfKey = useMemo(() => new Map(flat.map((s, i) => [`j:${s.session_id}`, i])), [flat]);
+  const hoverRow = useCallback((k: string) => {
+    const i = indexOfKey.get(k);
+    if (i !== undefined) setAt(i);
+  }, [indexOfKey]);
 
   useLayoutEffect(() => {
     if (!open || !anchor) return;
@@ -249,39 +264,31 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, task
             <div className="px-2 pt-2 pb-1 text-label font-semibold text-ink-3">{g.title}</div>
             {g.items.map((s) => {
               index++;
-              const i = index;
-              const current = activeKey === `j:${s.session_id}`;
-              // the same marks the sidebar row beside it carries (#25035): its state, and what opened it. The row stays
-              // one line, so a scheduled task's clock mark and the time say what the phone's second line says.
-              const st = activityOf(s);
-              const origin = autoOrigin(s, effectiveBackground, resolvedTaskChats);
-              const computer = isSwitchedMachine(s, assistantMachine) ? machineWithHub(executionMachineId(s), machines) : undefined;
+              const id = s.session_id;
+              const hint = counts ? directionHint(counts.get(id), t) || undefined : undefined;
               return (
-                <a
-                  key={s.session_id}
-                  role="option"
-                  aria-selected={i === at}
-                  aria-current={current ? "page" : undefined}
-                  href={href(routeOf(s))}
-                  onClick={(e) => {
-                    if (e.metaKey || e.ctrlKey || e.shiftKey) return;
-                    e.preventDefault();
-                    go(s);
-                  }}
-                  onMouseMove={() => setAt(i)}
-                  className={cx("flex h-8 items-center gap-2 rounded-[7px] px-2 text-meta", current ? "bg-hover-2 font-medium text-ink" : i === at ? "bg-hover text-ink" : "text-ink")}
-                >
-                  {/* the state in the sidebar row's place, read down the left edge: working, unread or needing you draws
-                      its mark, everything else the grey dot, so every title starts in the same column */}
-                  <span className="flex size-3.5 shrink-0 items-center justify-center">
-                    <StatusMark state={st === "working" || st === "unread" || st === "needs_you" ? st : "idle"} />
-                  </span>
-                  <span className={cx("min-w-0 flex-1 truncate", st === "needs_you" || st === "unread" ? "font-medium" : undefined)}>{conversationTitle(s)}</span>
-                  {renderConversationRowDecorations({ rowDisplay, isDirection: orthogonal && leaderSet.has(s.session_id) })}
-                  {origin && <OriginMark origin={origin} size={16} session={s} />}
-                  {computer !== undefined && <span {...conversationMachineProps(s, computer)}>{computer}</span>}
-                  <span className="shrink-0 text-submeta text-ink-3 tabular-nums">{shortTime(s.updated_at)}</span>
-                </a>
+                <SessionRow
+                  key={id}
+                  s={s}
+                  k={`j:${id}`}
+                  reg={NO_REG}
+                  hover={NO_HOVER}
+                  active={activeKey === `j:${id}`}
+                  to={routeOf(s)}
+                  go={goRow}
+                  label={conversationTitle(s)}
+                  showState={false}
+                  isDirection={orthogonal && leaderSet.has(id)}
+                  hint={hint}
+                  hintFull
+                  keepTrailing={Boolean(hint)}
+                  workingMark={counts?.get(id)?.running}
+                  noNativeDrag
+                  background={effectiveBackground}
+                  taskChats={resolvedTaskChats}
+                  optionSelected={index === at}
+                  onOptionHover={hoverRow}
+                />
               );
             })}
           </div>

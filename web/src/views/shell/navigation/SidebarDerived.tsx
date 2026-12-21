@@ -1063,6 +1063,7 @@ export function SidebarDerived({ route, onSearch, onNewAgent, onNavigate, worksp
           chats={listedChats}
           background={background}
           taskChats={taskChats}
+          counts={counts}
           activeKey={activeKey}
           routeOf={chatRoute}
           originFilters

@@ -42,6 +42,7 @@ import type { AssistantInfo, Interaction, Machine, Session } from "../../../lib/
 import { AgentMark, SessionMark } from "../../../ui/AgentMark";
 import { CARD_OUT, EASE, EXIT_MS, IconButton, Kbd, toast, useExit } from "../../../ui/atoms";
 import { StatusMark } from "../../../ui/StatusMark";
+import { DraftLineOr } from "../../../ui/RowLine";
 import { Icon } from "../../../ui/icons";
 import { useEscapeClose, useModalFocus } from "../../../ui/overlay";
 import { useCloseOnBack } from "../../../lib/back-close";
@@ -1275,6 +1276,10 @@ function PaletteView({
                     <span className={ROW_DETAIL} data-said>
                       {(found.marks?.(h.said.snippet, h.said.ranges, phone ? "phone" : "wide") ?? [[h.said.snippet, false] as [string, boolean]]).map(([words, match], k) => (match ? <mark key={k} className="rounded-[3px] bg-accent-tint text-ink">{words}</mark> : <span key={k}>{words}</span>))}
                     </span>
+                  ) : h.assistant ? (
+                    // a Persona chat with words left unsent in its box says so in place of its last message, as its
+                    // sidebar row does (#38161)
+                    <DraftLineOr s={h.s} className={ROW_DETAIL}><span className={ROW_DETAIL}>{meta}</span></DraftLineOr>
                   ) : (
                     <span className={ROW_DETAIL}>{meta}</span>
                   )}

@@ -721,9 +721,9 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
       ],
     }], { includePhase8: true }));
     checkBadge(true);
+    // All Chats draws the sidebar's own row (#38161): the marks hidden on conversation rows are hidden there too
     expect(host.querySelector("[data-execution-machine], [data-origin-mark]")).toBeNull();
-    expect(option().querySelector("[data-execution-machine]")?.textContent).toBe("Studio Mac");
-    expect(option().querySelector("[data-origin-mark]")).not.toBeNull();
+    expect(option().querySelector("[data-execution-machine], [data-origin-mark]")).toBeNull();
     expect(option().querySelector("[data-direction-indicator]")?.className).not.toContain("group-hover");
   });
 

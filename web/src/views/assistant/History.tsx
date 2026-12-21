@@ -28,6 +28,7 @@ const LazyDirectionAssignmentDialog = lazyDialog(() => import("../DirectionAssig
 import { GroupCount } from "../SidebarSection";
 import { Button, Collapse, copyText, cx, Dialog, IconButton, Loading, Menu, StatePill, toast, useMenu, useNow, type MenuItem } from "../../ui/atoms";
 import { InfoTip } from "../../ui/InfoTip";
+import { DraftLineOr } from "../../ui/RowLine";
 import { Icon } from "../../ui/icons";
 import { arrange, conversationTitle, filterConversations, hasTopicsNeedsAction, inUseTags, mergeConversations, normalizeTags, splitTitle, withTag, withTopicsNeedsAction, TAG_MAX_LENGTH, TAGS_MAX, type Conversation } from "./conversations";
 import { Empty, inputClass, SectionTitle } from "./parts";
@@ -666,7 +667,8 @@ function ConvRow({ s, main, now, said, fit, order, taskChats, onRename, onArchiv
               {markParts(said.snippet, said.ranges, fit).map(([words, match], k) => (match ? <mark key={k} className="rounded-[3px] bg-accent-tint text-ink">{words}</mark> : <span key={k}>{words}</span>))}
             </span>
           ) : (
-            last && <span className={ROW_LINE}>{last}</span>
+            // words left unsent in its box take its last message's place, as on its sidebar row (#38161)
+            <DraftLineOr s={s} className={ROW_LINE}>{last && <span className={ROW_LINE}>{last}</span>}</DraftLineOr>
           )}
           {(topicsNeedsAction > 0 || (s.tags && s.tags.length > 0)) && (
             <span className="mt-1 flex flex-wrap items-center gap-1">

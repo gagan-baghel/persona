@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../../i18n";
 import { buildTaskChatFallback } from "../../lib/conversation-origins";
+import { onDraftEvent } from "../../lib/drafts";
 import { DEFAULT_ROW_DISPLAY, resetSidebarRowDisplay, setSidebarRowDisplayOption } from "../../lib/sidebar-display";
 import { getState } from "../../lib/store";
 import type { Session } from "../../lib/types";
@@ -109,6 +110,68 @@ describe("All Persona chats beside the sidebar", () => {
     expect([...rows].map((r) => r.querySelector(".status-mark")?.getAttribute("data-state"))).toEqual(["idle", "unread", "idle"]);
     // the origin mark on the ones Persona opened by itself, none on the user's own
     expect([...rows].map((r) => r.querySelector("[data-origin-mark]")?.getAttribute("data-origin-mark"))).toEqual(["lark_agent", "task", undefined]);
+  });
+
+  it("says a draft left in a chat's box under its title, as the sidebar row does, and not while that box is open (#38161)", () => {
+    localStorage.setItem("draft:m1/a", "先跑一遍测试\n\n再看  覆盖率");
+    localStorage.setItem("draft:m1/b", "回头再看");
+    // b's box is on screen (you are in it): its row says nothing, as in the sidebar
+    const stop = onDraftEvent("m1/b", () => {});
+    try {
+      draw(true, vi.fn(), [
+        chat("a", "补齐网络层的单元测试", { last_text: "上次的回答", updated_at: "2026-12-01T10:03:00Z" }),
+        chat("b", "整理发布说明", { updated_at: "2026-12-01T10:02:00Z" }),
+        chat("c", "晨间简报", { updated_at: "2026-12-01T10:01:00Z" }),
+      ]);
+      const rows = options();
+      expect(rows[0].querySelector("[data-draft]")?.textContent).toBe("草稿：先跑一遍测试 再看 覆盖率");
+      expect(rows[0].querySelector("[data-draft] .text-status-needs-ink")?.textContent).toBe("草稿：");
+      expect(rows[1].querySelector("[data-draft]")).toBeNull();
+      expect(rows[2].querySelector("[data-draft]")).toBeNull();
+    } finally {
+      stop();
+      localStorage.removeItem("draft:m1/a");
+      localStorage.removeItem("draft:m1/b");
+    }
+  });
+
+  it("is the sidebar's own row: its time by the one time rule, and the count of what waits on you (#38161)", () => {
+    draw(true, vi.fn(), [
+      chat("a", "群里的需求", { pending_interactions: 2, updated_at: "2026-12-01T10:03:00Z" }),
+      chat("b", "晨间简报", { updated_at: "2026-12-01T10:02:00Z" }),
+    ]);
+    const [a, b] = options();
+    // a date (DESIGN_SYSTEM.md 5.8), never a clock time; the exact moment on hover and for screen readers
+    const time = b.querySelector("time");
+    expect(time?.getAttribute("data-ui-placement")).toBe("core/navigation.conversation-row-timestamp");
+    expect(time?.getAttribute("datetime")).toBe("2026-12-01T10:02:00Z");
+    expect(time?.querySelector("[aria-hidden]")?.textContent).not.toMatch(/\d:\d{2}/);
+    // the count of what waits on you at its end, as in the sidebar (the Agent rows' count badge)
+    expect([...a.querySelectorAll("[aria-hidden]")].some((el) => el.textContent === "2")).toBe(true);
+    expect(b.querySelector("[aria-hidden]")?.textContent).not.toBe("2");
+  });
+
+  it("moves its selection with the keys and the pointer, and opens the chosen chat", () => {
+    const onClose = draw(true, vi.fn(), [
+      chat("a", "群里的需求", { updated_at: "2026-12-01T10:03:00Z" }),
+      chat("b", "晨间简报", { updated_at: "2026-12-01T10:02:00Z" }),
+      chat("c", "给物业的报修邮件", { updated_at: "2026-12-01T10:01:00Z" }),
+    ], { routeOf: (s) => ({ name: "persona", sid: s.session_id }) });
+    const selected = () => options().map((r) => r.getAttribute("aria-selected"));
+    expect(selected()).toEqual(["true", "false", "false"]);
+    expect(options()[0].className).toContain("bg-hover");
+    act(() => void input().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+    expect(selected()).toEqual(["false", "true", "false"]);
+    act(() => void options()[2].dispatchEvent(new MouseEvent("mousemove", { bubbles: true })));
+    expect(selected()).toEqual(["false", "false", "true"]);
+    expect(options()[1].className).not.toContain("bg-hover");
+    act(() => void input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect(location.pathname).toMatch(/\/persona\/c$/);
+    expect(onClose).toHaveBeenCalled();
+    onClose.mockClear();
+    act(() => options()[0].click());
+    expect(location.pathname).toMatch(/\/persona\/a$/);
+    expect(onClose).toHaveBeenCalled();
   });
 
   it("falls back to scheduled tasks and background supervisor when a hub sends no origin (#25038)", () => {

@@ -37,6 +37,7 @@ import { cx, EASE, SidebarFoldChevron, useMenu, useNow } from "../../../ui/atoms
 import { askConfirm } from "../../../ui/confirm";
 import { PersonaProgressOrbit, StateTally, StatusMark } from "../../../ui/StatusMark";
 import { When } from "../../../ui/When";
+import { RowLine, useDraftLine } from "../../../ui/RowLine";
 import { runningWorkflows, workflowLine, workflowShortLine } from "../../../lib/workflow-reads";
 import { ultracodeMarkShown } from "../../../lib/ultracode-reads";
 import { Rolling } from "../../../ui/Rolling";
@@ -451,16 +452,6 @@ export function LocalSessionBadge() {
   return <span className="shrink-0 rounded bg-hover px-1 text-submeta text-ink-3">{t("sidebar.local_session")}</span>;
 }
 
-/** A row's line under its title (rowLine, or draftLine): the red lead, then the words. */
-function SecondLine({ line, draft }: { line: { lead?: string; text: string; tone?: "needs" | "reply" }; draft: boolean }) {
-  return (
-    <span data-row-line data-draft={draft ? "" : undefined} className="truncate text-[11.5px] leading-4 text-ink-3">
-      {line.lead && <span className={cx("font-medium", line.tone === "reply" ? "text-green" : "text-status-needs-ink")}>{line.lead}</span>}
-      {line.text}
-    </span>
-  );
-}
-
 /** Only unread chats hidden by a fold count here, not Just finished. */
 export function UnreadTally({ n }: { n: number }) {
   return n > 0 ? <StateTally chats counts={{ needs_you: 0, working: 0, bg_waiting: 0, unread: n }} /> : null;
@@ -559,7 +550,11 @@ type SessionRowProps = { spawned?: boolean; menuLabel?: string; /** The mark at 
   /** Align trailing metadata with a parent pinned direction row's end slot (`sidebar-direction-end`). */
   alignDirectionEnd?: boolean;
   /** Allow dragging this eligible Lark-originated conversation from Persona chats into Agents (#37843). */
-  moveToAgents?: boolean };
+  moveToAgents?: boolean;
+  /** The row as an option of a list box (All Persona chats beside the sidebar, #38161): lit while the keys or the pointer
+   *  are on it, which a pointer moving over it reports by its key. */
+  optionSelected?: boolean;
+  onOptionHover?: (k: string) => void };
 
 // Every sessions push re-renders the sidebar and the Agents list, while lib/sessions-delta.ts keeps the object of each
 // session that did not change: a row renders again only when one of its props did. The props compare by identity
@@ -605,7 +600,7 @@ function RowTitleEditor({ session, title, onDone }: { session: Session; title: s
   );
 }
 
-export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, hover, active, to: rawTo, go, tab, tabFallback, label, prefix, prefixClass, arrangeId, hint, hintFull, host, showState = true, showTodoTag, onMenu, menuLabel = t("sidebar.agent_actions"), endRoom, icon = "chat", workingMark = false, keepTrailing = false, hideTitleDetail, leading, directionId, subline, onRowClick, hasPopover = false, popoverOpen = false, hintAction, pinned = false, isDirection = false, noNativeDrag = false, background, taskChats, alignDirectionEnd = false, moveToAgents = false }: SessionRowProps) {
+export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, hover, active, to: rawTo, go, tab, tabFallback, label, prefix, prefixClass, arrangeId, hint, hintFull, host, showState = true, showTodoTag, onMenu, menuLabel = t("sidebar.agent_actions"), endRoom, icon = "chat", workingMark = false, keepTrailing = false, hideTitleDetail, leading, directionId, subline, onRowClick, hasPopover = false, popoverOpen = false, hintAction, pinned = false, isDirection = false, noNativeDrag = false, background, taskChats, alignDirectionEnd = false, moveToAgents = false, optionSelected, onOptionHover }: SessionRowProps) {
   // a parent of child sessions in its folded state (#5120): one of them waiting makes it need you, one working makes it
   // work; the rows of the paged list come as the hub sends them, the other lists' folded already (lib/folded-rows.ts)
   // its side sessions' part from their rows when an open chat holds them (#7944): a side seen here shows at once
@@ -801,7 +796,7 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
   // one ref per key, so letting go takes out only this row's entry (keyedRefs)
   const regRow = useMemo(() => reg(k), [reg, k]);
   // words left unsent in its box, once you are not in it (#5568): in place of what it asks or did
-  const draft = draftLine(useLeftDraft(`${given.machine_id}/${given.session_id}`));
+  const draft = useDraftLine(given);
   // a side session folded into it with a reply nobody has seen (#13299): named under the title while the row shows
   // Unread, read for the row while the hub's rollup or the held rows say there is one (HoldSides: kept while the hub still
   // counts it, so a side seen here does not drop the rows and bring the hub's count back for a moment)
@@ -920,6 +915,7 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
       {...(editing ? { onKeyDown: (e: React.KeyboardEvent) => e.stopPropagation() } : {
         ...destination,
         ...splitDragProps,
+        ...(optionSelected !== undefined ? { role: "option", "aria-selected": optionSelected, onMouseMove: () => onOptionHover?.(k) } : {}),
         "data-arrange-row": arrangeId,
         // right click (at the pointer), the menu key and Shift+F10 (beside the row): the row's menu, the same as its ⋯
         ...(onMenu ? contextMenuProps((at, el) => onMenu(s, el, at, readSource)) : {}),
@@ -947,6 +943,7 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
         style === "cards" && "rounded-[9px] pl-3.5 shadow-hairline",
         style === "cards" && !active && "bg-surface",
         !unified && active && CURRENT_ROW,
+        !unified && optionSelected && !active && "bg-hover",
         !unified && inFill && !active && !onMenu && "hover:bg-hover",
         // room for "N agents" and the ⋯ beside it (instead of the ⋯'s own)
         endRoom ? "pr-[108px] [@media(hover:none)]:pr-[120px]" : unified
@@ -1011,7 +1008,7 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
           {/* one line per Agent: what it said, a question's lead, side sessions and sub-agents are in its hover card; what
               went wrong (a stall, an undelivered message) and the details asked for in Settings still show */}
           {/* a one-line row keeps only a line its list asks for (Highlights' reason) */}
-          {(!thin || subline) && line && <SecondLine line={line} draft={!!draft} />}
+          {(!thin || subline) && line && <RowLine line={line} draft={!!draft} />}
           {!thin && sideLine && <SideUnreadLine sides={sidesUnread} count={sideCount} open={openSide} />}
           {!thin && rollup && childLine && (
             <span
@@ -1214,6 +1211,7 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
           !leading && "w-full",
           onMenu && "[@media(hover:none)]:pr-11",
           active && CURRENT_ROW,
+          optionSelected && !active && "bg-hover",
           inFill && "transition-colors",
           inFill && !active && "hover:bg-hover",
         )}

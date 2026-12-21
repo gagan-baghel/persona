@@ -2,6 +2,7 @@
 // newest first, without the one on the page; the first ("Previous") is picked already, so ⌘K ⏎ goes back to it.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
+import { onDraftEvent } from "../lib/drafts";
 import { closePalette, openPalette, setPaletteQuery } from "../lib/palette";
 import { noteChatShown, resetRecentChatsForTests } from "../lib/recent-chats";
 import { getState } from "../lib/store";
@@ -85,5 +86,29 @@ describe("⌘K: recently opened (#2191)", () => {
     const html = render(">返回");
     expect(html).toContain("返回上一个对话");
     expect(html).toMatch(/返回上一个对话<span[^>]*>Release notes<\/span>/);
+  });
+});
+
+describe("⌘K: a Persona chat's draft (#38161)", () => {
+  it("says the words left unsent in a chat's box in place of its last message, as its sidebar row does, not while that box is open", () => {
+    const chat = (sid: string, title: string, last_text: string, minutes: number) =>
+      ({ machine_id: "m1", session_id: sid, title, assistant: true, last_text, updated_at: at(minutes) }) as Session;
+    getState().assistant!.conversations = [chat("p1", "Daily list", "", 5), chat("p2", "Trip plan", "Booked the hotel", 3), chat("p3", "Groceries", "Milk and eggs", 4)];
+    localStorage.setItem("draft:m1/p2", "Ask about\n\nlate check-out");
+    localStorage.setItem("draft:m1/p3", "Bread");
+    // p3's box is on screen: you are in it
+    const stop = onDraftEvent("m1/p3", () => {});
+    try {
+      noteChatShown("j:p2");
+      noteChatShown("j:p3");
+      noteChatShown("s:m1/b"); // on the page now
+      const html = render("");
+      expect(html).toMatch(/data-draft=""[^>]*><span class="font-medium text-status-needs-ink">草稿：<\/span>Ask about late check-out<\/span>/);
+      expect(html).not.toContain("Booked the hotel");
+      expect(html).toContain("Milk and eggs");
+      expect(html).not.toContain("Bread");
+    } finally {
+      stop();
+    }
   });
 });
