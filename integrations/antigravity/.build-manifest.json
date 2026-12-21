@@ -94,6 +94,11 @@
       "out": "lib/pool.js",
       "outSha256": "792d472c732f231aec742eee0d5ae4556266902c7dc3c503c61b8c4fc0a13aa7"
     },
+    "src/probe.js": {
+      "srcSha256": "b39e107ac08347fde5b846f3019ea9c023169bcd81c3acbafac651f902ddf9e6",
+      "out": "lib/probe.js",
+      "outSha256": "0738480f8643f212c1c86b89b292dbfc146366c3a70787b0cc4a80a39b655247"
+    },
     "src/prompt-notice.ts": {
       "srcSha256": "de40cc663478c5c046823b119aaa04e0f63c0e59950646b6557d8309e28080a8",
       "out": "lib/prompt-notice.js",
