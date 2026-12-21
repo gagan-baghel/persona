@@ -1,6 +1,7 @@
 {
   "title": "{name} settings",
   "enabled_title": "{name} status",
+  "entry_title": "{entry} settings in {name}",
   "enabled_on": "Enabled",
   "enabled_off": "Disabled",
   "enabled_cascade_off": "Also turns off dependent extensions: {names}",

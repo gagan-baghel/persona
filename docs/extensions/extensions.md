@@ -231,6 +231,7 @@ What an extension contributes where is written in the manifest's `contributes`: 
 | `web_surfaces` (version 1, #23336) | — | `id`, `name`, `description?`, `dir` | Declarative is enough. The bundle directory and its contents are link-free | [Read-only Web surfaces](#read-only-web-surfaces) for Settings v2 |
 | `terminal_sessions` (version 1, #16741) | `terminal.` | `id`, `title`, `description?` | Process speaks the protocol | Interactive PTY sessions provided by the extension (`terminal.open`, `terminal.input`, `terminal.resize`, `terminal.close`; events `terminal.frame`, `terminal.closed`; `schema/extension/terminal.schema.json`), transported over isolated `ext_terminal_*` WebSocket frames for `roleFull` devices only. |
 | `deployment_verifiers` (version 1, #36377) | `deploy.` | `id` (`^[a-z0-9][a-z0-9_-]{0,31}$`), `name` (1–80 characters, no control characters), `environments` (1–16 distinct identifiers, `local_hub` reserved), `hosts?` (1–16 exact lowercase repository host names, not IP addresses), `repositories?` (1–64 canonical `<host>/<path>` repositories); at least one of `hosts` or `repositories` | Process speaks the protocol; a claimed `(environment, host)` or `(environment, repository)` pair may not overlap another installed contribution | Deployment verification for the manager (`deploy.check`; `schema/extension/deployment.schema.json`): a read-only answer whether an environment is running a commit, re-checked and failing closed to unknown on error or invalid output |
+| `entry_settings` (version 1, #38021) | `entry_settings.` | `id` (`^[a-z0-9][a-z0-9_-]{0,31}$`), `title` (1–80 characters: what one entry is, such as "Accounts"); at most 4 per extension | Process speaks the protocol | Per-entry settings for the assistant's `persona_settings` (`entry_settings.list` / `entry_settings.update`; `schema/extension/entry_settings.schema.json`): see "Entry settings" below; every change is confirmed by the owner on the phone |
 
 Extension points the hub doesn't know: the extension still installs (it may be written for a newer hub), that item has no effect, and the preview and list show a warning. When adding extension points later (knowledge base sources, link recognition…), add a row to this table.
 
@@ -529,6 +530,24 @@ Assistant can read and replace bounded plain object lists with a nonempty schema
 A credential-like list or column name, a secret binding, a secret-clearing field or a reserved row ID hides the entire list.
 The registry restores hidden lists from the saved revision and tolerates missing required fields introduced by upgrades only on those lists.
 Legacy string rows are converted before comparison. The save compares against the original stored configuration so migration can commit.
+
+**Entry settings** (#38021, `extmgr/self_settings_entries.go`): an extension that keeps settings per entry rather than in one form
+(one group per paired account, for example) contributes `entry_settings` and answers `entry_settings.list` and `entry_settings.update`
+(`schema/extension/entry_settings.schema.json`). Each listed entry is `extension.<id>.<entry>` in `persona_settings` (`set` takes an object of
+only the fields to change) and each of its fields `extension.<id>.<entry>.<field>` (`set` takes that field's value); entries added later,
+such as a newly paired account, appear without a hub change. An entry is a configuration schema in the form subset plus its current values and
+an opaque `revision`. Only scalar fields are offered (a boolean, a number, a string without a format, with its choices and bounds), and never a
+credential-like name or a secret; an entry outside the schema, with an id that is not literal, or named `enabled` (the extension's own switch)
+is left out, while its siblings stay. Each list waits at most 3 seconds for the extension; one that does not answer offers no entries. A `set` is
+checked against the entry's schema before any card (`null` is refused), then a card shows each changed field `before → after`. Only once the
+owner allowed it does the manager call `entry_settings.update` with the revision the card was built on and the changed fields alone. The
+extension validates again with its own rules and applies its own side effects; a changed revision (`stale_revision`) saves nothing and the
+assistant reads it again, and a refusal (`invalid`) is told in the extension's own words. **This class is always the owner's own**: the prepared
+operation is `OwnerOnly`, `settings.ExtensionEntrySettingKey` puts every such key on the hard red line (`SettingRiskTier`), so it is never in
+`assistant.auto_approve_reversible_settings`, an internal fleet setting or a scoped grant, the autonomy gate refuses its card under both
+orchestration policies (`extension_entry_setting_owner_approval_required`), and a durable card answered after a restart applies only with the
+owner's own answer. Each applied change is recorded in `plugin_audit` (`entry_setting_changed` `{contribution, entry, fields}`: field names,
+never values). The calls are the hub's: an extension must not offer them to the assistant as tools of its own.
 
 **Switching an extension on or off in a conversation**: every extension the user can switch is also `extension.<id>.enabled` in `persona_settings`, with or without a form.
 `get` says whether it is on, which pack members it would take with it and which enabled extensions depend on it. `set` takes `true` / `false`, or `{"enabled": false, "cascade": true}`

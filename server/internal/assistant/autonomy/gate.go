@@ -342,6 +342,9 @@ func evaluatePersonaSettingsCard(ix proto.Interaction) GateDecision {
 		if settings.SensitiveKey(key) || settings.SensitiveKey(strings.ToLower(key)) {
 			return "", "sensitive_setting_protected"
 		}
+		if settings.ExtensionEntrySettingKey(key) {
+			return "", "extension_entry_setting_owner_approval_required"
+		}
 		if strings.EqualFold(key, settings.DiscoveredOptInKey) {
 			return "", "discovered_opt_in_owner_approval_required"
 		}

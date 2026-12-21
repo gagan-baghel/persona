@@ -414,7 +414,8 @@ func snakeKeys(t testing.TB, at string, raw json.RawMessage, depth int) {
 			// input_schema (the shared ConnectorTool shape serves tools.list, actions.list
 			// and catalog tools) and a subscription recipe's args. Their own keywords
 			// (additionalProperties, $schema, pageToken…) are not protocol keys, so the
-			// lint stops at the field; every surrounding protocol key is still checked.
+			// lint stops at the field; every surrounding protocol key is still checked. An entry
+			// setting's schema (entry_settings.list / update) is such a document too.
 			if opaqueSnakeValue(at, k) {
 				continue
 			}
@@ -440,6 +441,13 @@ func opaqueSnakeValue(at, key string) bool {
 		case "connector.tools.list.tools",
 			"connector.actions.list.tools",
 			"connector.catalog.list.sources.tools":
+			return true
+		}
+	}
+	if key == "schema" {
+		// An entry's settings are a configuration schema (entry_settings.schema.json): oneOf, minLength….
+		switch at {
+		case "entry_settings.list.entries", "entry_settings.update.entry":
 			return true
 		}
 	}

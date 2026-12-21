@@ -20,7 +20,7 @@ const (
 
 func SettingRiskTier(key, action string, hasFields, payloadGuardOK bool) RiskTier {
 	key = strings.TrimSpace(key)
-	if key == "" || hasFields || SensitiveKey(key) || !payloadGuardOK {
+	if key == "" || hasFields || SensitiveKey(key) || !payloadGuardOK || ExtensionEntrySettingKey(key) {
 		return Tier3HardRedLine
 	}
 	switch BatchConflictGroup(strings.ToLower(key)) {
@@ -46,6 +46,19 @@ func SettingRiskTier(key, action string, hasFields, payloadGuardOK bool) RiskTie
 		}
 	}
 	return Tier2OwnerSixClassSoft
+}
+
+// ExtensionEntrySettingKey reports whether key is an extension's entry setting, extension.<extension>.<entry> or
+// extension.<extension>.<entry>.<field> (docs/extensions/extensions.md "Entry settings"): every change of one is the
+// owner's own, on the phone, whatever the orchestration policy, a grant or the reversible auto-approve list says. An
+// extension id has no dot, so any key under extension.<id>. other than the extension's own switch (.enabled) is one.
+func ExtensionEntrySettingKey(key string) bool {
+	rest, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(key)), "extension.")
+	if !ok {
+		return false
+	}
+	ext, sub, ok := strings.Cut(rest, ".")
+	return ok && ext != "" && sub != "" && sub != "enabled"
 }
 
 func InternalFleetAutoApproved(key string) bool {

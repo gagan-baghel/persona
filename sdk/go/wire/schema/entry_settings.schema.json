@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "entry_settings.schema.json",
+  "title": "Entry settings protocol",
+  "description": "The entry_settings extension point's calls (version 1): an extension that keeps settings per entry (such as one group per paired account) lists them and takes changes to them. Only the manager calls, for the assistant's persona_settings (extension.<extension>.<entry> and extension.<extension>.<entry>.<field>), and only after the owner approved the change on the phone: this class never runs without a card. The extension still validates every value with its own rules and may refuse it. Plugin-side: only the hub and the program speak it; the extension must not offer these calls to the assistant as tools.",
+  "x-side": "plugin",
+  "x-methods": {
+    "entry_settings.list": {"from": "hub", "params": "EntrySettingsListParams", "result": "EntrySettingsListResult"},
+    "entry_settings.update": {"from": "hub", "params": "EntrySettingsUpdateParams", "result": "EntrySettingsUpdateResult"}
+  },
+  "$defs": {
+    "EntrySettingsErrorCode": {
+      "description": "error.code an entry settings program answers besides the base ErrorCode: not_found (no such entry), stale_revision (the entry changed since the revision given; nothing was saved), invalid (a value was refused: say why in message, in the user's terms).",
+      "type": "string",
+      "enum": ["not_found", "stale_revision", "invalid"]
+    },
+    "EntrySettingID": {
+      "description": "One entry within its contribution: lowercase letters, digits, _ and -, starting with a letter or digit, at most 64 characters. \"enabled\" is reserved (extension.<extension>.enabled is the extension's own switch).",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+      "not": {"const": "enabled"}
+    },
+    "EntrySetting": {
+      "description": "One entry and its settings. schema is a configuration schema in the settings-form subset (as the manifest's configuration); the manager exposes only its scalar fields (boolean, integer, number, and string without a format) whose names are not credential-like, and drops the rest. values are the current values by field name. revision changes whenever any of the entry's values changes.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/EntrySettingID"},
+        "title": {"type": "string", "minLength": 1, "maxLength": 120, "description": "What the user calls this entry (an account's name)."},
+        "revision": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Opaque version of the entry's values."},
+        "schema": {"type": "object", "additionalProperties": true, "description": "The entry's fields as a configuration schema (type object, properties, in the form's order)."},
+        "values": {"type": "object", "additionalProperties": true, "description": "The current value of each field, by name."}
+      },
+      "required": ["id", "title", "revision", "schema", "values"]
+    },
+    "EntrySettingsListParams": {
+      "description": "entry_settings.list: every entry of the contribution, with its fields and current values. Read-only.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contribution": {"$ref": "manifest.schema.json#/$defs/ID", "description": "The entry_settings item's id."},
+        "locale": {"type": "string", "maxLength": 35, "description": "The owner's language (BCP 47, such as zh-Hans, en or ja) for the titles the card shows; absent, the extension's default."}
+      },
+      "required": ["contribution"]
+    },
+    "EntrySettingsListResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entries": {"type": "array", "maxItems": 200, "items": {"$ref": "#/$defs/EntrySetting"}}
+      },
+      "required": ["entries"]
+    },
+    "EntrySettingsUpdateParams": {
+      "description": "entry_settings.update: change only the given fields of one entry, if its revision is still the one given. The manager sends it only after the owner approved exactly this change on the phone.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contribution": {"$ref": "manifest.schema.json#/$defs/ID", "description": "The entry_settings item's id."},
+        "entry": {"$ref": "#/$defs/EntrySettingID"},
+        "revision": {"type": "string", "minLength": 1, "maxLength": 128},
+        "values": {"type": "object", "additionalProperties": true, "description": "The fields to change, by name."}
+      },
+      "required": ["contribution", "entry", "revision", "values"]
+    },
+    "EntrySettingsUpdateResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entry": {"$ref": "#/$defs/EntrySetting"}
+      },
+      "required": ["entry"]
+    }
+  }
+}

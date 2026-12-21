@@ -1,6 +1,7 @@
 {
   "title": "{name}の設定",
   "enabled_title": "{name}の有効状態",
+  "entry_title": "{name}の「{entry}」の設定",
   "enabled_on": "有効",
   "enabled_off": "無効",
   "enabled_cascade_off": "依存する拡張機能も無効化：{names}",

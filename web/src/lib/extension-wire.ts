@@ -465,6 +465,7 @@ export interface Contributes {
   lark_token_providers?: LarkTokenProviderItem[];
   repository_providers?: RepositoryProviderItem[];
   deployment_verifiers?: DeploymentVerifierItem[];
+  entry_settings?: EntrySettingsItem[];
   text_lookup?: TextLookupItem[];
   memory_sources?: MemorySourceItem[];
   disk_offload?: DiskOffloadItem[];
@@ -1833,6 +1834,18 @@ export interface WebBundleFile {
  */
 export interface UIGroup {
   id: string;
+  title: string;
+}
+
+/**
+ * Settings the extension keeps per entry (such as one group per paired account), offered to the assistant's
+ * persona_settings as extension.<extension>.<entry> and extension.<extension>.<entry>.<field> (entry_settings.list /
+ * entry_settings.update; entry_settings.schema.json). Needs the program to speak the protocol. Every change is
+ * confirmed by the owner on the phone: no trusted caller, reversible auto-approve or scoped grant skips that card.
+ */
+export interface EntrySettingsItem {
+  id: string;
+  /** What one entry is, for the model and the card ("Accounts"). */
   title: string;
 }
 

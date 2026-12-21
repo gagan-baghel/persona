@@ -1014,6 +1014,22 @@ var Points = map[string]Point{
 		}
 		return string(p.ID), checkDeploymentVerifier(p)
 	}},
+	// entry_settings: settings the extension keeps per entry (one group per paired account…), offered to the
+	// assistant's persona_settings as extension.<extension>.<entry>[.<field>] (entry_settings.list / update;
+	// entry_settings.schema.json, docs/extensions/extensions.md "Entry settings"). Every change is confirmed on the phone.
+	"entry_settings": {Name: "entry_settings", Namespace: "entry_settings", Version: 1, NeedsRPC: true, Item: func(raw json.RawMessage) (string, error) {
+		var it EntrySettingsItem
+		if err := strict(raw, &it); err != nil {
+			return "", err
+		}
+		if !idPattern.MatchString(it.ID) {
+			return it.ID, fmt.Errorf("entry_settings id %q: a-z0-9_-", it.ID)
+		}
+		if t := strings.TrimSpace(it.Title); t == "" || utf8.RuneCountInString(it.Title) > 80 {
+			return it.ID, errors.New("entry_settings " + it.ID + ": title of 1 to 80 characters")
+		}
+		return it.ID, nil
+	}},
 	// text_lookup: a dictionary the apps ask for the meaning of a word the user taps (text_lookup.state / lookup / save /
 	// remove, docs/extensions/extensions.md "Looking up a word"). Only English for now.
 	"text_lookup": {Name: "text_lookup", Namespace: "text_lookup", Version: 1, NeedsRPC: true, Item: func(raw json.RawMessage) (string, error) {

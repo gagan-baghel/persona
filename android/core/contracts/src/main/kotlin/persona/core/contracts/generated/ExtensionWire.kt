@@ -574,6 +574,7 @@ data class ExtensionContributes(
     @SerialName("lark_token_providers") val larkTokenProviders: List<ExtensionLarkTokenProviderItem>? = null,
     @SerialName("repository_providers") val repositoryProviders: List<ExtensionRepositoryProviderItem>? = null,
     @SerialName("deployment_verifiers") val deploymentVerifiers: List<ExtensionDeploymentVerifierItem>? = null,
+    @SerialName("entry_settings") val entrySettings: List<ExtensionEntrySettingsItem>? = null,
     @SerialName("text_lookup") val textLookup: List<ExtensionTextLookupItem>? = null,
     @SerialName("memory_sources") val memorySources: List<ExtensionMemorySourceItem>? = null,
     @SerialName("disk_offload") val diskOffload: List<ExtensionDiskOffloadItem>? = null,
@@ -630,6 +631,7 @@ private data class ExtensionContributesKnown(
     @SerialName("lark_token_providers") val larkTokenProviders: List<ExtensionLarkTokenProviderItem>? = null,
     @SerialName("repository_providers") val repositoryProviders: List<ExtensionRepositoryProviderItem>? = null,
     @SerialName("deployment_verifiers") val deploymentVerifiers: List<ExtensionDeploymentVerifierItem>? = null,
+    @SerialName("entry_settings") val entrySettings: List<ExtensionEntrySettingsItem>? = null,
     @SerialName("text_lookup") val textLookup: List<ExtensionTextLookupItem>? = null,
     @SerialName("memory_sources") val memorySources: List<ExtensionMemorySourceItem>? = null,
     @SerialName("disk_offload") val diskOffload: List<ExtensionDiskOffloadItem>? = null,
@@ -644,7 +646,7 @@ private data class ExtensionContributesKnown(
 
 object ExtensionContributesSerializer : KSerializer<ExtensionContributes> {
     private val known = ExtensionContributesKnown.serializer()
-    private val keys = setOf<String>("connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "lark_token_providers", "repository_providers", "deployment_verifiers", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "terminal_sessions", "outbound", "messaging")
+    private val keys = setOf<String>("connectors", "voice", "transcription", "meeting_audio", "speech", "computer", "browser", "iphone", "quota", "usage", "providers", "model_channels", "api", "assistant", "mcp_servers", "mcp_tools", "prompt_sections", "ui", "track_kinds", "agent_sources", "channel", "events", "shortcuts", "skills", "prompts", "themes", "looks", "triage_templates", "agent_filters", "tunnels", "routine_facts", "schedules", "notification_categories", "inbox_scopes", "error_reports", "auth_relay", "secret_providers", "lark_token_providers", "repository_providers", "deployment_verifiers", "entry_settings", "text_lookup", "memory_sources", "disk_offload", "web_shells", "web_surfaces", "cloud_hosts", "code_intelligence", "terminal_sessions", "outbound", "messaging")
     override val descriptor: SerialDescriptor = known.descriptor
 
     override fun deserialize(decoder: Decoder): ExtensionContributes {
@@ -693,6 +695,7 @@ object ExtensionContributesSerializer : KSerializer<ExtensionContributes> {
             larkTokenProviders = fields.larkTokenProviders,
             repositoryProviders = fields.repositoryProviders,
             deploymentVerifiers = fields.deploymentVerifiers,
+            entrySettings = fields.entrySettings,
             textLookup = fields.textLookup,
             memorySources = fields.memorySources,
             diskOffload = fields.diskOffload,
@@ -750,6 +753,7 @@ object ExtensionContributesSerializer : KSerializer<ExtensionContributes> {
             larkTokenProviders = value.larkTokenProviders,
             repositoryProviders = value.repositoryProviders,
             deploymentVerifiers = value.deploymentVerifiers,
+            entrySettings = value.entrySettings,
             textLookup = value.textLookup,
             memorySources = value.memorySources,
             diskOffload = value.diskOffload,
@@ -2592,6 +2596,21 @@ data class ExtensionWebBundleFile(
 @Serializable
 data class ExtensionUIGroup(
     val id: String = "",
+    val title: String = "",
+)
+
+/**
+ * Settings the extension keeps per entry (such as one group per paired account), offered to the assistant's
+ * persona_settings as extension.<extension>.<entry> and extension.<extension>.<entry>.<field> (entry_settings.list /
+ * entry_settings.update; entry_settings.schema.json). Needs the program to speak the protocol. Every change is
+ * confirmed by the owner on the phone: no trusted caller, reversible auto-approve or scoped grant skips that card.
+ */
+@Serializable
+data class ExtensionEntrySettingsItem(
+    val id: String = "",
+    /**
+     * What one entry is, for the model and the card ("Accounts").
+     */
     val title: String = "",
 )
 

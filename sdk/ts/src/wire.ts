@@ -465,6 +465,7 @@ export interface Contributes {
   lark_token_providers?: LarkTokenProviderItem[];
   repository_providers?: RepositoryProviderItem[];
   deployment_verifiers?: DeploymentVerifierItem[];
+  entry_settings?: EntrySettingsItem[];
   text_lookup?: TextLookupItem[];
   memory_sources?: MemorySourceItem[];
   disk_offload?: DiskOffloadItem[];
@@ -1847,6 +1848,18 @@ export interface WebBundleFile {
  */
 export interface UIGroup {
   id: string;
+  title: string;
+}
+
+/**
+ * Settings the extension keeps per entry (such as one group per paired account), offered to the assistant's
+ * persona_settings as extension.<extension>.<entry> and extension.<extension>.<entry>.<field> (entry_settings.list /
+ * entry_settings.update; entry_settings.schema.json). Needs the program to speak the protocol. Every change is
+ * confirmed by the owner on the phone: no trusted caller, reversible auto-approve or scoped grant skips that card.
+ */
+export interface EntrySettingsItem {
+  id: string;
+  /** What one entry is, for the model and the card ("Accounts"). */
   title: string;
 }
 
@@ -13275,6 +13288,66 @@ export interface DeployCheckResult {
 }
 
 /**
+ * error.code an entry settings program answers besides the base ErrorCode: not_found (no such entry), stale_revision
+ * (the entry changed since the revision given; nothing was saved), invalid (a value was refused: say why in message,
+ * in the user's terms).
+ */
+export type EntrySettingsErrorCode = "not_found" | "stale_revision" | "invalid" | (string & {});
+export const ENTRY_SETTINGS_ERROR_CODES = ["not_found", "stale_revision", "invalid"] as const;
+
+/**
+ * One entry and its settings. schema is a configuration schema in the settings-form subset (as the manifest's
+ * configuration); the manager exposes only its scalar fields (boolean, integer, number, and string without a format)
+ * whose names are not credential-like, and drops the rest. values are the current values by field name. revision
+ * changes whenever any of the entry's values changes.
+ */
+export interface EntrySetting {
+  id: string;
+  /** What the user calls this entry (an account's name). */
+  title: string;
+  /** Opaque version of the entry's values. */
+  revision: string;
+  /** The entry's fields as a configuration schema (type object, properties, in the form's order). */
+  schema: Record<string, unknown>;
+  /** The current value of each field, by name. */
+  values: Record<string, unknown>;
+}
+
+/**
+ * entry_settings.list: every entry of the contribution, with its fields and current values. Read-only.
+ */
+export interface EntrySettingsListParams {
+  /** The entry_settings item's id. */
+  contribution: string;
+  /**
+   * The owner's language (BCP 47, such as zh-Hans, en or ja) for the titles the card shows; absent, the extension's
+   * default.
+   */
+  locale?: string;
+}
+
+export interface EntrySettingsListResult {
+  entries: EntrySetting[];
+}
+
+/**
+ * entry_settings.update: change only the given fields of one entry, if its revision is still the one given. The
+ * manager sends it only after the owner approved exactly this change on the phone.
+ */
+export interface EntrySettingsUpdateParams {
+  /** The entry_settings item's id. */
+  contribution: string;
+  entry: string;
+  revision: string;
+  /** The fields to change, by name. */
+  values: Record<string, unknown>;
+}
+
+export interface EntrySettingsUpdateResult {
+  entry: EntrySetting;
+}
+
+/**
  * error.code a memory source answers besides the base ErrorCode: not_ready (its entries are not loaded yet; the
  * manager uses none of them this time and asks again at the next assembly), failed (anything else, say why in
  * message).
@@ -16368,6 +16441,8 @@ export const CALLS: Record<string, Call> = {
   "repo.describe": { from: "hub", params: "RepoDescribeParams", result: "RepoDescribeResult" },
   "repo.pr_status": { from: "hub", params: "RepoPRStatusParams", result: "RepoPRStatusResult" },
   "deploy.check": { from: "hub", params: "DeployCheckParams", result: "DeployCheckResult" },
+  "entry_settings.list": { from: "hub", params: "EntrySettingsListParams", result: "EntrySettingsListResult" },
+  "entry_settings.update": { from: "hub", params: "EntrySettingsUpdateParams", result: "EntrySettingsUpdateResult" },
   "memory.entries": { from: "hub", params: "MemoryEntriesParams", result: "MemoryEntriesResult" },
   "offload.inventory": { from: "hub", params: "OffloadInventoryParams", result: "OffloadInventory" },
   "offload.run": { from: "hub", params: "OffloadRunParams", result: "OffloadRunResult" },

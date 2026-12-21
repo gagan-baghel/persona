@@ -310,6 +310,16 @@ func (m *Manifest) AgentSources() []AgentSourceItem {
 	return out
 }
 
+// EntrySettingsItem is a contribution to entry_settings (manifest.schema.json).
+type EntrySettingsItem = wire.EntrySettingsItem
+
+// EntrySettings are the manifest's contributions to entry_settings.
+func (m *Manifest) EntrySettings() []EntrySettingsItem {
+	var out []EntrySettingsItem
+	_ = json.Unmarshal(m.Contributes["entry_settings"], &out)
+	return out
+}
+
 // Providers are the manifest's contributions to providers.
 func (m *Manifest) Providers() []ProviderItem {
 	var out []ProviderItem
@@ -393,7 +403,7 @@ var catalogCategoryRules = []struct {
 		"iphone", "computer", "browser", "terminal_sessions", "tunnels", "cloud_hosts", "secret_providers", "lark_token_providers", "repository_providers", "deployment_verifiers", "disk_offload",
 		"auth_relay",
 	}},
-	{"governance_ops", "diagnostics", []string{"error_reports", "quota", "usage"}},
+	{"governance_ops", "diagnostics", []string{"error_reports", "quota", "usage", "entry_settings"}},
 }
 
 // StandardCatalogCategories returns the host's localized categories with zero counts for a new catalog.

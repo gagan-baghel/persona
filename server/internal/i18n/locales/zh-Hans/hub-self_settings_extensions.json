@@ -1,6 +1,7 @@
 {
   "title": "{name}的设置",
   "enabled_title": "{name}的启用状态",
+  "entry_title": "{name}中「{entry}」的设置",
   "enabled_on": "启用",
   "enabled_off": "停用",
   "enabled_cascade_off": "同时停用依赖它的扩展：{names}",

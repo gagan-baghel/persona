@@ -165,6 +165,7 @@ func (h *Manager) selfSettings(ctx context.Context) []selfSetting {
 			get: h.getMailAccounts, add: h.addMailAccount, remove: h.removeMailAccount})
 	}
 	out = append(out, h.extensionSettings()...) // extension.<id> (self_settings_extensions.go)
+	out = append(out, h.entrySettings(ctx)...)  // extension.<id>.<entry>[.<field>] (self_settings_entries.go)
 	sort.Slice(out, func(i, j int) bool { return out[i].key < out[j].key })
 	return out
 }
@@ -210,7 +211,10 @@ type selfChange struct {
 	fields         []proto.Field
 	preview        *settingPreview
 	proposalDigest string
-	apply          func(ctx context.Context, values map[string]string) (string, error)
+	// ownerOnly: only the owner's own answer applies it (approval.Operation.OwnerOnly): no autonomous or durable
+	// cardless approval, whatever the orchestration policy (entry settings, self_settings_entries.go).
+	ownerOnly bool
+	apply     func(ctx context.Context, values map[string]string) (string, error)
 }
 
 type settingPreview struct {
@@ -716,6 +720,9 @@ func (h *Manager) personaSettings(ctx context.Context, machineID, sessionID stri
 				fresh.effectiveDigest(s.key, a.Action, fresh.summary) != expectedDigest {
 				return "", fmt.Errorf("%s changed since the card was shown; nothing saved: get it again (%w)", s.key, approval.ErrStale)
 			}
+			if (change.ownerOnly || fresh.ownerOnly) && !r.UserAllowed() {
+				return "", fmt.Errorf("%w: owner confirmation is required", approval.ErrNotApplied)
+			}
 			for _, f := range fresh.fields {
 				if !f.Optional && strings.TrimSpace(r.Values[f.Key]) == "" {
 					return "", fmt.Errorf("%s was left empty on the phone: nothing changed", f.Label)
@@ -724,6 +731,7 @@ func (h *Manager) personaSettings(ctx context.Context, machineID, sessionID stri
 			return fresh.apply(ctx, r.Values)
 		},
 	}
+	op.OwnerOnly = change.ownerOnly
 	if change.runtime != nil && a.Action == "set" && !sensitive {
 		op.ExtensionConfig = change.runtime
 	}

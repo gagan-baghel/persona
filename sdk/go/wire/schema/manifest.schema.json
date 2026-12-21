@@ -474,6 +474,7 @@
         "lark_token_providers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/LarkTokenProviderItem"}},
         "repository_providers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/RepositoryProviderItem"}},
         "deployment_verifiers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/DeploymentVerifierItem"}},
+        "entry_settings": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"$ref": "#/$defs/EntrySettingsItem"}},
         "text_lookup": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/TextLookupItem"}},
         "memory_sources": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"$ref": "#/$defs/MemorySourceItem"}},
         "disk_offload": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/DiskOffloadItem"}},
@@ -1677,6 +1678,16 @@
       "properties": {
         "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$"},
         "title": {"type": "string", "minLength": 1, "maxLength": 40}
+      },
+      "required": ["id", "title"]
+    },
+    "EntrySettingsItem": {
+      "description": "Settings the extension keeps per entry (such as one group per paired account), offered to the assistant's persona_settings as extension.<extension>.<entry> and extension.<extension>.<entry>.<field> (entry_settings.list / entry_settings.update; entry_settings.schema.json). Needs the program to speak the protocol. Every change is confirmed by the owner on the phone: no trusted caller, reversible auto-approve or scoped grant skips that card.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/ID"},
+        "title": {"type": "string", "minLength": 1, "maxLength": 80, "description": "What one entry is, for the model and the card (\"Accounts\")."}
       },
       "required": ["id", "title"]
     },
