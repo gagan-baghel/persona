@@ -799,7 +799,11 @@ func TestDistBudget(t *testing.T) {
 	// catalog's retry backoff lifted once the sign-in differs from the one a failed discovery started with (#35881,
 	// `integrations/antigravity/{src,lib}/models.{ts,js}` and `lib/runtime.js`), adds 604 B packed (main measured
 	// 554,114 B at 6792437212; 554,718 B with this change, exact measured size).
-	const budget = 554_718
+	// Post-v0.24.0-freeze runtime fixes (#36227, #36244, #36201, #36275, #36406, #36395, #36441, #36450, #36453,
+	// #36469, #36575, #36629, #36527) add 203 B packed after the read-only ACP pool reuse (#36244) already compresses
+	// the Antigravity residue: main measured 554,718 B at the freeze 652962f7 and 554,921 B at ad76e80f05 with Go
+	// 1.27.1, reproduced twice. Raise to the exact measured size rather than weakening the gate (#36693).
+	const budget = 554_921
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
