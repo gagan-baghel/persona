@@ -6,13 +6,16 @@ import type { FeedCache } from "./feed-cache";
 const idb = vi.hoisted(() => ({
   prepared: [] as string[],
   written: [] as string[],
+  writeHook: undefined as ((page: FeedCache, current: () => boolean) => Promise<boolean>) | undefined,
 }));
 vi.mock("./feed-cache-idb", () => ({
   prepareFeedCachePage: (_scope: string, page: FeedCache) => {
     idb.prepared.push(`${page.sessionID}@${page.rev}`);
     return page;
   },
-  writePreparedFeedCachePage: async (_scope: string, page: FeedCache) => {
+  writePreparedFeedCachePage: async (_scope: string, page: FeedCache, current: () => boolean = () => true) => {
+    if (idb.writeHook) return idb.writeHook(page, current);
+    if (!current()) return false;
     idb.written.push(`${page.sessionID}@${page.rev}`);
     return true;
   },
@@ -30,6 +33,7 @@ beforeEach(async () => {
   vi.resetModules();
   idb.prepared = [];
   idb.written = [];
+  idb.writeHook = undefined;
   idle = [];
   vi.stubGlobal("indexedDB", {});
   vi.stubGlobal("requestIdleCallback", (run: () => void) => { idle.push(run); return idle.length; });
@@ -112,5 +116,82 @@ describe("queued IndexedDB page writes", () => {
     await expect(queued).resolves.toBe(false);
     while (idle.length) await runIdle();
     expect(idb.prepared).toEqual([]);
+  });
+
+  it("fences an in-flight write when the page is deleted, discarded, or cleared before commit", async () => {
+    const scope = cache.feedCacheScope()!;
+    const pending: { page: FeedCache; current: () => boolean; finish: () => void }[] = [];
+    idb.writeHook = (p, current) => new Promise<boolean>((resolve) => {
+      pending.push({
+        page: p,
+        current,
+        finish: () => {
+          if (!current()) { resolve(false); return; }
+          idb.written.push(`${p.sessionID}@${p.rev}`);
+          resolve(true);
+        },
+      });
+    });
+
+    const first = sync.writeCachedFeedPage(scope, page("a", 1));
+    idle.shift()?.();
+    await settle();
+    expect(pending).toHaveLength(1);
+
+    await sync.deleteCachedPage(scope, "machine-demo", "a");
+    expect(pending[0].current()).toBe(false);
+    pending.shift()!.finish();
+    await expect(first).resolves.toBe(false);
+    expect(idb.written).toEqual([]);
+
+    // Same for whole-scope discardFeedCacheSync (e.g. malformed localStorage record).
+    const second = sync.writeCachedFeedPage(scope, page("b", 1));
+    idle.shift()?.();
+    await settle();
+    expect(pending).toHaveLength(1);
+
+    await sync.discardFeedCacheSync(scope, null);
+    expect(pending[0].current()).toBe(false);
+    pending.shift()!.finish();
+    await expect(second).resolves.toBe(false);
+    expect(idb.written).toEqual([]);
+  });
+
+  it("fences an in-flight write when a newer write for the same session supersedes it", async () => {
+    const scope = cache.feedCacheScope()!;
+    let releaseOlder: (() => void) | undefined;
+    let olderCurrent: (() => boolean) | undefined;
+    idb.writeHook = (p, current) => {
+      if (p.rev === 1) {
+        olderCurrent = current;
+        return new Promise<boolean>((resolve) => {
+          releaseOlder = () => {
+            if (!current()) { resolve(false); return; }
+            idb.written.push(`${p.sessionID}@${p.rev}`);
+            resolve(true);
+          };
+        });
+      }
+      if (!current()) return Promise.resolve(false);
+      idb.written.push(`${p.sessionID}@${p.rev}`);
+      return Promise.resolve(true);
+    };
+
+    const older = sync.writeCachedFeedPage(scope, page("a", 1));
+    idle.shift()?.();
+    await settle();
+    expect(releaseOlder).toBeDefined();
+
+    // A newer page for the same session arrives and flushes while rev 1 is still in flight.
+    const newer = sync.writeCachedFeedPage(scope, page("a", 2));
+    sync.flushQueuedWrites();
+    await expect(newer).resolves.toBe(true);
+    expect(idb.written).toEqual(["a@2"]);
+
+    // When the older write finally resumes, its fence must reject it instead of overwriting rev 2.
+    expect(olderCurrent?.()).toBe(false);
+    releaseOlder?.();
+    await expect(older).resolves.toBe(false);
+    expect(idb.written).toEqual(["a@2"]);
   });
 });
