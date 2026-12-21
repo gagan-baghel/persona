@@ -104,6 +104,7 @@ func TestP0D1BlockDependentsDoesNotCascadeUnverifiedOrOwnerConfirmable(t *testin
 		Workspace:    "/code/app",
 		Revision:     "rev-0",
 	}
+	upstream.UnverifiedCause = permconfirm.CauseAgentUnknown // a resolved target whose launcher's agent is unproven
 	previews := []assistantwire.TaskPermissionPreview{
 		upstream,
 		{Revision: "rev-1", Effective: proto.ModeBypass, Machine: "mac", Workspace: "/code/app"},
