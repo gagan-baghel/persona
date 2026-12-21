@@ -157,7 +157,7 @@ func (s *Service) taskWorking(ctx context.Context, mid, sid string, row startRow
 		s.logf("task %s: its agent %s/%s's start came after the turn it began was taken up: no new stretch", t.ID, mid, short(sid))
 		return
 	}
-	if ok && deferUnconfirmedListStart(ctx, s, t.ID, mid, sid, row, t.Supervision != nil, t.Supervision != nil && (taskapp.ShouldMarkSupervisionResumed(t.Supervision.State, len(t.Supervision.Reviews), t.Supervision.Waits != nil) || t.Phase == assistantwire.TaskPhaseDone)) {
+	if ok && deferUnconfirmedListStart(ctx, s, t, mid, sid, row, t.Supervision != nil && (taskapp.ShouldMarkSupervisionResumed(t.Supervision.State, len(t.Supervision.Reviews), t.Supervision.Waits != nil) || t.Phase == assistantwire.TaskPhaseDone)) {
 		return
 	}
 	if !ok {

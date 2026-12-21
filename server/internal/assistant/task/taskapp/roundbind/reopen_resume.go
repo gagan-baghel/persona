@@ -360,17 +360,53 @@ func SameTurnAnchor(aKnown, bKnown bool, aKey, bKey, aState, bState string, aAt,
 	return aKnown == bKnown && aKey == bKey && aState == bState && aAt.Equal(bAt)
 }
 
+// PromptSentAfterSettled reports whether progressAt (a prompt send or active progress recorded on
+// the session) is strictly after every settled timestamp of the task (turn end, turn judgment,
+// latest review/park, latest progress report).
+func PromptSentAfterSettled(progressAt time.Time, settled ...time.Time) bool {
+	if progressAt.IsZero() {
+		return false
+	}
+	var latest time.Time
+	for _, ts := range settled {
+		if ts.After(latest) {
+			latest = ts
+		}
+	}
+	return progressAt.After(latest)
+}
+
+// CandidateSkip decides whether a watchTurn candidate should be skipped based on deferred-action
+// hold, in-memory looked dedup, settled-ledger dedup, and retry backoff.
+func CandidateSkip(deferredActive, ignoreLooked, lookedMatch, sameSettledRecord, retryWaits, retryStale, retryActive bool) (skip, recordLooked, pruneRetry bool) {
+	if deferredActive {
+		return true, false, false
+	}
+	skip = !ignoreLooked && lookedMatch
+	if !skip && !ignoreLooked && sameSettledRecord {
+		skip, recordLooked = true, true
+	}
+	if retryWaits && retryStale {
+		pruneRetry = true
+	} else if retryWaits && retryActive {
+		skip = true
+	}
+	return skip, recordLooked, pruneRetry
+}
+
 // DeferUnconfirmedListStart checks whether a FromList working edge on an idle supervised task
 // might be an older-node idle compaction and defers it without touching the node on the fleet
-// queue. It persists the unconfirmed marker synchronously (seeded with the current ledger turn key
-// when known for the same session), then runs an off-queue transcript read under enter/done without
-// completionMu; when that read finishes, it re-enters runLocked and applies onConfirmed or
-// ApplyDeferredRealStart only when stillCurrent reports that the task, marker, and ledger have not
-// moved. If the node read fails, the marker stays persisted so accept and settlement fail closed.
+// queue. It skips deferral when a prompt/progress was recorded after the task settled or when no
+// settled turn/review/done state exists. Otherwise it persists the unconfirmed marker synchronously
+// (seeded with the current ledger turn key when known for the same session), then runs an off-queue
+// transcript read under enter/done without completionMu; when that read finishes, it re-enters
+// runLocked and applies onConfirmed or ApplyDeferredRealStart only when stillCurrent reports that
+// the task, marker, and ledger have not moved. If the node read fails, the marker stays persisted
+// so accept and settlement fail closed.
 func DeferUnconfirmedListStart(
 	fromList, hasSup bool,
 	heard func() bool,
-	turnInfo func() (known, hasKey, notBefore, sameSession bool, key string),
+	turnInfo func() (known, hasKey, settledTurn, sameSession, promptAfterSettled bool, key string),
 	shouldCheck bool,
 	at, deferAt time.Time,
 	markUnconfirmed func(string),
@@ -386,12 +422,12 @@ func DeferUnconfirmedListStart(
 	if !fromList || !hasSup || heard() {
 		return false
 	}
-	known, hasKey, notBefore, sameSession, key := turnInfo()
-	if !ShouldCheckIdleCompactionListEdge(known, hasKey, notBefore, shouldCheck, false) {
+	known, hasKey, settledTurn, sameSession, promptAfterSettled, key := turnInfo()
+	if promptAfterSettled || !ShouldCheckIdleCompactionListEdge(known, hasKey, settledTurn, shouldCheck, false) {
 		return false
 	}
 	seedKey := ""
-	if known && notBefore && sameSession && hasKey {
+	if known && settledTurn && sameSession && hasKey {
 		seedKey = key
 	}
 	markUnconfirmed(seedKey)

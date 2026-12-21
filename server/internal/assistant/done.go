@@ -104,15 +104,18 @@ type taskDoneCheck struct {
 	unlinked []unlinkedPane
 }
 
-func progressKindAt(v *Supervision) (string, time.Time) {
+func supervisionTimes(v *Supervision) (progKind string, progAt, lastRev time.Time) {
 	if v != nil && v.Progress != nil {
-		return v.Progress.Kind, v.Progress.At
+		progKind, progAt = v.Progress.Kind, v.Progress.At
 	}
-	return "", time.Time{}
+	if v != nil && len(v.Reviews) > 0 {
+		lastRev = v.Reviews[len(v.Reviews)-1].At
+	}
+	return
 }
 func effectiveWorkFor(t Todo, work time.Time, worked bool) (time.Time, bool) {
 	if t.Supervision != nil {
-		k, at := progressKindAt(t.Supervision)
+		k, at, _ := supervisionTimes(t.Supervision)
 		return roundbind.EffectiveReopenedWork(t.ReopenedAt, work, worked, t.Supervision.ResumedAt, k, at)
 	}
 	return work, worked

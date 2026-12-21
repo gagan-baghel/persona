@@ -329,7 +329,7 @@ func TestDeferUnconfirmedListStartAndWatchRetryBackoff(t *testing.T) {
 	var seeded, confirmed string
 	readStarted, releaseRead, doneCh := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	deferred := DeferUnconfirmedListStart(true, true, func() bool { return false },
-		func() (bool, bool, bool, bool, string) { return true, true, true, true, "turn-1" },
+		func() (bool, bool, bool, bool, bool, string) { return true, true, true, true, false, "turn-1" },
 		true, t0.Add(time.Second), t0,
 		func(k string) { seeded = k },
 		func() bool { return true }, func() { close(doneCh) },
@@ -351,11 +351,28 @@ func TestDeferUnconfirmedListStartAndWatchRetryBackoff(t *testing.T) {
 		t.Fatalf("confirmed tailKey = %q, want turn-1", confirmed)
 	}
 
+	// Prompt sent after settled or unjudged turn with !shouldCheck skips deferral immediately.
+	if DeferUnconfirmedListStart(true, true, func() bool { return false },
+		func() (bool, bool, bool, bool, bool, string) { return false, false, false, false, true, "" },
+		true, t0.Add(time.Second), t0, func(string) { t.Fatal("must not mark when prompt sent after settled") },
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil) {
+		t.Fatal("prompt sent after settled must not defer")
+	}
+	if DeferUnconfirmedListStart(true, true, func() bool { return false },
+		func() (bool, bool, bool, bool, bool, string) { return true, true, false, true, false, "turn-1" },
+		false, t0.Add(time.Second), t0, func(string) { t.Fatal("must not mark for unjudged turn without review/done state") },
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil) {
+		t.Fatal("unjudged turn without review/done state must not defer")
+	}
+	if !PromptSentAfterSettled(t0.Add(time.Second), t0) || PromptSentAfterSettled(t0, t0.Add(time.Second)) || PromptSentAfterSettled(time.Time{}, t0) {
+		t.Fatal("PromptSentAfterSettled boundary check failed")
+	}
+
 	// Off-queue real start: preserves newer settle timer and newer done report while starting work.
 	doneCh2 := make(chan struct{})
 	canceledTimer, clearedDone, startedWork := false, false, false
 	DeferUnconfirmedListStart(true, true, func() bool { return false },
-		func() (bool, bool, bool, bool, string) { return true, true, true, true, "turn-1" },
+		func() (bool, bool, bool, bool, bool, string) { return true, true, true, true, false, "turn-1" },
 		true, t0.Add(time.Second), t0,
 		func(string) {}, func() bool { return true }, func() { close(doneCh2) },
 		func() ([]proto.Item, bool) { return realItems, true },
@@ -374,6 +391,12 @@ func TestDeferUnconfirmedListStartAndWatchRetryBackoff(t *testing.T) {
 	}
 	if !WatchNeedsResumedOrUnconfirmed(true, true, false, true, false, false, false, false, false, false) {
 		t.Fatal("unconfirmed mark without retryHold must trigger watchTurn")
+	}
+	if skip, rec, prune := CandidateSkip(false, true, true, false, true, false, true); !skip || rec || prune {
+		t.Fatalf("ignoreLooked must still honor active retryHold: skip=%v rec=%v prune=%v", skip, rec, prune)
+	}
+	if skip, rec, prune := CandidateSkip(false, true, true, false, true, true, true); skip || rec || !prune {
+		t.Fatalf("ignoreLooked with stale retry must not skip and must prune: skip=%v rec=%v prune=%v", skip, rec, prune)
 	}
 }
 
