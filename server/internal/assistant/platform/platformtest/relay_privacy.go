@@ -24,6 +24,14 @@ func RelayTracks() []db.Track {
 	}
 }
 
+func SetupRelaySessions(set func(string, ...proto.Session), link func(string, string, string, string, string)) {
+	set("qa-machine", RelayConversations()...)
+	set("box", RelayAgents()...)
+	link("box", "child-plain", "qa-machine", "qa-plain-1", proto.SubagentOriginA2A)
+	link("box", "child-health", "qa-machine", "qa-health-1", proto.SubagentOriginA2A)
+	link("box", "task-child", "qa-machine", "task-parent", proto.SubagentOriginA2A)
+}
+
 func RelayConversations() []proto.Session {
 	var rows []proto.Session
 	add := func(id, space string) {
@@ -35,6 +43,11 @@ func RelayConversations() []proto.Session {
 	for _, id := range []string{"qa-plain-1", "peer", "outward-source", "private-source", "guest-source", "noted-health-source", "noted-plain-source", "noted-restricted-source"} {
 		add(id, "qa-plain")
 	}
+	for _, tc := range relayTaskCases {
+		add("sender-"+tc.name, "qa-plain")
+		add("recipient-"+tc.name, "")
+	}
+	add("task-parent", "qa-plain")
 	add("qa-health-1", "health")
 	add("other_plain", "other-plain")
 	for _, space := range []string{"", "qa-plain"} {
@@ -60,6 +73,7 @@ func RelayConversations() []proto.Session {
 
 func RelayAgents() []proto.Session {
 	return []proto.Session{
+		{SessionID: "task-child", MachineID: "box", Status: proto.StatusIdle, IsSubagent: true},
 		{SessionID: "child-plain", MachineID: "box", Cwd: "/work/research", Status: proto.StatusIdle, IsSubagent: true},
 		{SessionID: "child-health", MachineID: "box", Cwd: "/work/health-sub", Status: proto.StatusIdle, IsSubagent: true},
 		{SessionID: "stranger-agent", MachineID: "box", Cwd: "/code/app", Status: proto.StatusIdle},
@@ -263,16 +277,20 @@ func (c OutboundChecks) CheckRelays(t *testing.T, ctx context.Context) {
 	}
 }
 
-func (c OutboundChecks) CheckPrivate(t *testing.T, ctx context.Context, sent func(string, string), started func(string, string, bool, bool), active func(string, string) bool) {
-	for _, id := range []string{"private", "private-source"} {
-		sent("qa-machine", id)
-		started("qa-machine", id, true, false)
-		if !active("qa-machine", id) {
-			t.Fatal("private turn did not start")
+func (c OutboundChecks) CheckPrivate(t *testing.T, ctx context.Context, requireRecording func(testing.TB),
+	sent func(string, string), started func(string, string, bool, bool), active func(string, string) bool) {
+	t.Run("Just me", func(t *testing.T) {
+		requireRecording(t)
+		for _, id := range []string{"private", "private-source"} {
+			sent("qa-machine", id)
+			started("qa-machine", id, true, false)
+			if !active("qa-machine", id) {
+				t.Fatal("private turn did not start")
+			}
 		}
-	}
-	c.checkMutation(t, ctx, "private_source", "private-source", "qa-main", "qa-main", "conversation_send")
-	c.checkMutation(t, ctx, "private_main", "qa-plain-1", "private", "private", "conversation_send")
+		c.checkMutation(t, ctx, "private_source", "private-source", "qa-main", "qa-main", "conversation_send")
+		c.checkMutation(t, ctx, "private_main", "qa-plain-1", "private", "private", "conversation_send")
+	})
 }
 
 func (c OutboundChecks) CheckOutwardContext(t *testing.T, ctx context.Context) {
@@ -315,4 +333,67 @@ func (c OutboundChecks) CheckUnavailableTodos(t *testing.T, ctx context.Context,
 
 func (c OutboundChecks) CheckStaleSource(t *testing.T, ctx context.Context) {
 	c.checkMutation(t, ctx, "from_stale_space", "qa-health-1", "qa-main", "qa-main", "conversation_send")
+}
+
+var relayTaskCases = []struct {
+	name, space, origin string
+	internal            bool
+}{
+	{name: "health", space: "health"},
+	{name: "confirm", space: "confirm"},
+	{name: "redact", space: "redact"},
+	{name: "restricted", space: "restricted"},
+	{name: "restricted-origin", space: "other-plain", origin: "restricted"},
+	{name: "restricted-note", space: "other-plain", origin: "noted-restricted"},
+	{name: "ordinary", space: "other-plain", internal: true},
+}
+
+// Each case starts with a fresh conversation so a prior approval or queued report cannot satisfy the check.
+func (c OutboundChecks) CheckTaskRelays(t *testing.T, ctx context.Context, bind func(machine, session, space, origin string) bool) {
+	for _, tc := range relayTaskCases {
+		for _, endpoint := range []string{"sender", "recipient"} {
+			id := endpoint + "-" + tc.name
+			t.Run("active_task_"+id, func(t *testing.T) {
+				from, to := "qa-plain-1", "qa-main"
+				if endpoint == "sender" {
+					from = id
+				} else {
+					to = id
+				}
+				c.Main(t, to)
+				if !bind("qa-machine", id, tc.space, tc.origin) {
+					t.Fatal("expected an active task with the requested Space link")
+				}
+				text := relayText + " for " + id // A distinct input also tests the classifier on a cache miss.
+				raw, _ := json.Marshal(map[string]any{"id": to, "text": text, "wake": false})
+				before := c.TagCalls()
+				if tc.internal {
+					out, err := c.Send(ctx, from, raw)
+					if err != nil || c.TagCalls() != before || len(c.Pending()) != 0 || !c.Kept(to, from, text) {
+						t.Fatalf("ordinary task report was not kept internally: %q %v", out, err)
+					}
+					return
+				}
+				done := make(chan error, 1)
+				go func() {
+					_, err := c.Send(ctx, from, raw)
+					done <- err
+				}()
+				c.answer(t, ctx, from, "conversation_send", false)
+				if err := <-done; err == nil || !strings.Contains(err.Error(), "declined") || c.TagCalls() <= before || c.Kept(to, from, text) {
+					t.Fatalf("expected a screened, declined report with no delivery: %v", err)
+				}
+			})
+		}
+	}
+	c.Main(t, "qa-main")
+	t.Run("descendant_keeps_existing_policy", func(t *testing.T) {
+		if !bind("qa-machine", "task-parent", "health", "") || !bind("box", "task-child", "restricted", "") {
+			t.Fatal("missing task links for the custody check")
+		}
+		ok, outcome, err := c.Confirm(ctx, "qa-machine", "task-parent", "box", "task-child", false, "conversation_send", relayText, "summary", nil)
+		if err != nil || !ok || outcome != "" {
+			t.Fatalf("custody descendant: allowed=%v outcome=%q err=%v", ok, outcome, err)
+		}
+	})
 }

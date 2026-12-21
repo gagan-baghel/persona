@@ -27,10 +27,7 @@ func TestPrivacyDecideSpaceTimeoutAndCustodyBoundary(t *testing.T) {
 	store.trackRegistryStore.rows = append(store.trackRegistryStore.rows, platformtest.RelayTracks()...)
 	s.trackReg.mu.Unlock()
 	s.tracksChanged()
-	f.setSessions("qa-machine", platformtest.RelayConversations()...)
-	f.setSessions("box", platformtest.RelayAgents()...)
-	s.recordSubagentLink("box", "child-plain", "qa-machine", "qa-plain-1", proto.SubagentOriginA2A)
-	s.recordSubagentLink("box", "child-health", "qa-machine", "qa-health-1", proto.SubagentOriginA2A)
+	platformtest.SetupRelaySessions(f.setSessions, s.recordSubagentLink)
 
 	// A tagging timeout in an ordinary space uses the general default.
 	f.mu.Lock()
@@ -68,9 +65,12 @@ func TestPrivacyDecideSpaceTimeoutAndCustodyBoundary(t *testing.T) {
 	checks.CheckOutwardContext(t, withOutwardReader(ctx))
 	stale := callerSpaceSnapshot{machine: "qa-machine", session: "qa-health-1", known: true, row: proto.Session{Space: "qa-plain"}}
 	checks.CheckStaleSource(t, context.WithValue(ctx, callerSpaceSnapshotKey{}, stale))
-	t.Run("Just me", func(t *testing.T) {
-		needsRecordingModule(t)
-		checks.CheckPrivate(t, ctx, s.justMeSent, s.justMeStarted, s.justMeNow)
+	checks.CheckPrivate(t, ctx, needsRecordingModule, s.justMeSent, s.justMeStarted, s.justMeNow)
+	checks.CheckTaskRelays(t, ctx, func(machine, sid, space, origin string) bool {
+		link := TodoSpace{MachineID: machine, Space: space}
+		putTodo(s, Todo{ID: sid, Origin: origin, Spaces: []TodoSpace{link}, Agents: []TodoAgent{{MachineID: machine, SessionID: sid}}})
+		task, open := s.openTodoOfAgent(machine, sid)
+		return open && task.ID == sid && len(task.Spaces) == 1 && task.Spaces[0] == link
 	})
 	logical := struct {
 		*infoCategoryMemStore
