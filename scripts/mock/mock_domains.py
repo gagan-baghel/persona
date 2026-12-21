@@ -158,6 +158,7 @@ DOMAINS = [
     "row_steps_mock",  # In Progress rows' step counts, checklists, summaries and subtasks (#25668), MOCK_ROW_STEPS
     "card_again_mock",  # a pending card pushed again with a later created_at (#24527), GET /mock/ask-again
     "screen_held_mock",  # Claude Code's held message from another session as a card (#25941), MOCK_SCREEN_HELD
+    "screen_plugin_ask_mock",  # Claude Code's question about turning on a plugin, before and after #38023, MOCK_SCREEN_PLUGIN
     "still_running_mock",  # a closed task's Agent still running something: still_running on close (#25811), MOCK_STILL_RUNNING
     "link_press_mock",  # links to press and hold at the end of the main conversation (#26211), MOCK_LINK_PRESS
     "assistant_archived_mock",  # n archived Persona chats for the drawer's and All Chats' Archived (#25970), MOCK_ASSISTANT_ARCHIVED

@@ -154,6 +154,21 @@ class RegistryTests(unittest.TestCase):
         self.assertNotIn("deliver", nokeys["held"])
         self.assertEqual(held.HELD["held"]["from"], "发布指挥")  # each card a copy: the template keeps its sender
 
+    def test_screen_plugin_ask_mock_cards(self):
+        """MOCK_SCREEN_PLUGIN (#38023): the plugin question's card as an older hub and as this one reads it."""
+        import types
+        import screen_plugin_ask_mock as plugin
+        hub = types.SimpleNamespace(REVIEW="review", ago=lambda **_: "then", later=lambda **_: "soon")
+        before = plugin.card(hub, "before")
+        after = plugin.card(hub, "after")
+        self.assertEqual(before["session_id"], "review")
+        self.assertEqual([o.get("kind", "") for o in before["dialog"]["options"]], ["", "type_something", "chat"])
+        self.assertEqual(before["dialog"]["options"][1]["text"], "Turn it on")
+        self.assertEqual([(o["label"], o.get("kind", "")) for o in after["dialog"]["options"]],
+                         [("Not now", ""), ("Turn it on", ""), ("Chat about this", "chat")])
+        self.assertNotEqual(before["id"], after["id"])  # the revisions differ: two cards, never one replacing the other
+        self.assertIn("  2. Turn it on\n", after["screen"])
+
     def test_link_press_mock_items(self):
         """MOCK_LINK_PRESS (#26211): the two messages that end the main conversation, as mock_hub.py appended them."""
         import types
