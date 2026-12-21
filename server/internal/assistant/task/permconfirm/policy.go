@@ -77,17 +77,21 @@ func PermissionWorkspace(resolvedPath, resolvedMachine, taskMachine, cwd string,
 // Generic runtimes can degrade auto to bypass, and terminal Codex uses local config for modes other than plan and
 // bypass.
 //
-// The launcher's listed modes count only through fit.SupportsPermissionMode: a runtime's list narrows its agent, but
+// The launcher's listed modes count through fit.SupportsPermissionMode: a runtime's list narrows its agent, but
 // Claude Code's modes are fixed (proto.Launcher.PermissionModes, dispatchcap's profile), and its start ignores a list
-// (ApplyResolvedToParams), so a list on a herdr-hosted Claude Code launcher must not refuse Full access here.
+// (ApplyResolvedToParams), so a list on a herdr-hosted Claude Code launcher must not refuse Full access here. An
+// external wrapper is the exception: it is offered only the modes its own list proves it takes.
 func SupportsConfirmedMode(machineEngine string, launch assistantwire.ResolvedLaunchWire, fit models.StartAgent, mode string) bool {
-	if mode == "" || fit.Snapshot == "" || fit.Snapshot != fit.Agent || !fit.SupportsPermissionMode(mode) ||
-		proto.IsExternalLauncher(launch.LegacyLauncher) {
+	if mode == "" || fit.Snapshot == "" || fit.Snapshot != fit.Agent || !fit.SupportsPermissionMode(mode) {
 		return false
 	}
 	host := cmp.Or(launch.Host, machineEngine)
-	terminal := models.IsTerminalLauncherSource(fit.Source, fit.Agent) &&
-		(host == "" || host == proto.EngineHerdrBoth || proto.IsEngineHost(host) && !proto.RuntimeEngine(host))
+	isExternal := proto.IsExternalLauncher(launch.LegacyLauncher) || fit.Source == proto.ExternalLauncherSource
+	if isExternal && fit.PermissionModes != 0 && !fit.PermissionModes.Has(mode) { // a wrapper takes what its own list proves (#38042)
+		return false
+	}
+	terminalHost := host == "" || host == proto.EngineHerdrBoth || proto.IsEngineHost(host) && !proto.RuntimeEngine(host)
+	terminal := (models.IsTerminalLauncherSource(fit.Source, fit.Agent) || isExternal) && terminalHost
 	agyHost := fit.Agent == "agy" && (host == proto.HostAgy || host == "companion")
 	if mode == proto.ModeBypass {
 		return fit.AutoAccept || terminal && slices.Contains([]string{"claude", "codex", "agy", "cursor"}, fit.Agent) || agyHost ||
@@ -310,10 +314,17 @@ func ValidateTaskPermissionStart(p *assistantwire.TaskPermissionPreview, readonl
 		return nil
 	}
 	if readonly || r.Capability == "readonly" || r.LegacyMode != permission ||
-		!SupportsConfirmedMode(machineEngine, r, fit, permission) && !(ownerConfirmed(*p) && fit.SupportsPermissionMode(permission)) {
+		!SupportsConfirmedMode(machineEngine, r, fit, permission) && !(ownerConfirmed(*p) && fit.SupportsPermissionMode(permission)) ||
+		ownerConfirmed(*p) && overWorkspaceCeiling(permission, capability, r) {
 		return ErrExecutionPermissionChanged
 	}
 	return nil
+}
+
+// overWorkspaceCeiling says mode needs more than a workspace ceiling the task or its resolved launch has: the owner's
+// confirmation of an unverified row never lifts the ceiling, as a verified row leaves such a mode out of its choices.
+func overWorkspaceCeiling(mode, capability string, r assistantwire.ResolvedLaunchWire) bool {
+	return (capability == "workspace" || r.Capability == "workspace") && dispatchcap.ModeRequiredCeiling(mode) == "full"
 }
 
 // MatchesWorkerMode checks a node observation against a confirmed launch.
@@ -359,13 +370,34 @@ func EvaluateResolvedPermission(
 			}
 		}()
 	}
+	readonlyIntent := readonly || taskReadonly || r.Capability == "readonly" || r.LegacyMode == proto.ModePlan || dispatchcap.IsPlanCapability(taskCap)
+	if fit.Agent == "" || fit.Snapshot == "" {
+		// Nothing proves what agent the launcher runs, so no mode can be verified. The row stays unverified and names
+		// the mode the task explicitly asks for (its own, its workspace's or its role's), the one the owner may confirm
+		// (OwnerConfirmable), not a default guessed from the unproven agent; a read-only task's stays as it was.
+		if agentManagedFn() {
+			MarkAgentManaged(p)
+			return
+		}
+		if p.Reason = "unverified"; !readonlyIntent {
+			p.Requested = cmp.Or(taskPerm, dispatchcap.TaskWorkspaceMode(taskCap, r, callerPerm, false), r.ConfiguredLegacyMode())
+		}
+		// A mode no start would take reads unsupported, as on the verified path below, so the owner is never offered a
+		// confirmation that cannot launch: one above a workspace task's ceiling, one the launcher's agent does not take,
+		// or any on a continuation bound to an execution grant (its start needs a proven agent, ValidateExecutionStart).
+		if p.Requested != "" && !readonlyIntent && (overWorkspaceCeiling(p.Requested, taskCap, r) ||
+			fit.Agent != "" && !fit.SupportsPermissionMode(p.Requested) || execDecisionID != "") {
+			p.Reason = "unsupported"
+		}
+		return
+	}
 	if !models.StartTakesModes(fit.Agent) && !dispatchcap.IsPlanCapability(taskCap) {
 		// It starts in no mode whatever the task says (task_plan saves none): its own settings decide, and a read-only
 		// task is held to reading by its first message.
 		MarkAgentManaged(p)
 		return
 	}
-	if readonly || taskReadonly || r.Capability == "readonly" || r.LegacyMode == proto.ModePlan || dispatchcap.IsPlanCapability(taskCap) {
+	if readonlyIntent {
 		p.Effective, p.Source = proto.ModePlan, "explicit"
 		if requested != "" && requested != proto.ModePlan {
 			p.Reason = "readonly"
@@ -536,6 +568,11 @@ func BlockDependents(previews []assistantwire.TaskPermissionPreview, afters [][]
 		blocked = blocked[1:]
 		blockedCount++
 		readyCount--
+		// An unverified or owner-confirmable upstream row is not a hard-blocked invalid target;
+		// keep ready downstream tasks unblocked so confirming the upstream row starts the batch cleanly.
+		if previews[idx].Reason == "unverified" || previews[idx].OwnerConfirmable || OwnerConfirmable(previews[idx]) {
+			continue
+		}
 		for _, id := range []string{reservedIDs[idx], reuseIDs[idx]} {
 			if id == "" {
 				continue
@@ -633,6 +670,9 @@ func samePreviewSlice(a, b []assistantwire.TaskPermissionPreview) bool {
 	}
 	for i := range a {
 		pa, pb := a[i], b[i]
+		// owner_confirmable is the server's own note on the row, derived from the rest of it: a client from before the
+		// field drops it when it sends the preview back, and ownerConfirms reads it from the fresh row only.
+		pa.OwnerConfirmable, pb.OwnerConfirmable = false, false
 		if len(pa.AllowedModes) == 0 && len(pb.AllowedModes) == 0 {
 			pa.AllowedModes, pb.AllowedModes = nil, nil
 		}

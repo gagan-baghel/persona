@@ -212,8 +212,9 @@ func Status(control string) (Msg, error) {
 }
 
 // Hold queues new connections before an external stop and permits eligible relays to replay.
+// It is used by an explicit deployment cutover, which does not require fleet idleness.
 func Hold(control string) (Msg, error) {
-	return command(control, Msg{T: MsgHold}, 10*time.Second, nil)
+	return command(control, Msg{T: MsgHold, Kind: KindDeploy}, 10*time.Second, nil)
 }
 
 // Unhold resumes routing to the serving slot after a canceled cutover.

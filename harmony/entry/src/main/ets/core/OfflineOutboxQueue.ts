@@ -67,8 +67,13 @@ function utf8ByteCount(value: string): number {
     } else if (code < 0x800) {
       bytes += 2;
     } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
-      bytes += 4;
-      i++;
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else {
+        bytes += 3;
+      }
     } else {
       bytes += 3;
     }
@@ -259,11 +264,21 @@ export class OfflineOutboxQueue {
     this.retiredScopes.delete(scope);
   }
 
+  private clearInFlightForScope(scope: string): void {
+    const prefix = scope + '\0';
+    for (const key of Array.from(this.inFlightIds)) {
+      if (key.startsWith(prefix)) {
+        this.inFlightIds.delete(key);
+      }
+    }
+  }
+
   forgetHub(hubId: string): void {
     if (!hubId) return;
     for (const scope of this.knownScopes) {
       if (isHubStateKey('outbox:' + scope, hubId)) {
         this.retiredScopes.add(scope);
+        this.clearInFlightForScope(scope);
       }
     }
     for (const qKey of Array.from(this.queues.keys())) {
@@ -271,6 +286,14 @@ export class OfflineOutboxQueue {
       const scope = sep >= 0 ? qKey.slice(0, sep) : qKey;
       if (isHubStateKey('outbox:' + scope, hubId)) {
         this.retiredScopes.add(scope);
+        this.clearInFlightForScope(scope);
+      }
+    }
+    for (const flightKey of Array.from(this.inFlightIds)) {
+      const sep = flightKey.indexOf('\0');
+      const scope = sep >= 0 ? flightKey.slice(0, sep) : flightKey;
+      if (isHubStateKey('outbox:' + scope, hubId)) {
+        this.inFlightIds.delete(flightKey);
       }
     }
   }
@@ -539,9 +562,12 @@ export class OfflineOutboxQueue {
         createdAt: cur.createdAt,
         updatedAt: nowMs
       };
-      this.inFlightIds.add(this.queueKey(scope, targetKey) + '\0' + id);
+      const flightKey = this.queueKey(scope, targetKey) + '\0' + id;
       decoded.doc.items[idx] = updated;
       await this.saveDoc(scope, targetKey, decoded.doc, epoch);
+      if (!this.retiredScopes.has(scope) && this.acceptsKey(offlineOutboxChatKey(scope, targetKey), epoch)) {
+        this.inFlightIds.add(flightKey);
+      }
       return updated;
     });
   }
@@ -554,36 +580,43 @@ export class OfflineOutboxQueue {
     errorCode: string = '',
     nowMs: number = Date.now()
   ): Promise<OfflineOutboxChatState> {
-    return this.runSerialized(scope, targetKey, async (epoch: number): Promise<OfflineOutboxChatState> => {
-      this.inFlightIds.delete(this.queueKey(scope, targetKey) + '\0' + id);
-      const raw = await this.storage.get(offlineOutboxChatKey(scope, targetKey));
-      const decoded = this.decodeDoc(raw, scope, targetKey, nowMs);
-      const idx = decoded.doc.items.findIndex((it: OfflineOutboxItem) => it.id === id);
-      if (idx < 0) {
+    const flightKey = this.queueKey(scope, targetKey) + '\0' + id;
+    try {
+      return await this.runSerialized(scope, targetKey, async (epoch: number): Promise<OfflineOutboxChatState> => {
+        const raw = await this.storage.get(offlineOutboxChatKey(scope, targetKey));
+        const decoded = this.decodeDoc(raw, scope, targetKey, nowMs);
+        this.inFlightIds.delete(flightKey);
+        const idx = decoded.doc.items.findIndex((it: OfflineOutboxItem) => it.id === id);
+        if (idx < 0) {
+          return { items: decoded.doc.items.slice(), optIn: decoded.doc.optIn };
+        }
+        if (outcome === 'sent') {
+          decoded.doc.items.splice(idx, 1);
+        } else {
+          const cur = decoded.doc.items[idx];
+          const isUnknown = outcome === 'failed_unknown' ||
+            cur.receiptState === 'unknown' ||
+            (cur.status !== 'sending' && cur.dispatchedBefore);
+          decoded.doc.items[idx] = {
+            id: cur.id,
+            scope: cur.scope,
+            targetKey: cur.targetKey,
+            text: cur.text,
+            status: isUnknown ? 'paused' : 'failed',
+            autoSendOnReconnect: false,
+            receiptState: isUnknown ? 'unknown' : 'failed',
+            dispatchedBefore: isUnknown ? true : false,
+            createdAt: cur.createdAt,
+            updatedAt: nowMs,
+            lastError: errorCode || cur.lastError || (isUnknown ? 'result_unknown' : 'offline')
+          };
+        }
+        await this.saveDoc(scope, targetKey, decoded.doc, epoch);
         return { items: decoded.doc.items.slice(), optIn: decoded.doc.optIn };
-      }
-      if (outcome === 'sent') {
-        decoded.doc.items.splice(idx, 1);
-      } else {
-        const cur = decoded.doc.items[idx];
-        const isUnknown = outcome === 'failed_unknown';
-        decoded.doc.items[idx] = {
-          id: cur.id,
-          scope: cur.scope,
-          targetKey: cur.targetKey,
-          text: cur.text,
-          status: isUnknown ? 'paused' : 'failed',
-          autoSendOnReconnect: false,
-          receiptState: isUnknown ? 'unknown' : 'failed',
-          dispatchedBefore: isUnknown ? true : false,
-          createdAt: cur.createdAt,
-          updatedAt: nowMs,
-          lastError: errorCode || (isUnknown ? 'result_unknown' : 'offline')
-        };
-      }
-      await this.saveDoc(scope, targetKey, decoded.doc, epoch);
-      return { items: decoded.doc.items.slice(), optIn: decoded.doc.optIn };
-    });
+      });
+    } finally {
+      this.inFlightIds.delete(flightKey);
+    }
   }
 
   async remove(scope: string, targetKey: string, id: string, nowMs: number = Date.now()): Promise<OfflineOutboxChatState> {
@@ -605,6 +638,7 @@ export class OfflineOutboxQueue {
 
   async clearScope(scope: string): Promise<void> {
     if (!scope) return;
+    this.clearInFlightForScope(scope);
     const targets = await this.listScopeTargets(scope);
     for (let i = 0; i < targets.length; i++) {
       const targetKey = targets[i];

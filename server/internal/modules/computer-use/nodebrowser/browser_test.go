@@ -1000,3 +1000,62 @@ cat >/dev/null
 		t.Fatalf("expected generic empty-result error, got: %v", err)
 	}
 }
+
+func TestProbeEgoCanceledContextDoesNotPoisonCache(t *testing.T) {
+	egoProbe.mu.Lock()
+	at, ok, note := egoProbe.at, egoProbe.ok, egoProbe.note
+	egoProbe.at, egoProbe.ok, egoProbe.note = time.Time{}, false, ""
+	egoProbe.mu.Unlock()
+	t.Cleanup(func() {
+		egoProbe.mu.Lock()
+		egoProbe.at, egoProbe.ok, egoProbe.note = at, ok, note
+		egoProbe.mu.Unlock()
+	})
+
+	// Script prints ready immediately when given a live context.
+	fakeEgoHome(t, true, false, false, "#!/bin/sh\necho 'ready 1'\n")
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if ready, why := probeEgo(canceled); ready || why != "" {
+		t.Fatalf("canceled probeEgo = (%v, %q), want (false, \"\")", ready, why)
+	}
+
+	// A healthy follow-up Status/probeEgo call must not inherit a 1-minute cached failure.
+	if ready, why := probeEgo(t.Context()); !ready || why != "" {
+		t.Fatalf("healthy follow-up probeEgo = (%v, %q), want (true, \"\")", ready, why)
+	}
+
+	// Reset cache and also cover mid-flight cancellation while ego-browser is still starting.
+	egoProbe.mu.Lock()
+	egoProbe.at, egoProbe.ok, egoProbe.note = time.Time{}, false, ""
+	egoProbe.mu.Unlock()
+
+	started := filepath.Join(t.TempDir(), "started")
+	fakeEgoHome(t, true, false, false, "#!/bin/sh\nif [ ! -f "+started+" ]; then\n  : > "+started+"\n  exec sleep 30\nfi\necho 'ready 2'\n")
+
+	midCtx, midCancel := context.WithCancel(t.Context())
+	go func() {
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				if _, err := os.Stat(started); err == nil {
+					midCancel()
+					return
+				}
+			case <-t.Context().Done():
+				return
+			}
+		}
+	}()
+
+	if ready, why := probeEgo(midCtx); ready || why != "" {
+		t.Fatalf("mid-flight canceled probeEgo = (%v, %q), want (false, \"\")", ready, why)
+	}
+
+	if ready, why := probeEgo(t.Context()); !ready || why != "" {
+		t.Fatalf("follow-up after mid-flight cancel = (%v, %q), want (true, \"\")", ready, why)
+	}
+}

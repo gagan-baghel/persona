@@ -153,30 +153,29 @@ var (
 // backfillInheritedItems applies the live writer's ancestor rule to the window already read, without more database
 // queries. The result is keyed by session, then by the item ids that session inherited rather than wrote itself.
 func backfillInheritedItems(ctx context.Context, origins map[string]db.ConversationOrigin, lines []db.SearchHitRow) (map[string]map[string]bool, error) {
-	indexed := map[conversationPlace]map[string]bool{}
-	bySession := map[string][]string{}
-	machines := map[string]string{}
+	indexed := map[conversationPlace]map[string][]string{}
+	wanted := map[conversationPlace]map[string]string{}
+	var sessions []conversationPlace
 	for _, l := range lines {
 		place := conversationPlace{machine: l.MachineID, session: l.SessionID}
 		if indexed[place] == nil {
-			indexed[place] = map[string]bool{}
+			indexed[place] = map[string][]string{}
+			wanted[place] = map[string]string{}
+			sessions = append(sessions, place)
 		}
-		if !indexed[place][l.ItemID] {
-			bySession[l.SessionID] = append(bySession[l.SessionID], l.ItemID)
-		}
-		indexed[place][l.ItemID] = true
-		machines[l.SessionID] = l.MachineID
+		indexed[place][l.ItemID] = append(indexed[place][l.ItemID], l.Body)
+		wanted[place][l.ItemID] = l.Body
 	}
-	read := func(_ context.Context, machine, session string, _ []string) (map[string]bool, error) {
+	read := func(_ context.Context, machine, session string, _ []string) (map[string][]string, error) {
 		return indexed[conversationPlace{machine: machine, session: session}], nil
 	}
 	out := map[string]map[string]bool{}
-	for session, items := range bySession {
-		present, err := inheritedSideItems(ctx, origins, machines[session], session, items, read)
+	for _, place := range sessions {
+		present, err := inheritedSideItems(ctx, origins, place.machine, place.session, wanted[place], read)
 		if err != nil {
 			return nil, err
 		}
-		out[session] = present
+		out[place.session] = present
 	}
 	return out, nil
 }

@@ -263,6 +263,28 @@ describe("selected transcript text actions", () => {
     return host;
   }
 
+  it("reads no selection on a scroll or a resize while no bar, pin or menu is open (#37406)", async () => {
+    const { host } = mountPane(<ChatPane draftKey={draftKey} itemId="reply" text="Some words to scroll past" />);
+    const scroller = host.firstElementChild!;
+    const read = vi.spyOn(document, "getSelection");
+    try {
+      await act(async () => {
+        scroller.dispatchEvent(new Event("scroll"));
+        window.dispatchEvent(new Event("resize"));
+        await new Promise(requestAnimationFrame);
+      });
+      expect(read).not.toHaveBeenCalled();
+      // a change of selection is still read
+      await act(async () => {
+        document.dispatchEvent(new Event("selectionchange"));
+        await new Promise(requestAnimationFrame);
+      });
+      expect(read).toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it.each([
     { gesture: "default", focus: false },
     { gesture: "mouse", focus: true },

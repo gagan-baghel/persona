@@ -227,3 +227,82 @@ test('resolveProjectCwd backtracks past greedy sibling prefixes and falls back t
     'must not return partial ancestor directory when suffix is missing, allowing transcriptCwd fallback',
   )
 })
+
+test('refresh reports changed when meta.json finishes writing or updates without modifying the transcript', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'persona-cursor-meta-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const workA = join(root, 'work-a')
+  const workB = join(root, 'work-b')
+  const chat = join(root, 'chats', 'workspace', cli)
+  const transcriptDir = join(root, 'projects', 'project', 'agent-transcripts', cli)
+  await Promise.all([
+    mkdir(workA, { recursive: true }),
+    mkdir(workB, { recursive: true }),
+    mkdir(chat, { recursive: true }),
+    mkdir(transcriptDir, { recursive: true }),
+  ])
+  await writeFile(join(chat, 'store.db'), '')
+  // Simulate Cursor replacing meta.json mid-write while the transcript already exists.
+  await writeFile(join(chat, 'meta.json'), '{"cwd":')
+  await writeFile(join(transcriptDir, cli + '.jsonl'), line('user', 'cli session') + '\n')
+
+  const store = cursorStore(root, { includeIde: true })
+  assert.equal(await store.refresh(), true)
+  assert.equal(store.rows()[0]?.read_only_reason, 'cursor_ide_read_only')
+
+  // Once meta.json finishes writing, refresh() must report changed even though the transcript fileRev did not change.
+  await writeFile(join(chat, 'meta.json'), JSON.stringify({ cwd: workA, hasConversation: true, createdAtMs: 1_700_000_000_000 }))
+  assert.equal(await store.refresh(), true, 'transition from cursor_ide_read_only to writable CLI session must mark catalog changed')
+  assert.equal(store.rows()[0]?.read_only_reason, undefined)
+  assert.equal(store.rows()[0]?.cwd, workA)
+  assert.equal(store.rows()[0]?.started_at, new Date(1_700_000_000_000).toISOString())
+
+  // An unchanged rescan must still report false.
+  assert.equal(await store.refresh(), false)
+
+  // Updating meta.json metadata (cwd) without touching the transcript must also report changed.
+  await writeFile(join(chat, 'meta.json'), JSON.stringify({ cwd: workB, hasConversation: true, createdAtMs: 1_700_000_000_000 }))
+  assert.equal(await store.refresh(), true, 'updated meta.json cwd must mark catalog changed')
+  assert.equal(store.rows()[0]?.cwd, workB)
+})
+
+test('includeIde projects assistant tool_use blocks with proto.Item tool_name, tool_input, and tool_use_id', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'persona-cursor-tools-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const transcripts = join(root, 'projects', 'project', 'agent-transcripts')
+  await mkdir(transcripts, { recursive: true })
+  const records = [
+    { role: 'user', message: { content: [{ type: 'text', text: 'check app.ts' }] } },
+    {
+      role: 'assistant',
+      timestamp: '2026-04-01T12:00:00.000Z',
+      message: {
+        content: [
+          { type: 'tool_use', id: 'toolu_read_1', name: 'read', input: { file_path: '/work/app.ts' } },
+          { type: 'tool_use', name: 'bash', input: ['not-a-plain-object'] },
+          { type: 'text', text: 'looks good' },
+        ],
+      },
+    },
+  ]
+  await writeFile(join(transcripts, editor + '.jsonl'), records.map(r => JSON.stringify(r)).join('\n') + '\n')
+
+  const store = cursorStore(root, { includeIde: true })
+  await store.refresh()
+  const [row] = store.rows()
+  const page = await store.items({ session_id: row.session_id, limit: 20 })
+  const toolItems = page.items.filter(item => item.kind === 'tool_use')
+
+  assert.equal(toolItems.length, 2)
+  assert.equal(toolItems[0].tool_name, 'Read')
+  assert.deepEqual(toolItems[0].tool_input, { file_path: '/work/app.ts' })
+  assert.equal(toolItems[0].tool_use_id, 'toolu_read_1')
+  assert.equal('name' in toolItems[0], false)
+  assert.equal('input' in toolItems[0], false)
+
+  assert.equal(toolItems[1].tool_name, 'Bash')
+  assert.equal(toolItems[1].tool_input, undefined)
+  assert.equal(toolItems[1].tool_use_id, undefined)
+  assert.equal('name' in toolItems[1], false)
+  assert.equal('input' in toolItems[1], false)
+})

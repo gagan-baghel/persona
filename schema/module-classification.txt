@@ -102,6 +102,7 @@ go sdk/go/textfmt core
 go sdk/go/wire core
 go server/cmd/briefing briefing
 go server/cmd/deepseek-speech deepseek-speech
+go server/cmd/focus-lab core
 go server/cmd/openai-speech openai-speech
 go server/cmd/password-wasm core
 go server/cmd/persona-carrier core
@@ -157,6 +158,8 @@ go server/internal/agentexec/codex/codexrewrite core
 go server/internal/agentexec/codex/codexspare core
 go server/internal/agentexec/codex/codexstart core
 go server/internal/agentexec/codex/codextakeover core
+go server/internal/agentexec/codex/focusbox core
+go server/internal/agentexec/codex/focusbox/outboxwire core
 go server/internal/agentexec/codex/traex core
 go server/internal/agentexec/light core
 go server/internal/agentexec/modelpool core
@@ -318,9 +321,15 @@ go server/internal/assistant/dictationsocket core
 go server/internal/assistant/directionidle core
 go server/internal/assistant/directionwake core
 go server/internal/assistant/dispatchcap core
+go server/internal/assistant/dispatch/dispatchcontrol core
+go server/internal/assistant/dispatch/dispatchcontrol/plancheck core
+go server/internal/assistant/dispatch/dispatchcontrol/waitcheck core
 go server/internal/assistant/dispatchguard core
 go server/internal/assistant/dispatchlimit core
 go server/internal/assistant/dispatchmatch core
+go server/internal/assistant/dispatch/dispatchwait core
+go server/internal/assistant/dispatch/dispatchwaitpg core
+go server/internal/assistant/dispatch/dispatchwaitwire core
 go server/internal/assistant/dispatchworkspace core
 go server/internal/assistant/dispatchworkspace/dispatchworkspaceadapt core
 go server/internal/assistant/donealert core
@@ -353,6 +362,7 @@ go server/internal/assistant/fleetstate core
 go server/internal/assistant/fleetview core
 go server/internal/assistant/foldadapt core
 go server/internal/assistant/githubdiag core
+go server/internal/assistant/githubdiag/integration core
 go server/internal/assistant/gitlabhost core
 go server/internal/assistant/idleclose core
 go server/internal/assistant/idleness core
@@ -420,6 +430,7 @@ go server/internal/assistant/limitwait core
 go server/internal/assistant/linkroles core
 go server/internal/assistant/livecalls core
 go server/internal/assistant/livesnapshot core
+go server/internal/assistant/livesnapshot/snapshottest core
 go server/internal/assistant/localimage core
 go server/internal/assistant/localreport core
 go server/internal/assistant/logicalhistory core
@@ -552,6 +563,7 @@ go server/internal/assistant/schedulebackoff core
 go server/internal/assistant/scheduledrun core
 go server/internal/assistant/schedulewatch core
 go server/internal/assistant/screencard core
+go server/internal/assistant/screencard/integration core
 go server/internal/assistant/searchindex core
 go server/internal/assistant/secondopinionadapt core
 go server/internal/assistant/secretfill core
@@ -564,6 +576,7 @@ go server/internal/assistant/sessionreview core
 go server/internal/assistant/sessionspatch core
 go server/internal/assistant/settingcard core
 go server/internal/assistant/settings core
+go server/internal/assistant/settings/dispatchcatalog core
 go server/internal/assistant/settings/doneclose core
 go server/internal/assistant/settings/idlecompact core
 go server/internal/assistant/settings/integration core
@@ -628,6 +641,7 @@ go server/internal/assistant/task/taskapp/integration core
 go server/internal/assistant/task/taskapp/roundbind core
 go server/internal/assistant/task/taskfiles core
 go server/internal/assistant/task/workspace core
+go server/internal/assistant/taskconversation core
 go server/internal/assistant/threadguard core
 go server/internal/assistant/titleguard core
 go server/internal/assistant/titlelang core
@@ -822,6 +836,7 @@ go server/internal/hub/extterminal/extsocket/extsockettest core
 go server/internal/hub/federation core
 go server/internal/hub/federation/integration core
 go server/internal/hub/httpauth core
+go server/internal/hub/httpauth/healthstatus core
 go server/internal/hub/hubttft core
 go server/internal/hub/inboxdelta core
 go server/internal/hub/inboxdelta/deltatest core

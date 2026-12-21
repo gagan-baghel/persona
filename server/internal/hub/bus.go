@@ -26,6 +26,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/memtrim"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -141,9 +142,10 @@ type busState struct {
 	needsYouPush  bool
 	needsYouDelay time.Duration
 	// seen holds per-identity serialized SeeBusIdentity persistence state (including deferred writes during quiesce).
-	seen     bus.SeenTracker[db.BusIdentity]
-	epochs   bus.EpochTracker
-	handover bus.HandoverHold
+	seen           bus.SeenTracker[db.BusIdentity]
+	epochs         bus.EpochTracker
+	handover       bus.HandoverHold
+	childProbation hubedge.ChildProbationTracker
 }
 
 // busConn is one service connection.

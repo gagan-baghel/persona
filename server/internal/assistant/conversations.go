@@ -1303,7 +1303,7 @@ func (s *Service) conversationsInScope(ctx context.Context, withArchived bool, c
 				continue
 			}
 			targetSpace := spaceOf(c)
-			if s.crossSpaceDenied(ctx, callerSpace, targetSpace) || !listScopeIncludes(scope, targetSpace) {
+			if s.crossSpaceDenied(ctx, callerSpace, targetSpace) || spaceprofileadapt.CheckListScope(scope, targetSpace) != nil {
 				continue
 			}
 			c.MachineID = cmp.Or(c.MachineID, machine)
@@ -1319,17 +1319,22 @@ func (s *Service) conversationsInScope(ctx context.Context, withArchived bool, c
 			continue // never let a DB placeholder replace a row a computer actually listed
 		}
 		targetSpace := spaceOf(c)
-		if s.crossSpaceDenied(ctx, callerSpace, targetSpace) || !listScopeIncludes(scope, targetSpace) {
+		if s.crossSpaceDenied(ctx, callerSpace, targetSpace) || spaceprofileadapt.CheckListScope(scope, targetSpace) != nil {
 			continue
 		}
 		list = append(list, c)
 	}
+	if !s.crossSpaceDenied(ctx, callerSpace, "") && spaceprofileadapt.CheckListScope(scope, "") == nil {
+		list = s.preserveOfflineConversations(ctx, here, "", list)
+	}
 	return s.dedupeAssistantConversations(here, list), here.Main
 }
-func listScopeIncludes(scope spaceprofile.ListScope, raw string) bool {
-	slug, f := kitoutcome.Unpack(spaceprofileadapt.SlugOf(raw))
-	return f == nil && scope.Includes(slug)
+
+// ListScopeIncludes lets the schedule host share the conversation tool's scope validation.
+func (scheduleHost) ListScopeIncludes(scope spaceprofile.ListScope, raw string) bool {
+	return spaceprofileadapt.CheckListScope(scope, raw) == nil
 }
+
 func (s *Service) resolveListScopeJSON(ctx context.Context, self string, raw json.RawMessage) (string, spaceprofile.ListScope, error) {
 	callerSpace, _ := s.knownSpace(ctx, self)
 	resolved, f := kitoutcome.Unpack(spaceprofileadapt.ResolveListScopeJSON(callerSpace, string(raw)))
@@ -1490,8 +1495,9 @@ func (s *Service) toolConversationsList(ctx context.Context, self string, args j
 }
 func (s *Service) toolConversationRead(ctx context.Context, self string, args json.RawMessage) (string, error) {
 	var a struct {
-		ID    string `json:"id"`
-		Turns int    `json:"turns"`
+		ID, Segment, Query string
+		Turns              int  `json:"turns"`
+		IncludeSegments    bool `json:"include_segments"`
 		transcriptReadOptions
 	}
 	_ = json.Unmarshal(args, &a)
@@ -1505,18 +1511,13 @@ func (s *Service) toolConversationRead(ctx context.Context, self string, args js
 	if err != nil {
 		return "", err
 	}
-	if a.Turns <= 0 {
-		a.Turns = 2
-	}
-	var res struct {
-		Items []proto.Item `json:"items"`
-	}
-	if err := s.call(ctx, c.MachineID, DeviceSessionItems, map[string]any{"session_id": c.SessionID, "turns": min(a.Turns, 10), "lazy_images": true}, &res); err != nil {
+	items, notice, segments, err := s.logicalHistory().ReadConversation(ctx, c, a.Turns, a.IncludeSegments, a.Segment, a.Query)
+	if err != nil {
 		return "", err
 	}
 	head := fmt.Sprintf("「%s」 %s (%s)", conversationName(c, s.settings(ctx).Main), c.SessionID, stateNames[c.State]) +
 		s.conversationExecutionView(c.MachineID, c.SessionID, c, false).ReadHeaderSuffix(c.State)
-	return readTranscriptText(ctx, head, sessionLink(s.webBase(ctx), c.MachineID, c.SessionID, true), res.Items, a.transcriptReadOptions), nil
+	return readTranscriptText(ctx, notice+head, s.logicalHistory().ReadLink(ctx, c.SessionID, a.Query), items, a.transcriptReadOptions) + segments, nil
 }
 func (s *Service) toolConversationRename(ctx context.Context, self string, args json.RawMessage) (string, error) {
 	var a struct {
@@ -1951,7 +1952,7 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	}
 	f := relayFailureOf(err)
 	msg.InterruptAttempted = msg.InterruptAttempted || supervisequeue.IsSteerTimeout(err) // persisted for retry; watcher armed in sendRelay (#33624 Q5/Q6)
-	if !msg.DeliveryQueued && f != relayFailedInDoubt && f != relayFailedNotNow && !(interject && f == relayFailedBusy) {
+	if !msg.DeliveryQueued && f != relayFailedInDoubt && f != relayFailedNotNow && f != supervisequeue.FailureOriginUnavailable && !(interject && f == relayFailedBusy) {
 		return "", err
 	}
 	if !interject && msg.TriedAt.IsZero() {
@@ -2035,16 +2036,15 @@ func (s *Service) crossSpaceDenied(ctx context.Context, callerSpace, targetSpace
 }
 func (s *Service) confirmOutboundOrErr(ctx context.Context, machine, self, targetMachine, targetSession, tool, text, summary string, args json.RawMessage, nothing string) error {
 	ok, outcome, err := s.confirmOutboundTo(ctx, machine, self, targetMachine, targetSession, false, tool, text, summary, args)
-	if err != nil {
-		return err
-	}
-	if !ok {
+	if err == nil && !ok {
 		return errors.New(outboundNotDone(outcome, "The user declined on the phone: "+nothing+".", nothing))
 	}
-	return nil
+	return err
 }
 func (s *Service) confirmCrossSpaceMutation(ctx context.Context, self string, target proto.Session, tool, text, summary string, args json.RawMessage, nothing string) error {
-	if callerSpace, _ := s.knownSpace(ctx, self); spaceOf(target) == callerSpace {
+	callerSpace, known := s.selfSpace(ctx, self)
+	mainRelay := callerSpace != "" && tool == "conversation_send" && s.isMain(ctx, target.SessionID)
+	if known && !mainRelay && spaceOf(target) == callerSpace {
 		return nil
 	}
 	return s.confirmOutboundOrErr(ctx, "", self, target.MachineID, target.SessionID, tool, text, summary, args, nothing)

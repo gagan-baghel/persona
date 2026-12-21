@@ -183,3 +183,64 @@ func TestStopTrimmedRejected(t *testing.T) {
 		t.Fatalf("trimmed stop want ErrTranscriptExpired, got %v", err)
 	}
 }
+
+func TestStopCASRetryIntoClosedClearsMinutesDue(t *testing.T) {
+	t.Run("concurrent Stop closes first", func(t *testing.T) {
+		ctx := context.Background()
+		base := NewMemStore()
+		peer := newTestService(t, base)
+		seedMeeting(t, ctx, peer, testDomain)
+
+		stopAt := fixedClock.Add(5 * time.Minute)
+		racer := &createRaceStore{
+			memKBStore: base,
+			armed:      true,
+			onFirstRace: func(ctx context.Context) error {
+				_, err := peer.Stop(ctx, docwriter.StopRequest{ID: testDomain, At: stopAt})
+				return err
+			},
+		}
+		svc := newTestService(t, racer)
+
+		out, err := svc.Stop(ctx, docwriter.StopRequest{ID: testDomain, At: stopAt.Add(time.Second)})
+		if err != nil {
+			t.Fatalf("Stop after CAS race: %v", err)
+		}
+		if out.Changed || !out.Complete || !out.Stopped || out.MinutesDue {
+			t.Fatalf("losing Stop outcome = %+v, want Changed=false Complete=true Stopped=true MinutesDue=false", out)
+		}
+	})
+
+	t.Run("concurrent recorder completion closes first", func(t *testing.T) {
+		ctx := context.Background()
+		base := NewMemStore()
+		peer := newTestService(t, base)
+		seedMeeting(t, ctx, peer, testDomain)
+
+		racer := &createRaceStore{
+			memKBStore: base,
+			armed:      true,
+			onFirstRace: func(ctx context.Context) error {
+				u := meetingUpload()
+				u.Revision = 2
+				_, err := peer.PutRecording(ctx, docwriter.PutRecordingRequest{
+					ID:       testDomain,
+					Upload:   u,
+					Duration: 60,
+					EndedAt:  u.StartedAt.Add(time.Minute),
+					Complete: true,
+				})
+				return err
+			},
+		}
+		svc := newTestService(t, racer)
+
+		out, err := svc.Stop(ctx, docwriter.StopRequest{ID: testDomain, At: fixedClock.Add(5 * time.Minute)})
+		if err != nil {
+			t.Fatalf("Stop after recorder completion race: %v", err)
+		}
+		if out.Changed || !out.Complete || out.Stopped || out.MinutesDue {
+			t.Fatalf("losing Stop outcome = %+v, want Changed=false Complete=true Stopped=false MinutesDue=false", out)
+		}
+	})
+}

@@ -532,6 +532,43 @@ test('WebPublish validates publishing origin, permanent deletion, and Hub web-de
   );
 });
 
+test('WebPublish rejects query/fragment, userinfo, out-of-range port, non-loopback HTTP, origin path, and same-host app port bypasses', () => {
+  const makeCfg = (publicOrigin) => ({
+    enabled: true,
+    publicOrigin,
+    mode: 'subdomain',
+    limits: { maxSiteBytes: 1024, maxFileBytes: 512, maxFilesPerSite: 10 }
+  });
+  const cfg = makeCfg('https://pages.example.com');
+  const appUrl = 'https://app.example.com';
+
+  // Reject query strings, fragments, userinfo, percent-encoded host, control chars, out-of-range port
+  assert.equal(webPublish.validatedPreviewURL('https://pages.example.com/p/tok_1/?q=1', cfg, appUrl), undefined);
+  assert.equal(webPublish.validatedPreviewURL('https://pages.example.com/p/tok_1/#frag', cfg, appUrl), undefined);
+  assert.equal(webPublish.validatedPublishedURL('https://pages.example.com/s/tok_1/?x=1', cfg, appUrl), undefined);
+  assert.equal(webPublish.validatedPublishedURL('https://pages.example.com/s/tok_1/#top', cfg, appUrl), undefined);
+  assert.equal(webPublish.validatedPreviewURL('https://user@pages.example.com/p/tok_1/', makeCfg('https://user@pages.example.com'), appUrl), undefined);
+  assert.equal(webPublish.validatedPreviewURL('https://%70ages.example.com/p/tok_1/', makeCfg('https://%70ages.example.com'), appUrl), undefined);
+  assert.equal(webPublish.validatedPreviewURL('https://pages.example.com:70000/p/tok_1/', makeCfg('https://pages.example.com:70000'), appUrl), undefined);
+
+  // Reject publicOrigin with non-root path
+  assert.equal(webPublish.validatedPreviewURL('https://pages.example.com/p/tok_1/', makeCfg('https://pages.example.com/subpath'), appUrl), undefined);
+
+  // Reject same-host App origin on a different port or with trailing DNS dot (cookies shared across ports)
+  assert.equal(webPublish.validatedPreviewURL('https://app.example.com:444/p/tok_1/', makeCfg('https://app.example.com:444'), appUrl), undefined);
+  assert.equal(webPublish.validatedPreviewURL('https://app.example.com./p/tok_1/', makeCfg('https://app.example.com.'), appUrl), undefined);
+  assert.equal(webPublish.validatedPreviewURL('https://hub.example.test/p/tok_1/', makeCfg('https://hub.example.test'), 'http://hub.example.test:8080'), undefined);
+
+  // Reject cleartext HTTP for non-loopback hosts, while allowing HTTP loopback origins
+  assert.equal(webPublish.validatedPreviewURL('http://pages.example.com/p/tok_1/', makeCfg('http://pages.example.com'), appUrl), undefined);
+  assert.equal(webPublish.validatedPreviewURL('http://pages.localhost:18660/p/tok_1/', makeCfg('http://pages.localhost:18660'), appUrl), 'http://pages.localhost:18660/p/tok_1/');
+  assert.equal(webPublish.validatedPreviewURL('http://127.0.0.1:18660/p/tok_1/', makeCfg('http://127.0.0.1:18660'), appUrl), 'http://127.0.0.1:18660/p/tok_1/');
+  assert.equal(webPublish.validatedPreviewURL('http://[::1]:18660/p/tok_1/', makeCfg('http://[::1]:18660'), appUrl), 'http://[::1]:18660/p/tok_1/');
+
+  // Valid uppercase + explicit default port still accepted
+  assert.equal(webPublish.validatedPreviewURL('https://PAGES.EXAMPLE.COM:443/p/tok_1/', cfg, appUrl), 'https://PAGES.EXAMPLE.COM:443/p/tok_1/');
+});
+
 // ============================================================================
 // 6. UI, Wiring, Line Budget, Design Tokens & 4-Locale Parity Guards
 // ============================================================================

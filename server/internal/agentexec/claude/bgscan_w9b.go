@@ -125,11 +125,29 @@ func (f *BgFlow) OutsideClaude(id string, grace, forget time.Duration) (BgProc, 
 		return BgProc{}, false
 	}
 	for _, c := range f.h.LiveClaudes() {
-		if c.sessionID == id && f.OutsideSource(c, grace, forget) != "" {
+		if c.sessionID == id && (f.OutsideSource(c, grace, forget) != "" || f.appSpare && DesktopAppSpare(c)) {
 			return c, true
 		}
 	}
 	return BgProc{}, false
+}
+
+// DesktopAppSpare reports a warm claude the desktop app started (its entrypoint) and has not run a turn in yet. For a
+// session the app owns it is that session's own claude in the app, not one open elsewhere (#37657); a terminal's or a
+// program's spare is not.
+func DesktopAppSpare(c BgProc) bool {
+	return c.spare && c.parkedJobID == "" && bgDesktopEntrypoint(c.entrypoint)
+}
+
+// DesktopAppSparePID is the pid of the desktop app's own warm claude for session id (DesktopAppSpare), 0 when none:
+// the one claude the app's send path for a session the app owns does not take for one open elsewhere (#37657).
+func (f *BgFlow) DesktopAppSparePID(id string) int {
+	for _, c := range f.h.LiveClaudes() {
+		if c.sessionID == id && c.pid > 0 && DesktopAppSpare(c) {
+			return c.pid
+		}
+	}
+	return 0
 }
 
 // OutsidePane is the tmux pane an outside claude runs in, "" when none.

@@ -127,6 +127,111 @@ func TestConversationLinesMatchForkCopiesByItem(t *testing.T) {
 	}
 }
 
+// Positional ids are local to a transcript. A record-only side can independently get the same id as its parent for
+// different words, while a real copy has both the same id and the same indexed body. Native ids need no text match.
+func TestConversationLinesComparePositionalCopyText(t *testing.T) {
+	at := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	if !proto.PositionalItemID("line1#0") || proto.PositionalItemID("native-1") {
+		t.Fatal("the fixture does not exercise the intended id forms")
+	}
+	w, st := queue(t)
+	st.Lines = []db.SearchHitRow{
+		{MachineID: "server", SessionID: "root", ItemID: "line1#0", Body: "Parent question"},
+		{MachineID: "server", SessionID: "root", ItemID: "native-1", Body: "Inherited native item"},
+	}
+	st.Origins = map[string]db.ConversationOrigin{
+		"root": {Origin: "user"}, "record": {Origin: "aside", Ref: "root"}, "fork": {Origin: "aside", Ref: "root"},
+	}
+	write := func(session, item, text string) {
+		t.Helper()
+		it := proto.Item{ID: item, Role: "user", Kind: proto.KindText, Text: text, TS: at}
+		c := proto.Session{MachineID: "server", SessionID: session, Origin: "aside", OriginRef: "root"}
+		w.ConversationLines(context.Background(), c, func() string { return session }, indexRows([]proto.Item{it}), []proto.Item{it}, at.Add(-time.Hour))
+	}
+	write("record", "line1#0", "A different first question")
+	write("fork", "line1#0", "Parent question")
+	write("fork", "native-1", "Inherited native item")
+	if rows := st.Rows(); len(rows) != 1 || rows[0].SessionID != "record" || rows[0].Text != "A different first question" {
+		t.Fatalf("want only the record-only side's different question, got %+v", rows)
+	}
+}
+
+func TestBackfillComparesPositionalCopyText(t *testing.T) {
+	at := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	line := func(session, item, text string) db.SearchHitRow {
+		return db.SearchHitRow{MachineID: "hub", SessionID: session, ItemID: item, Role: "user", TS: at, Body: text}
+	}
+	st := &ownerwordstest.Store{
+		Lines: []db.SearchHitRow{
+			line("root", "line1#0", "Parent question"), line("root", "native-1", "Inherited native item"),
+			line("record", "line1#0", "A different first question"),
+			line("fork", "line1#0", "Parent question"), line("fork", "native-1", "Inherited native item"),
+		},
+		Origins: map[string]db.ConversationOrigin{
+			"root": {Origin: "user"}, "record": {Origin: "aside", Ref: "root"}, "fork": {Origin: "aside", Ref: "root"},
+		},
+	}
+	if err := ownerwords.Backfill(context.Background(), st, at.Add(-time.Hour), at.Add(time.Hour), false, 0, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	rows := st.Rows()
+	if len(rows) != 3 {
+		t.Fatalf("want two roots and the record-only side's different question, got %+v", rows)
+	}
+	for _, r := range rows {
+		if r.SessionID == "fork" {
+			t.Fatalf("a copied item survived backfill: %+v", r)
+		}
+	}
+	if !slices.ContainsFunc(rows, func(r db.OwnerUtteranceRow) bool {
+		return r.SessionID == "record" && r.Text == "A different first question"
+	}) {
+		t.Fatalf("the record-only side's question was dropped: %+v", rows)
+	}
+}
+
+// Multiple historical rows can share one positional item id. A differing body makes the match ambiguous in either row
+// order, so both live indexing and backfill keep the side's own words.
+func TestConversationLinesKeepAmbiguousPositionalCopies(t *testing.T) {
+	at := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	origins := func() map[string]db.ConversationOrigin {
+		return map[string]db.ConversationOrigin{"root": {Origin: "user"}, "side": {Origin: "aside", Ref: "root"}}
+	}
+	for _, reverse := range []bool{false, true} {
+		name := "matching row first"
+		if reverse {
+			name = "matching row last"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := []db.SearchHitRow{
+				{MachineID: "server", SessionID: "root", ItemID: "line1#0", Seq: 1, Role: "user", TS: at, Body: "Child question"},
+				{MachineID: "server", SessionID: "root", ItemID: "line1#0", Seq: 2, Role: "user", TS: at, Body: "Different parent text"},
+			}
+			if reverse {
+				root[0], root[1] = root[1], root[0]
+			}
+			w, live := queue(t)
+			live.Lines, live.Origins = slices.Clone(root), origins()
+			it := proto.Item{ID: "line1#0", Role: "user", Kind: proto.KindText, Text: "Child question", TS: at}
+			c := proto.Session{MachineID: "server", SessionID: "side", Origin: "aside", OriginRef: "root"}
+			w.ConversationLines(context.Background(), c, func() string { return "side" }, indexRows([]proto.Item{it}), []proto.Item{it}, at.Add(-time.Hour))
+			if rows := live.Rows(); len(rows) != 1 || rows[0].SessionID != "side" {
+				t.Fatalf("an ambiguous live match dropped the side's words: %+v", rows)
+			}
+
+			lines := append(slices.Clone(root), db.SearchHitRow{MachineID: "server", SessionID: "side", ItemID: "line1#0", Seq: 3, Role: "user", TS: at, Body: "Child question"})
+			backfill := &ownerwordstest.Store{Lines: lines, Origins: origins()}
+			if err := ownerwords.Backfill(context.Background(), backfill, at.Add(-time.Hour), at.Add(time.Hour), false, 0, &bytes.Buffer{}); err != nil {
+				t.Fatal(err)
+			}
+			rows := backfill.Rows()
+			if len(rows) != 2 || !slices.ContainsFunc(rows, func(r db.OwnerUtteranceRow) bool { return r.SessionID == "side" && r.Text == "Child question" }) {
+				t.Fatalf("an ambiguous backfill match dropped the side's words: %+v", rows)
+			}
+		})
+	}
+}
+
 // A grandchild can prove a copy from its root even when the intermediate side has not been indexed.
 func TestConversationLinesFollowForkAncestors(t *testing.T) {
 	at := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)

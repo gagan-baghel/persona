@@ -135,6 +135,55 @@ func TestDueGroupsLeaveSomedayOut(t *testing.T) {
 	}
 }
 
+func TestDueGroupsNextBoundaryIncludesDatedSomedayWakeup(t *testing.T) {
+	now := parseTime(t, "2026-12-08T09:00:00Z")
+	ts := func(s string) modapi.PersonalTodoTime {
+		at := parseTime(t, s)
+		return modapi.PersonalTodoTimeOf(&at)
+	}
+
+	t.Run("dated SomedayUntil wakes earlier than active items", func(t *testing.T) {
+		items := []modapi.PersonalTodo{
+			{ID: "snoozed", SomedayUntil: ts("2026-12-08T14:00:00Z")},
+			{ID: "tomorrow", DueDate: "2026-12-09"},
+			{ID: "undated"},
+		}
+		loc, err := time.LoadLocation("America/New_York")
+		if err != nil {
+			t.Fatal(err)
+		}
+		due := dueGroups(items, now, loc)
+		want := parseTime(t, "2026-12-08T14:00:00Z").In(loc)
+		if !due.NextBoundary.Equal(want) || due.NextBoundary.Location().String() != loc.String() {
+			t.Fatalf("NextBoundary = %v (%s), want %v (%s)", due.NextBoundary, due.NextBoundary.Location(), want, loc)
+		}
+	})
+
+	t.Run("dated SomedayUntil sets NextBoundary when active items have no due boundary", func(t *testing.T) {
+		items := []modapi.PersonalTodo{
+			{ID: "snoozed", SomedayUntil: ts("2026-12-10T08:00:00Z")},
+			{ID: "undated"},
+		}
+		due := dueGroups(items, now, time.UTC)
+		want := parseTime(t, "2026-12-10T08:00:00Z")
+		if !due.NextBoundary.Equal(want) {
+			t.Fatalf("NextBoundary = %v, want %v", due.NextBoundary, want)
+		}
+	})
+
+	t.Run("undated Someday sentinel and completed items do not set NextBoundary", func(t *testing.T) {
+		items := []modapi.PersonalTodo{
+			{ID: "someday-no-date", SomedayUntil: ts("9999-12-31T00:00:00Z")},
+			{ID: "done-someday", DoneAt: ts("2026-12-08T08:00:00Z"), SomedayUntil: ts("2026-12-08T14:00:00Z")},
+			{ID: "undated"},
+		}
+		due := dueGroups(items, now, time.UTC)
+		if !due.NextBoundary.IsZero() {
+			t.Fatalf("NextBoundary = %v, want zero", due.NextBoundary)
+		}
+	})
+}
+
 // listPort answers the list and the owner's zone; nothing else is called.
 type listPort struct {
 	modapi.PersonalTodoPort

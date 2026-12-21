@@ -38,6 +38,9 @@ type dueMember struct {
 	dated   bool
 }
 
+// somedayNoDate matches db.SomedayNoDate: Someday with no wake-up date, which never returns to a bucket on its own.
+var somedayNoDate = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
+
 // dueGroups splits items (in the list's order) at now, in loc. Each active item goes in exactly one bucket:
 //
 //   - overdue: now has reached the moment it falls due (its due_at, or the midnight that ends its due day); the most
@@ -57,8 +60,16 @@ func dueGroups(items []modapi.PersonalTodo, now time.Time, loc *time.Location) d
 		}
 	}
 	for i, item := range items {
-		if !item.DoneAt.IsZero() || !item.SomedayUntil.IsZero() && item.SomedayUntil.Time().After(now) {
+		if !item.DoneAt.IsZero() {
 			continue
+		}
+		if !item.SomedayUntil.IsZero() {
+			if until := item.SomedayUntil.Time(); until.After(now) {
+				if until.Before(somedayNoDate) {
+					soonest(until)
+				}
+				continue
+			}
 		}
 		mb := dueMoments(item, loc)
 		mb.index, mb.id = i, item.ID

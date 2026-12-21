@@ -114,13 +114,7 @@ func (h *Hub) superviseAssistant(ctx context.Context) {
 	}
 	first, most := time.Second, time.Minute
 	delay := first
-	handoverSpec := ""
-	if gen, takeback, ok := hubedge.InheritedChildHandoverSpec(); ok {
-		handoverSpec = assistantwire.FormatHandoverSpec(gen, takeback)
-		if !takeback {
-			h.beginChildHandoverHold(ctx)
-		}
-	}
+	handoverSpec := hubedge.InitialChildHandoverSpec(func() { h.beginChildHandoverHold(ctx) })
 	for ctx.Err() == nil {
 		// A Web development snapshot stops the manager and starts it again
 		// afterward (quiesce.go); while paused the supervisor waits here.
@@ -149,6 +143,13 @@ func (h *Hub) superviseAssistant(ctx context.Context) {
 		if stopped {
 			delay = first
 			continue // a requested restart does not use the crash backoff
+		}
+		if h.bus.childProbation.ShouldHaltRespawn(h.slot != nil, spec, err, h.bus.handover.Stats(busAssistant).ConfirmedTotal(), h.busConnOf(busAssistant) != nil,
+			func() {
+				h.dropProbationConn(busAssistant, "probation child exited")
+				_ = h.bus.handover.Abort(busAssistant, 0)
+			}, h.logf) {
+			return
 		}
 		if time.Since(began) >= time.Minute {
 			delay = first

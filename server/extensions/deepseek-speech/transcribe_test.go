@@ -529,3 +529,83 @@ func TestTranscriptionDisconnectCancelsInFlightAndQueuedWork(t *testing.T) {
 		t.Fatalf("disconnect should not record an ASR failure on status board, got %+v", asrState)
 	}
 }
+
+func TestLiveTransientNoiseBlipDiscardedWithoutASRUpload(t *testing.T) {
+	origASR := deepSeekASRURL
+	t.Cleanup(func() { deepSeekASRURL = origASR })
+
+	var calls atomic.Int32
+	sttSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"request_id":  "req-real",
+			"text":        "Real speech after blip.",
+			"duration_ms": 700,
+		})
+	}))
+	defer sttSrv.Close()
+	deepSeekASRURL = sttSrv.URL + "/v1/tools/asr"
+
+	pl := newPlugin(settingsForm{
+		Advanced: advancedSettings{VADSilenceMS: 400, LiveWindowS: 3},
+	}, "sk-test-key", "en", nil)
+
+	conn, closeWS := dialTestWS(t, pl)
+	defer closeWS()
+
+	sendFrame(t, conn, wire.TranscriptionFrame{Type: wire.TFStart, Mode: wire.TranscriptionLive})
+	if f := readFrame(t, conn); f.Type != wire.TFReady {
+		t.Fatalf("expected ready, got %+v", f)
+	}
+
+	// 60 ms non-speech transient (< minLiveSpeech 160 ms) followed by 5.5 s of silence
+	// (longer than LiveWindowS=3s and ackEverySamples=5s).
+	sendAudio(t, conn, makeTonePCM(60*time.Millisecond, 2500))
+	sendAudio(t, conn, makeSilencePCM(5500*time.Millisecond))
+	sendFrame(t, conn, wire.TranscriptionFrame{Type: wire.TFFlush})
+
+	maxAck := 0.0
+	for {
+		f := readFrame(t, conn)
+		if f.Type == wire.TFAck && f.At != nil && *f.At > maxAck {
+			maxAck = *f.At
+		}
+		if f.Type == wire.TFFlushed {
+			break
+		}
+	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("ASR calls after transient noise blip + silence = %d, want 0", got)
+	}
+	if maxAck < 5.0 {
+		t.Fatalf("max live ack during post-blip silence = %.2f s, want >= 5.0 s", maxAck)
+	}
+
+	// Real speech arriving after the discarded blip must still transcribe normally with pre-roll.
+	sendAudio(t, conn, makeSilencePCM(500*time.Millisecond))
+	sendAudio(t, conn, makeTonePCM(500*time.Millisecond, 2500))
+	sendAudio(t, conn, makeSilencePCM(500*time.Millisecond))
+	sendFrame(t, conn, wire.TranscriptionFrame{Type: wire.TFEnd})
+
+	var sentences []wire.TranscriptionFrame
+	for {
+		f := readFrame(t, conn)
+		if f.Type == wire.TFSentence {
+			sentences = append(sentences, f)
+		}
+		if f.Type == wire.TFDone {
+			break
+		}
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("total ASR calls = %d, want 1", got)
+	}
+	if len(sentences) != 1 || sentences[0].Text == nil || *sentences[0].Text != "Real speech after blip." {
+		t.Fatalf("sentences = %+v, want 1 real speech sentence", sentences)
+	}
+	if sentences[0].Start == nil || *sentences[0].Start < 5.7 || *sentences[0].Start > 6.0 {
+		t.Fatalf("sentence start = %v, want ~5.86s (with 0.2s pre-roll)", sentences[0].Start)
+	}
+}

@@ -58,6 +58,14 @@ func Cutoff(now time.Time) time.Time {
 	return now.UTC().Round(0).Truncate(bucket).Add(-Days * 24 * time.Hour).Round(0)
 }
 
+// ActivityTime returns the later of creation and update, so legacy rows without an update still count their creation.
+func ActivityTime(created, updated time.Time) time.Time {
+	if updated.After(created) {
+		return updated
+	}
+	return created
+}
+
 type cutoffKey struct{}
 
 // WithCutoff marks one direction-tree build as windowed. A missing value means a full build.

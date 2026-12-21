@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistant/usagelimit"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -35,6 +36,7 @@ const (
 	FailureGone
 	FailureLocal
 	FailureRefused
+	FailureOriginUnavailable
 )
 
 // CodedCarrier is the root package's bus-wrapped coded error; the root
@@ -105,7 +107,18 @@ func RelayInDoubt(err error) bool {
 	}
 	var re *rpc.Error
 	return ReplyInDoubt(err) || errors.Is(err, rpc.ErrClosed) ||
-		errors.As(err, &re) && retryableStartup(re.Code) && callerror.Delivered(err) == "yes"
+		errors.As(err, &re) && callerror.Delivered(err) == "yes" && (retryableStartup(re.Code) || OriginUnavailable(err))
+}
+
+// CardSessionMissing reports err deterministically proves a routed card's reviewer session is gone
+// (session_not_found, a deleted conversation): cardpolicy.CardSessionMissing for a failed relay send, which first
+// excludes a send in doubt (it may have landed).
+func CardSessionMissing(err error) bool {
+	if err == nil || RelayInDoubt(err) {
+		return false
+	}
+	code, coded := ErrorCode(err)
+	return cardpolicy.CardSessionMissing(code, coded, err.Error())
 }
 
 var relayAuthRequiredRe = lazyre.New(`(?i)\bauth(?:entication)?[ _-]required\b`)
@@ -119,10 +132,36 @@ func TerminalInputRefusal(err error, code string) bool {
 	return (code == "" || code == "internal") && strings.HasSuffix(err.Error(), db.ErrMessageIdentityReused.Error())
 }
 
+// OriginUnavailable recognizes a pre-write refusal. A legacy node sent only
+// the literal message. Never classify a quoted error or override delivery evidence.
+func OriginUnavailable(err error) bool {
+	var busErr CodedCarrier
+	if err == nil || errors.As(err, &busErr) {
+		return false
+	}
+	var re *rpc.Error
+	if !errors.As(err, &re) {
+		return err.Error() == assistantwire.OriginUnavailableMessage
+	}
+	switch re.Code {
+	case assistantwire.CodeAssistantStartFailed:
+		var data struct {
+			Reason string `json:"reason"`
+		}
+		return json.Unmarshal(re.Data, &data) == nil && data.Reason == assistantwire.ReasonOriginUnavailable
+	case "", "internal":
+		return re.Message == assistantwire.OriginUnavailableMessage
+	}
+	return false
+}
+
 // ClassifyRelayFailure classifies a non-nil relay send error into one of the Failure* classes.
 func ClassifyRelayFailure(err error, code string, coded bool, switchingReason, machineOfflineCode, nodeClosedCode string) int {
 	if RelayInDoubt(err) {
 		return FailureInDoubt
+	}
+	if OriginUnavailable(err) {
+		return FailureOriginUnavailable
 	}
 	if TerminalInputRefusal(err, code) {
 		return FailureRefused
@@ -180,7 +219,7 @@ func SendNotTaken(err error, failure int, code, machineOfflineCode string) bool 
 		return false
 	}
 	switch failure {
-	case FailureSetup, FailureGone:
+	case FailureSetup, FailureGone, FailureOriginUnavailable:
 		return true
 	case FailureNotNow:
 		return unwritten || errors.Is(err, apierr.ErrOffline) || code == machineOfflineCode || code == devicewire.CodeNodeReconnecting
@@ -193,6 +232,8 @@ func SendNotTaken(err error, failure int, code, machineOfflineCode string) bool 
 // RefusedBodyKey returns the i18n key for a permanent relay refusal notification body.
 func RefusedBodyKey(tool, superviseTool, code string, runtimeRefusal bool) string {
 	switch {
+	case code == proto.CodeAgyChannelRequired:
+		return "assistant-conversations.relay_sign_in_changed"
 	case code == proto.CodeOrchestratorOverrideUnsupported:
 		return "rpc-errors.orchestrator_override_unsupported"
 	case code == assistantwire.CodeSupervisionAccount:
@@ -635,6 +676,9 @@ func RenderRelayQueueTimeout(
 	})
 }
 
+// Origin refusals share the local retry limit and never consume a permanent failure.
+const relayRetryLimit = 30 * time.Minute
+
 // RelayRetryDelay advances one message's consecutive retry delay. Local errors
 // never consume the permanent failure budget or retire a recoverable message.
 // The caller holds the queue lock and drops both records on success.
@@ -651,11 +695,10 @@ func RelayRetryDelay(permanentFails *map[string]int, id string, failure int, per
 		delete(*permanentFails, id)
 		previous = 0
 	}
-	if failure != FailureLocal || gap <= 0 {
+	if (failure != FailureLocal && failure != FailureOriginUnavailable) || gap <= 0 {
 		return 0, 0
 	}
-	const limit = 30 * time.Minute
-	return max(gap, 2*min(previous, limit/2)), 0
+	return max(gap, 2*min(previous, relayRetryLimit/2)), 0
 }
 
 // MsgBackoff returns how long a queued relay still waits under setup backoff or per-message retry backoff.

@@ -105,11 +105,23 @@ export function updateItems(state, update, { replay = false, ts } = {}) {
     const prev = state.tools.get(update.toolCallId) || {}
     const prevMeta = plainObject(prev._meta) ? prev._meta : undefined
     const nextMeta = plainObject(update._meta) ? update._meta : undefined
-    const mergedMeta = prevMeta && nextMeta ? { ...prevMeta, ...nextMeta } : (nextMeta ?? prevMeta)
+    const prevToolMeta = plainObject(prevMeta?.['x.ai/tool']) ? prevMeta['x.ai/tool'] : undefined
+    const nextToolMeta = plainObject(nextMeta?.['x.ai/tool']) ? nextMeta['x.ai/tool'] : undefined
+    const mergedToolMeta = prevToolMeta && nextToolMeta
+      ? { ...prevToolMeta, ...nextToolMeta }
+      : (nextToolMeta ?? prevToolMeta)
+    const mergedMeta = prevMeta && nextMeta
+      ? { ...prevMeta, ...nextMeta, ...(mergedToolMeta !== undefined ? { 'x.ai/tool': mergedToolMeta } : {}) }
+      : (nextMeta ?? prevMeta)
+    const hasNextInput = plainObject(update.rawInput) && Object.keys(update.rawInput).length > 0
+    const prevInput = plainObject(prev.rawInput) && Object.keys(prev.rawInput).length > 0 ? prev.rawInput : undefined
     const tool = {
       ...prev,
       ...update,
       ...(mergedMeta !== undefined ? { _meta: mergedMeta } : {}),
+      title: update.title || prev.title,
+      kind: update.kind ?? prev.kind,
+      rawInput: hasNextInput ? update.rawInput : (prevInput ?? update.rawInput),
       content: Array.isArray(update.content) && update.content.length ? update.content : (prev.content ?? update.content),
       rawOutput: update.rawOutput !== undefined ? update.rawOutput : prev.rawOutput,
     }

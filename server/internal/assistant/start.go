@@ -980,9 +980,9 @@ func (s *Service) readHandoff(ctx context.Context) (mainHandoff, error) {
 		if h.From != "" && s.conversationAvailable(ctx, h.MachineID, h.From) != nil {
 			return mainHandoff{Pick: h.Pick}, nil
 		}
-		return h, nil
+		return boundLogicalHandoff(h, true), nil
 	}
-	return s.main.handoff, nil
+	return boundLogicalHandoff(s.main.handoff, true), nil
 }
 
 func (s *Service) saveHandoff(ctx context.Context, h mainHandoff) error {
@@ -1225,7 +1225,7 @@ func (s *Service) prepareMainHandoff(ctx context.Context, machine, old string) (
 	}
 	err := s.call(read, machine, DeviceAssistantHandoff, params, &handoff)
 	handoff.From, handoff.MachineID = old, machine
-	return handoff, err
+	return boundLogicalHandoff(handoff, true), err
 }
 
 // clearMain clears the main conversation's context in place (the apps' "Clear context" and /clear, as Cindy's /clear

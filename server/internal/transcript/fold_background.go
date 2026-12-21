@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 
@@ -94,41 +95,42 @@ func PendingToolUseIDsFromInteractions(interactions []proto.Interaction) []strin
 	return out
 }
 
-// FoldBackground compresses consecutive heterogeneous background rounds between real user turns into one
-// KindFold(scope="background") placeholder. Real user prompts (IsPagePrompt), owner-quoted/owner-subscribed input
-// and every fail-visible hard boundary stay in place and split runs. The function is pure: it never mutates its
-// input. Existing KindFold items pass through untouched (a fold is already compressed).
+// FoldBackground compresses each foldable heterogeneous background round between real user turns into its own
+// KindFold(scope="background", Rounds=1) placeholder. Real user prompts (IsPagePrompt), owner-quoted/owner-subscribed
+// input and every fail-visible hard boundary stay in place and split runs. One anchor per round keeps the intervals
+// between rounds available to timeline cards and section dividers; a round whose ordering evidence is incomplete stays
+// raw rather than claiming a span it cannot prove. The function is pure: it never mutates its input. Existing KindFold
+// items pass through untouched (a fold is already compressed).
 func FoldBackground(items []proto.Item, opts BackgroundFoldOptions) []proto.Item {
 	if len(items) == 0 {
 		return nil
 	}
 	pending := opts.pendingSet()
 	plans := opts.planSet()
-	paired := pairedToolUseIDs(items)
 	rounds := partitionBackgroundRounds(items)
 
 	out := make([]proto.Item, 0, len(items))
-	for i := 0; i < len(rounds); {
-		r := rounds[i]
-		if !r.foldable || r.kind == "" || (opts.tailLive && r.tail) || roundHasHardBoundary(items[r.start:r.end], pending, plans, paired) {
-			out = append(out, items[r.start:r.end]...)
-			i++
+	for _, r := range rounds {
+		roundItems := items[r.start:r.end]
+		if !r.foldable || r.kind == "" || (opts.tailLive && r.tail) || roundHasHardBoundary(roundItems, pending, plans) ||
+			!backgroundRoundAnchorsValid(roundItems) {
+			out = append(out, roundItems...)
 			continue
 		}
-		// Extend the run over consecutive foldable rounds.
-		j := i + 1
-		for j < len(rounds) {
-			nr := rounds[j]
-			if !nr.foldable || nr.kind == "" || (opts.tailLive && nr.tail) || roundHasHardBoundary(items[nr.start:nr.end], pending, plans, paired) {
-				break
-			}
-			j++
-		}
-		runStart, runEnd := rounds[i].start, rounds[j-1].end
-		out = append(out, backgroundFoldItem(items[runStart:runEnd], rounds[i:j]))
-		i = j
+		out = append(out, backgroundFoldItem(roundItems, []backgroundRound{r}))
 	}
 	return out
+}
+
+// backgroundRoundAnchorsValid reports whether the round can publish exact ordering anchors. A missing start time or
+// sequence, or an end before the start, would make the placeholder and its through-range ambiguous across pages and
+// logical history segments. Such a round stays raw within the caller's existing bounded scan; no extra read is attempted.
+func backgroundRoundAnchorsValid(round []proto.Item) bool {
+	if len(round) == 0 {
+		return false
+	}
+	first, last := round[0], round[len(round)-1]
+	return !first.TS.IsZero() && first.Seq > 0 && last.Seq >= first.Seq
 }
 
 // backgroundRound is one turn-sized group of items. start/end index the input slice; tail marks the final group.
@@ -368,8 +370,8 @@ func backgroundOpeningInput(group []proto.Item) *proto.Item {
 }
 
 // settledApprovalCategory recognizes a round whose actionable tools are internal reviews or owner approval/decision
-// cards that have already settled (a paired outcome exists). Live cards are excluded by the caller's pending set;
-// unpaired calls are treated as still running and fail closed.
+// cards that have already settled (a complete outcome in the same round exists). Live cards are excluded by the
+// caller's pending set; unpaired, clipped, unknown or owner-facing outcomes fail closed.
 func settledApprovalCategory(group []proto.Item) (proto.FoldBackgroundCategory, bool) {
 	uses := map[string]proto.Item{}
 	for _, it := range group {
@@ -391,8 +393,13 @@ func settledApprovalCategory(group []proto.Item) (proto.FoldBackgroundCategory, 
 	if !sawApproval {
 		return "", false
 	}
-	for id := range uses {
-		if pairedResult(group, id) == nil {
+	for id, use := range uses {
+		result := pairedResult(group, id)
+		if result == nil {
+			return "", false
+		}
+		name, input := supervisionToolCall(use)
+		if ownerFacingToolOutcome(use, name, input, result) {
 			return "", false
 		}
 	}
@@ -412,43 +419,33 @@ func isApprovalToolName(name string) bool {
 	return strings.Contains(canonical, "approval") || strings.Contains(canonical, "decision")
 }
 
-// pairedToolUseIDs reports tool-use ids that have a tool_result inside items. A call without its result in the
-// scanned window is still running and is a hard fold boundary.
-func pairedToolUseIDs(items []proto.Item) map[string]bool {
-	paired := map[string]bool{}
-	for _, it := range items {
-		if it.Kind == proto.KindToolResult && it.ToolUseID != "" {
-			paired[it.ToolUseID] = true
-		}
-	}
-	return paired
-}
-
 // roundHasHardBoundary implements the fail-visible hard boundaries that never fold: terminal errors/interrupts/
 // refusals, urgent calls, owner-quoted pushes, user-visible tool outcomes (notify_user/task_review/ask_escalate),
 // user-visible supervision finishes, active pending cards and open task plans, and an unpaired tool call (a live
-// turn). A prose conclusion or an autonomous acceptance closeout is deliberately not a boundary under Plan A (#36137).
-func roundHasHardBoundary(group []proto.Item, pending, plans, paired map[string]bool) bool {
-	seenCall := map[string]bool{}
+// turn). Pairing is scoped to this round: a result elsewhere on the page cannot satisfy a call (#37329). A prose
+// conclusion or an autonomous acceptance closeout is deliberately not a boundary under Plan A (#36137).
+func roundHasHardBoundary(group []proto.Item, pending, plans map[string]bool) bool {
 	for _, it := range group {
 		if it.Kind == proto.KindFold {
 			// An already-compressed placeholder is an opaque barrier: never nest it or refold it.
 			return true
 		}
-		if it.Kind == proto.KindToolUse && it.ToolUseID != "" {
-			seenCall[it.ToolUseID] = true
-		}
-	}
-	for id := range seenCall {
-		if !paired[id] {
+		if it.Kind == proto.KindToolUse && it.ToolUseID != "" && pairedResult(group, it.ToolUseID) == nil {
 			return true
 		}
 	}
-	for _, it := range group {
+	silentFinishIdx := -1
+	if CompletedSilentSupervisionRound(group) {
+		silentFinishIdx = silentSupervisionFinishIndex(group, pairedToolUses(group))
+	}
+	for i, it := range group {
 		if it.ModelRefusal != nil {
 			return true
 		}
 		if terminalInterruptOrAPIError(it) {
+			if silentFinishIdx >= 0 && i > silentFinishIdx && silentFinishTailNoiseItem(it) {
+				continue
+			}
 			return true
 		}
 		if it.SupervisionUser || it.Fold != nil && it.Fold.SupervisionUser {
@@ -465,6 +462,7 @@ func roundHasHardBoundary(group []proto.Item, pending, plans, paired map[string]
 				return true
 			}
 			name, input := supervisionToolCall(it)
+			result := pairedResult(group, it.ToolUseID)
 			if name == "supervision_finish" {
 				// The call's own arguments may already mark visibility=user.
 				var args struct {
@@ -473,11 +471,11 @@ func roundHasHardBoundary(group []proto.Item, pending, plans, paired map[string]
 				if json.Unmarshal(input, &args) == nil && args.Visibility == "user" {
 					return true
 				}
-				if result := pairedResult(group, it.ToolUseID); result != nil && supervisionFinishVisibility(*result) == "user" {
+				if result != nil && supervisionFinishVisibility(*result) == "user" {
 					return true
 				}
 			}
-			if outcome := pairedResult(group, it.ToolUseID); ownerFacingToolOutcome(it, name, input, outcome) {
+			if ownerFacingToolOutcome(it, name, input, result) {
 				return true
 			}
 			if foldToolBareName(it) == "task_plan" && openTaskPlanReceipt(group, it, plans) {
@@ -494,12 +492,10 @@ func roundHasHardBoundary(group []proto.Item, pending, plans, paired map[string]
 
 // ownerFacingToolOutcome mirrors web roundSignal's owner-visible tool outcomes for the supervision tools. A successful
 // explicit P1 notify_user without the owner's words is background news and stays foldable; an internal custody-chain
-// ask_escalate ({"background":true}) is not owner-facing. Errors are ignored here because an error outcome is not a
-// successful owner action (terminal errors are caught separately).
+// ask_escalate ({"background":true}) is not owner-facing. Missing or incomplete receipts for reviews, questions,
+// escalations, plans and approval/decision calls fail closed before the ordinary error-result skip (#37329).
 func ownerFacingToolOutcome(use proto.Item, name string, input json.RawMessage, result *proto.Item) bool {
-	// An oversized persisted task_review row can be stored with Complete=false and truncated arguments. The input
-	// cannot prove an internal verdict, so fail closed regardless of the paired outcome's success/error state.
-	if name == "task_review" && use.Stored != nil && !use.Stored.Complete {
+	if requiresCompleteActionReceipt(use, name) && !completeActionReceipt(use, result) {
 		return true
 	}
 	if result == nil || result.IsError {
@@ -515,6 +511,38 @@ func ownerFacingToolOutcome(use proto.Item, name string, input json.RawMessage, 
 	default:
 		return false
 	}
+}
+
+// requiresCompleteActionReceipt reports calls whose result must prove the owner action actually settled. Plain tool
+// errors may be ordinary recoverable errors, but a missing, clipped or partially stored receipt cannot prove that.
+func requiresCompleteActionReceipt(use proto.Item, name string) bool {
+	if name == "" {
+		name, _ = PersonaToolCall(use)
+	}
+	switch name {
+	case "task_review", "ask_user", "ask_escalate", "task_plan":
+		return true
+	}
+	if isApprovalToolName(use.ToolName) {
+		return true
+	}
+	if inner, _, ok := compat.FoldInnerCall(use.ToolName, use.ToolInput); ok {
+		return isApprovalToolName(inner)
+	}
+	return false
+}
+
+var clippedJSONField = []byte(`"` + inputClipMarker + `"`)
+
+// completeActionReceipt requires a same-round result with no page/store truncation or clip marker on either side.
+func completeActionReceipt(use proto.Item, result *proto.Item) bool {
+	if result == nil || isIncompleteToolItem(use) || isIncompleteToolItem(*result) {
+		return false
+	}
+	if bytes.Contains(use.ToolInput, clippedJSONField) || bytes.Contains([]byte(result.Text), clippedJSONField) {
+		return false
+	}
+	return true
 }
 
 // backgroundNewsNotice reports the explicit P1 mute notice the client grades as background news: push_level=P1 and no
@@ -534,7 +562,7 @@ func backgroundNewsNotice(input json.RawMessage) bool {
 // asks the owner to decide or confirm stays visible — needs_user, an accepted verdict carrying user_check, or a
 // parked/rework receipt the server converted into an owner decision. An autonomous accepted closeout (even with a
 // prose conclusion and no background:true marker) is background activity and folds. Missing/truncated/non-JSON
-// arguments leave the verdict unknown, so they fail closed rather than risk hiding an owner request.
+// arguments and every unknown or future verdict fail closed rather than risking hiding an owner request (#37329).
 func taskReviewIsOwnerFacing(input json.RawMessage, result *proto.Item) bool {
 	var review struct {
 		Verdict   string `json:"verdict"`
@@ -557,7 +585,8 @@ func taskReviewIsOwnerFacing(input json.RawMessage, result *proto.Item) bool {
 		// a user-waiting receipt, or an owner_action JSON receipt). Those signals keep the round visible.
 		return result != nil && taskReviewEscalatedToOwner(*result)
 	default:
-		return false
+		// An empty, renamed or future verdict is not proven settled and owner-independent.
+		return true
 	}
 }
 
@@ -683,7 +712,7 @@ func toolInputCarriesOwnerQuote(use proto.Item) bool {
 	return json.Unmarshal(raw, &in) == nil && strings.TrimSpace(in.OwnerQuote) != ""
 }
 
-// backgroundFoldItem builds the single placeholder for a run of merged rounds.
+// backgroundFoldItem builds the placeholder for one round. Callers only pass validated ordering anchors.
 func backgroundFoldItem(run []proto.Item, rounds []backgroundRound) proto.Item {
 	first, last := run[0], run[len(run)-1]
 	fo := &proto.Fold{
@@ -778,7 +807,7 @@ type requestFoldOptions struct {
 }
 
 // FoldNodePage applies the optional background fold followed by the legacy in-turn work fold for one enriched node
-// page. It is the single node call-site entry point for the composition order: background rounds merge first, then
+// page. It is the single node call-site entry point for the composition order: background rounds fold first, then
 // FoldWork runs on the surviving real turns. Background folding is only honored for turn-windowed requests
 // (turns > 0); limit/after/range/strict reads bypass it by construction. pending is invoked only when the fold is
 // requested, so ordinary pages pay no live-card ledger scan.

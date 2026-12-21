@@ -133,7 +133,13 @@ func (s *Service) AskMinutesSilent(ctx context.Context, id string, silent bool) 
 	if !exists {
 		return nil, ErrNotFound
 	}
-	if m.Trimmed() || !m.Complete || m.Chars == 0 {
+	if m.Trimmed() {
+		return nil, ErrTranscriptExpired
+	}
+	if m.Kind == KindDay {
+		return nil, errors.New("day recordings use WriteDayRecaps/AskDayRecap")
+	}
+	if !m.Complete || m.Chars == 0 {
 		return nil, ErrRecordingIncomplete
 	}
 	if err := s.armMinutesQuiet(ctx, did); err != nil {
@@ -155,13 +161,22 @@ func (s *Service) armMinutesAsk(ctx context.Context, did kbdoc.DomainID) error {
 	return err
 }
 
-// armMinutesQuiet arms a photo/material-triggered quiet regeneration.
+func quietMinutes(m *Meta) bool {
+	return m.MinutesQuiet > 0 && m.MinutesQuiet == m.MinutesAsks
+}
+
+// armMinutesQuiet arms a photo/material-triggered quiet regeneration without
+// downgrading an already-pending non-silent request.
 func (s *Service) armMinutesQuiet(ctx context.Context, did kbdoc.DomainID) error {
 	_, err := s.commitMeta(ctx, did, func(m *Meta) {
+		pendingFirst := m.MinutesState == "" && m.MinutesVersion == 0 && m.MinutesRev == 0
+		pendingNonSilent := (m.MinutesState == statePending || pendingFirst) && !quietMinutes(m)
 		m.MinutesRev = 0
 		clearMinutesFailures(m)
 		m.MinutesAsks++
-		m.MinutesQuiet = m.MinutesAsks
+		if !pendingNonSilent {
+			m.MinutesQuiet = m.MinutesAsks
+		}
 		planMinutes(m)
 	})
 	return err
@@ -354,6 +369,9 @@ func (s *Service) runMinutes(ctx context.Context, did kbdoc.DomainID, quiet bool
 	doc.Markdown = built.Markdown
 
 	modelTitle := built.ModelTitle
+	startAsks := m.MinutesAsks
+	startedQuiet := quiet && quietMinutes(m)
+	effectiveQuiet := startedQuiet
 	_, err = s.commit(ctx, "", func(attempt int) (kbdoc.Commit, error) {
 		cur, curRev, exists, rerr := s.loadMeta(ctx, did)
 		if rerr != nil {
@@ -362,6 +380,11 @@ func (s *Service) runMinutes(ctx context.Context, did kbdoc.DomainID, quiet bool
 		if !exists {
 			return kbdoc.Commit{}, ErrNotFound
 		}
+		if cur.Trimmed() {
+			return kbdoc.Commit{}, ErrTranscriptExpired
+		}
+		alreadySettled := cur.MinutesState == stateReady && cur.MinutesRev >= cur.Revision
+		effectiveQuiet = startedQuiet && cur.Revision == m.Revision && (quietMinutes(cur) || (cur.MinutesAsks > startAsks && alreadySettled))
 		// A CAS retry may follow a concurrent minutes write: never reuse a
 		// version that already exists.
 		nextVersion := max(version, cur.MinutesVersion+1)
@@ -375,7 +398,9 @@ func (s *Service) runMinutes(ctx context.Context, did kbdoc.DomainID, quiet bool
 		cur.MinutesRev = cur.Revision
 		cur.MinutesState = stateReady
 		clearMinutesFailures(cur)
-		cur.MinutesQuiet = 0
+		if cur.MinutesAsks == startAsks || !quietMinutes(cur) {
+			cur.MinutesQuiet = 0
+		}
 		if modelTitle != "" && cur.AITitleFrom != "summary" && cur.AITitleFrom != "minutes" {
 			cur.AITitle, cur.AITitleFrom = modelTitle, "minutes"
 		}
@@ -398,8 +423,8 @@ func (s *Service) runMinutes(ctx context.Context, did kbdoc.DomainID, quiet bool
 		return nil, err
 	}
 
-	result := &minutesResult{ID: did, Version: doc.Version, Revision: doc.Revision, Quiet: quiet, Minutes: doc}
-	if !quiet && s.notify.OnMinutesWritten != nil {
+	result := &minutesResult{ID: did, Version: doc.Version, Revision: doc.Revision, Quiet: effectiveQuiet, Minutes: doc}
+	if !effectiveQuiet && s.notify.OnMinutesWritten != nil {
 		s.notify.OnMinutesWritten(ctx, MinutesWrittenEvent{ID: did, Revision: doc.Revision, Version: doc.Version})
 	}
 	return result, nil

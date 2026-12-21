@@ -198,7 +198,12 @@ func (p *peer) startRequest(frame wireFrame) {
 				reply.Result = raw
 			}
 		}
-		_ = p.writeFrame(reply)
+		if wErr := p.writeFrame(reply); wErr != nil && !errors.Is(wErr, ErrClosed) {
+			_ = p.writeFrame(wireFrame{
+				ID:    frame.ID,
+				Error: NewRPCError(ErrCodeInternal, wErr.Error(), nil),
+			})
+		}
 	}()
 }
 

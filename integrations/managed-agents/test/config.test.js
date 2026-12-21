@@ -294,3 +294,26 @@ test('stream stops dispatching buffered and trailing SSE frames once signal abor
   await c2.stream('s1', (ev) => seen2.push(ev.id), { signal: ac2.signal })
   assert.deepEqual(seen2, [])
 })
+
+test('parseConfig replaces flavor default headers case-insensitively and rejects NUL in header values', () => {
+  const { profiles, problems } = parseConfig({
+    profiles: [
+      { id: 'ark-ov', mode: 'cloud', api: 'ark', api_key: 'env:K', headers: { 'x-ark-beta': 'agentic-2026-09-01', 'X-Team': 'a', 'x-team': 'b' } },
+      { id: 'claude-ov', mode: 'cloud', api: 'claude', api_key: 'env:K', headers: { 'Anthropic-Beta': 'managed-agents-2026-06-01', 'Anthropic-Version': '2024-01-01' } },
+      { id: 'bad-nul', mode: 'cloud', api: 'ark', api_key: 'env:K', headers: { 'X-Custom': 'ok\0bad' } },
+    ],
+  })
+  assert.equal(problems.length, 1)
+  assert.match(problems[0], /headers\.X-Custom/)
+
+  const [ark, claude] = profiles
+  assert.equal(Object.keys(ark.headers).filter((k) => k.toLowerCase() === 'x-ark-beta').length, 1)
+  assert.equal(new Headers(ark.headers).get('x-ark-beta'), 'agentic-2026-09-01')
+  assert.equal(Object.keys(ark.headers).filter((k) => k.toLowerCase() === 'x-team').length, 1)
+  assert.equal(new Headers(ark.headers).get('x-team'), 'b')
+
+  assert.equal(Object.keys(claude.headers).filter((k) => k.toLowerCase() === 'anthropic-beta').length, 1)
+  assert.equal(new Headers(claude.headers).get('anthropic-beta'), 'managed-agents-2026-06-01')
+  assert.equal(Object.keys(claude.headers).filter((k) => k.toLowerCase() === 'anthropic-version').length, 1)
+  assert.equal(new Headers(claude.headers).get('anthropic-version'), '2024-01-01')
+})

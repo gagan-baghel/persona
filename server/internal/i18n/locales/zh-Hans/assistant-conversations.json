@@ -1,6 +1,9 @@
 {
   "inactive_direction": "请先从归档中恢复这段对话。",
   "pin_role": "无法置顶此对话。",
+  "placement_invalid": "请选择 Persona 对话或 Agents。",
+  "placement_role": "此对话不能移动到 Agents。",
+  "placement_origin": "只有飞书发起的对话可以移动到 Agents。",
   "pin_limit": "请先将置顶对话数量减至 50 个以下，再置顶新对话。",
   "pin_stale": "这段对话已不再是方向。",
   "reporting_direction_supervisor": "此方向用于汇报进展。请选择一个 Persona 对话来督办此任务。",
@@ -12,6 +15,7 @@
   "background_supervisor": "后台督办",
   "notice_delivery_refused": "此对话拒收了 Persona 关于任务或聊天的一条更新，没有送达，也不会再自动重发。",
   "relay_delivery_failed": "消息未能送达",
+  "relay_sign_in_changed": "此对话是用这台电脑上 Antigravity 以前的登录方式建的，登录方式换了以后无法继续，发给它的消息不会送达。请在新对话里接着做。",
   "supervision_delivery_failed": "此对话无法接收任务跟进指令。请打开任务查看最新状态和报告。这台电脑上支持的启动器：{launchers}。",
   "supervision_delivery_refused": "此对话拒收了一条任务跟进消息，不会再自动重发。请打开任务查看最新状态和报告。",
   "supervision_delivery_unconfirmed": "一条任务跟进消息经多次核验仍未在对话中确认送达，Persona 已清理卡住的队列项以免阻塞后续更新。请打开任务查看是否有遗漏进展。",

@@ -112,17 +112,41 @@ export function eventItems(ev, seq, images) {
   return out
 }
 
+function answeredId(ev) {
+  const t = ev?.type
+  if (t === 'user.tool_confirmation' || t === 'user.tool_result') return typeof ev.tool_use_id === 'string' && ev.tool_use_id ? ev.tool_use_id : undefined
+  if (t === 'user.custom_tool_result') return typeof ev.custom_tool_use_id === 'string' && ev.custom_tool_use_id ? ev.custom_tool_use_id : undefined
+  if (TOOL_RESULTS.has(t)) {
+    const id = ev.tool_use_id ?? ev.mcp_tool_use_id
+    return typeof id === 'string' && id ? id : undefined
+  }
+  return undefined
+}
+
 /** The session's state as its log says it: working, done, terminated, or unknown (no status event yet). */
 export function logStatus(events) {
+  const answeredAfter = new Set()
   for (let i = events.length - 1; i >= 0; i--) {
-    const t = events[i]?.type
+    const ev = events[i]
+    const t = ev?.type
     if (t === 'session.status_running' || t === 'session.status_rescheduled') return 'working'
     if (t === 'session.status_terminated') return 'terminated'
     if (t === 'session.status_idle') {
-      const reason = events[i].stop_reason?.type
-      return reason === 'requires_action' ? 'waiting' : 'done'
+      const reason = ev.stop_reason?.type
+      if (reason !== 'requires_action') return 'done'
+      const ids = Array.isArray(ev.stop_reason?.event_ids) ? ev.stop_reason.event_ids.filter((id) => typeof id === 'string' && id) : []
+      if (ids.length === 0) return answeredAfter.size > 0 ? 'working' : 'waiting'
+      if (ids.every((id) => answeredAfter.has(id))) return 'working'
+      const allAnswered = new Set(answeredAfter)
+      for (let j = i - 1; j >= 0; j--) {
+        const id = answeredId(events[j])
+        if (id) allAnswered.add(id)
+      }
+      return ids.every((id) => allAnswered.has(id)) ? 'working' : 'waiting'
     }
     if (t === 'user.message') return 'working' // taken, the run not started yet
+    const id = answeredId(ev)
+    if (id) answeredAfter.add(id)
   }
   return 'unknown'
 }

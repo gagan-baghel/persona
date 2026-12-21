@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"mime"
 	"net/http"
+	"strings"
 )
 
 type ttsRequestBody struct {
@@ -58,6 +61,9 @@ func synthesize(ctx context.Context, client *http.Client, endpoint, key, model, 
 			status:  resp.StatusCode,
 			msg:     msg,
 		}
+	}
+	if err := checkTTSContentType(resp); err != nil {
+		return err
 	}
 
 	rate := defaultRate
@@ -132,5 +138,38 @@ func synthesize(ctx context.Context, client *http.Client, endpoint, key, model, 
 			}
 			return &failure{service: serviceTTS, kind: failNetwork, err: readErr}
 		}
+	}
+}
+
+func checkTTSContentType(resp *http.Response) error {
+	raw := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	if raw == "" {
+		return nil
+	}
+	mediaType, _, err := mime.ParseMediaType(raw)
+	if err != nil {
+		mediaType = strings.ToLower(strings.TrimSpace(strings.Split(raw, ";")[0]))
+	}
+	switch mediaType {
+	case "", "audio/pcm", "audio/l16", "audio/raw",
+		"audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave",
+		"application/octet-stream", "binary/octet-stream":
+		return nil
+	}
+	if strings.HasPrefix(mediaType, "text/") ||
+		mediaType == "application/json" || strings.HasSuffix(mediaType, "+json") ||
+		mediaType == "application/xml" || strings.HasSuffix(mediaType, "+xml") {
+		msg := readErrorMessage(resp.Body)
+		kind := classifyHTTP(resp.StatusCode, msg)
+		if msg == "" {
+			msg = fmt.Sprintf("unexpected content-type %q", mediaType)
+		}
+		return &failure{service: serviceTTS, kind: kind, status: resp.StatusCode, msg: msg}
+	}
+	return &failure{
+		service: serviceTTS,
+		kind:    failFailed,
+		status:  resp.StatusCode,
+		msg:     fmt.Sprintf("unsupported audio content-type %q (expected PCM or WAV)", mediaType),
 	}
 }

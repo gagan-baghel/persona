@@ -68,12 +68,13 @@ const runVersion = (bin, env) => new Promise((resolve) => {
 const cliMajors = new Map()
 
 // The CLI's major version, read once per binary file: a replaced or upgraded binary has another size or mtime and
-// is read again. A binary that cannot be found or run reads as 0 (1.x arguments, the behavior before 2.x).
+// is read again. A binary that cannot be found or run reads as 0 (1.x arguments, the behavior before 2.x), and is
+// not cached so a transient --version timeout or error does not poison subsequent 2.x launches.
 export async function opencodeCliMajorOf(bin, env = process.env, run = runVersion) {
   const key = await resolvedBinary(bin, env)
   if (key && cliMajors.has(key)) return cliMajors.get(key)
   const major = opencodeCliMajor(await run(bin, env))
-  if (key) cliMajors.set(key, major)
+  if (key && major > 0) cliMajors.set(key, major)
   return major
 }
 

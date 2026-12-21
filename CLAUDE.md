@@ -40,8 +40,8 @@ uses Persona. Registered app identities (bundle IDs, App Groups, keychain groups
 
 - **Every change goes issue → claim → branch → PR → merge after local verification passes**. Code, docs and config alike; never commit
   or push to `main` directly. The complete flow and copyable commands are in `docs/operations/development-workflow.md`.
-- **Extension-first default (triage before code)**: new vertical business features ship first to the official marketplace
-  `nwverse/persona-extensions` (the first choice). If a point is missing, Core adds only the thinnest generic or explicitly experimental
+- **Extension-first default (triage before code)**: new vertical business features ship first to top-level `extensions/<id>/`
+  (the first choice; published to `github:nwverse/persona-extensions`). If a point is missing, Core adds only the thinnest generic or explicitly experimental
   hook; the business still ships in the extension. Bundling `server/extensions/<id>` and a Core change are exception/last-resort tiers
   (hard constraints + Core approval + a `builtin_standard` entry; Core answers the three PR-template questions). Never add a vertical
   package under `server/internal/`; see [Extension admission](docs/extensions/extensions.md#extension-admission).

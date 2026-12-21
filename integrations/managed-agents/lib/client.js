@@ -26,14 +26,24 @@ export function createClient(profile, secrets, { fetch: doFetch = globalThis.fet
     return u
   }
 
+  function setHeader(target, name, value) {
+    const lower = name.toLowerCase()
+    for (const existing of Object.keys(target)) {
+      if (existing.toLowerCase() === lower) delete target[existing]
+    }
+    target[name] = value
+  }
+
   async function headers(extra = {}, { model = false } = {}) {
     const key = await secrets.resolve(profile.apiKey, `${profile.id}.api_key`)
-    const h = { ...profile.headers, ...extra }
-    if (profile.auth === 'bearer') h.Authorization = `Bearer ${key}`
-    else h['x-api-key'] = key
+    const h = {}
+    for (const [k, v] of Object.entries(profile.headers ?? {})) setHeader(h, k, v)
+    for (const [k, v] of Object.entries(extra)) setHeader(h, k, v)
+    if (profile.auth === 'bearer') setHeader(h, 'Authorization', `Bearer ${key}`)
+    else setHeader(h, 'x-api-key', key)
     if (model) {
       for (const [name, ref] of Object.entries(profile.modelHeaders)) {
-        h[profile.modelHeaderPrefix + name] = await secrets.resolve(ref, `${profile.id}.model_headers.${name}`)
+        setHeader(h, profile.modelHeaderPrefix + name, await secrets.resolve(ref, `${profile.id}.model_headers.${name}`))
       }
     }
     return h

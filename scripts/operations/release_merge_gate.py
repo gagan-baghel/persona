@@ -227,7 +227,7 @@ def main(argv=None, env=None, runner=None):
         parser.add_argument("--repository", required=True)
         parser.add_argument("--run-id", type=int, required=True)
         args = parser.parse_args(argv[2:])
-        data = authorize_publication(args.repository, json.loads(args.pr_json.read_text()), args.run_id)
+        data = authorize_publication(args.repository, json.loads(args.pr_json.read_text(encoding="utf-8")), args.run_id)
         for key, value in data.items():
             print(f"{key}={value}")
         return

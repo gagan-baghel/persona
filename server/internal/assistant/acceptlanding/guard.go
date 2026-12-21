@@ -30,6 +30,7 @@ type ReviewFacts struct {
 	prURLPattern    func(string) bool
 	otherReviewLink func(string) bool
 	clip            func(string, int) string
+	codeDelivery    func() bool
 }
 
 // NewReviewFacts starts the facts of task taskID's review: its brief's goal and effective completion mode.
@@ -58,13 +59,24 @@ func (f ReviewFacts) Turn(report string, items []proto.Item, codeContext bool, p
 	return f
 }
 
+// Code adds the root's check of whether the task shows any sign of delivering code. Without one, an explicit landed or
+// verified mode alone asks no landing (#36757); a landing the goal's own words ask for still does.
+func (f ReviewFacts) Code(delivers func() bool) ReviewFacts {
+	f.codeDelivery = delivers
+	return f
+}
+
 // G1Refusal implements the goal-vs-delivery alignment guard. It returns nil when
 // the review may proceed. enabled is the owner setting (read by the root).
 func G1Refusal(f ReviewFacts, enabled bool) error {
 	if !enabled {
 		return nil
 	}
-	demand, phrase := GoalDemand(f.goal, f.completionMode)
+	mode := f.completionMode
+	if (mode == assistantwire.CompletionModeLanded || mode == assistantwire.CompletionModeVerified) && f.codeDelivery != nil && !f.codeDelivery() {
+		mode = ""
+	}
+	demand, phrase := GoalDemand(f.goal, mode)
 	if !demand {
 		return nil
 	}

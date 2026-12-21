@@ -1266,6 +1266,31 @@ What each purpose is for, in one sentence, comes with the purpose from the manag
 Extensions can supply their own purposes (`extension.<id>`, see "Extensions' own purposes").
 `GET /api/v1/model-config/purposes/{id}` returns one purpose with its available providers, including read-only uses.
 
+### Redacted extension catalog
+
+An extension explicitly granted `models.catalog.read` can call `GET /api/v1/model-config/catalog` and
+`GET /api/v1/model-config/providers/{id}/models`. The scope is never inherited through legacy `hub_api` or an
+every-scope token. These routes do not open the full configuration or any write to the extension.
+
+The catalog response has `purposes`, `tiers`, and `providers`. It includes the built-in purposes and only the calling
+extension's own purpose; other extensions' purposes are omitted. A purpose has `id`, `provider`, and `model`, using its
+effective binding. A tier has `id` and `candidates`; each candidate has `provider` and `model`. A provider has `id`,
+`kind`, `model` (its default), `managed`, optional `hidden`, `models`, and optional `model_sync`. Gateway `model_sync`
+has `state`, optional `synced_at`, and `unlisted_models`. Saved models have `id` and only capability metadata:
+`context_window`, `max_output_tokens`, `efforts`, `all_efforts`, `default_effort`, `no_effort`, `image_input`, and
+`tool_calls`.
+
+The provider-models response has only `models`. Each online row has `id`, optional `context_window`, `efforts`,
+`default_effort`, and `default`; custom rows and display names are omitted. The existing `refresh=1` query still asks
+the provider for a fresh read. An extension's `machine` query is ignored: the manager picks the default online reader,
+and no machine or cache location is returned. Provider failures use a generic error because an upstream error can
+contain an address or credential.
+
+Both projections use allowlist types. They never return API keys, tokens, authentication headers, `base_url`, proxy or
+environment settings, machine identities or names, local paths, display names, descriptions, profile prose or history,
+usage, prices, provenance, or raw configuration maps. Model configuration and profile writes remain full-credentials
+only; granting write access would require a separate security evaluation.
+
 `Purpose` includes `id`, `name`, `group`, `kind` and the localized `description` for built-in purposes.
 `fields` and `provider_ids` constrain the editor. `override` and `revision` describe the saved choice.
 `effective`, `effective_resolved`, and `inherited_from` describe what the next call will use and where that choice comes from.

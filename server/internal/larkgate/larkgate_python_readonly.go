@@ -10,16 +10,40 @@ import (
 )
 
 var (
-	pySubprocessCallRe = lazyre.New(`\bsubprocess\.(?:run|check_output|check_call|call|Popen)\s*\(`)
-	pyShellArgRe       = lazyre.New(`\bshell\s*=\s*(?:False\b)`)
-	pyAnyShellArgRe    = lazyre.New(`\bshell\s*=`)
-	pyReadOnlyReachRe  = lazyre.New(`\b(?:os|posix|nt|modules|system|popen\w*|spawn\w*|exec\w*|fork\w*|eval|` +
+	pySubprocessCallRe     = lazyre.New(`\bsubprocess\.(?:run|check_output|check_call|call|Popen)\s*\(`)
+	pySubprocessWordRe     = lazyre.New(`\bsubprocess\b`)
+	pySubprocessSafeAttrRe = lazyre.New(`^subprocess\.(?:PIPE|DEVNULL|STDOUT|CalledProcessError|TimeoutExpired|SubprocessError)\b`)
+	pyImportWordRe         = lazyre.New(`\bimport\b`)
+	pyShellArgRe           = lazyre.New(`\bshell\s*=\s*(?:False\b)`)
+	pyAnyShellArgRe        = lazyre.New(`\bshell\s*=`)
+	pyReadOnlyReachRe      = lazyre.New(`\b(?:os|posix|nt|modules|system|popen\w*|spawn\w*|exec\w*|fork\w*|eval|` +
 		`compile|getattr|setattr|delattr|attrgetter|itemgetter|methodcaller|vars|globals|locals|breakpoint|help|pty|ctypes|importlib|runpy|pickle|marshal|` +
 		`Formatter|get_field|get_value|posix_spawn\w*|environ|putenv|unsetenv|get_type_hints|ForwardRef|_eval_type|create_subprocess_shell)\b|(?:^|[^\w])_+[A-Za-z]`)
 	pyAssignListRe = lazyre.New(`(?m)^([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*\[`)
 	pyNameRe       = lazyre.New(`\b[A-Za-z_]\w*\b`)
 	pyIdentRe      = lazyre.New(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
+
+// pyReadOnlySafeSubprocessKwargs lists keyword arguments that may accompany a verified read-only
+// subprocess.(run|check_output|check_call|call|Popen) argv list. Execution-altering options such as
+// env, cwd, executable, preexec_fn, user, group, extra_groups, umask, pass_fds, and **kwargs are
+// excluded so they always fail closed.
+var pyReadOnlySafeSubprocessKwargs = map[string]bool{
+	"capture_output":     true,
+	"text":               true,
+	"universal_newlines": true,
+	"check":              true,
+	"shell":              true,
+	"encoding":           true,
+	"errors":             true,
+	"timeout":            true,
+	"stdout":             true,
+	"stderr":             true,
+	"stdin":              true,
+	"input":              true,
+	"bufsize":            true,
+	"close_fds":          true,
+}
 
 // pyReadOnlySafeValueFlags lists non-sensitive value flags whose argument in a static read-only lark-cli
 // argv list inside an inline Python script may be a Python expression (such as a loop variable or f-string)
@@ -94,28 +118,10 @@ func ReadOnlyLarkCLIPythonCalls(words []string, gates []proto.CommandGate, risk 
 	if len(pyAnyShellArgRe.FindAllStringIndex(bare, -1)) != len(pyShellArgRe.FindAllStringIndex(bare, -1)) {
 		return nil, false
 	}
-	// Restrict imports to pure stdlib modules plus subprocess/os/shutil/tempfile.
-	for _, m := range LarkPythonImport.FindAllStringSubmatch(bare, -1) {
-		mods := m[2]
-		if m[3] == "from" {
-			mods = m[4]
-		}
-		for _, mod := range strings.Split(mods, ",") {
-			mod = strings.TrimSpace(mod)
-			if f := strings.Fields(mod); len(f) > 0 {
-				mod = f[0]
-			}
-			top, _, _ := strings.Cut(mod, ".")
-			if top == "" {
-				continue
-			}
-			if !LarkPythonPure[top] && !pyReadOnlyExtraModules[top] {
-				return nil, false
-			}
-		}
-	}
-	// Disallow bare `from subprocess import ...` so all subprocess invocations are explicitly qualified.
-	if regexp.MustCompile(`\bfrom\s+subprocess\s+import\b`).MatchString(bare) {
+	// Restrict every import statement (including inline blocks) to pure stdlib modules plus
+	// subprocess/os/tempfile, and disallow aliasing subprocess or `from subprocess import ...`.
+	subprocessImportSpans, ok := validReadOnlyPythonImports(bare)
+	if !ok {
 		return nil, false
 	}
 
@@ -127,8 +133,10 @@ func ReadOnlyLarkCLIPythonCalls(words []string, gates []proto.CommandGate, risk 
 	if len(callMatches) == 0 {
 		return nil, false
 	}
-	// Ensure no hidden subprocess calls exist via bare code count parity.
-	if len(pySubprocessCallRe.FindAllStringIndex(bare, -1)) != len(callMatches) {
+	// Ensure no hidden subprocess calls exist via bare code count parity, and account for every
+	// subprocess identifier (rejecting getoutput/getstatusoutput, module aliases, and function aliases).
+	bareCallMatches := pySubprocessCallRe.FindAllStringIndex(bare, -1)
+	if len(bareCallMatches) != len(callMatches) || !allSubprocessRefsAccounted(bare, subprocessImportSpans, bareCallMatches) {
 		return nil, false
 	}
 
@@ -141,8 +149,8 @@ func ReadOnlyLarkCLIPythonCalls(words []string, gates []proto.CommandGate, risk 
 			return nil, false
 		}
 		argsBody := code[openParen+1 : closeParen]
-		firstArg, _, ok := splitFirstPythonArg(argsBody)
-		if !ok {
+		firstArg, restArgs, ok := splitFirstPythonArg(argsBody)
+		if !ok || !validReadOnlySubprocessRestArgs(restArgs) {
 			return nil, false
 		}
 		trimmed := strings.TrimSpace(firstArg)
@@ -190,6 +198,131 @@ func ReadOnlyLarkCLIPythonCalls(words []string, gates []proto.CommandGate, risk 
 		return nil, false
 	}
 	return calls, true
+}
+
+func validReadOnlyPythonImports(bare string) ([][2]int, bool) {
+	importMatches := LarkPythonImport.FindAllStringSubmatchIndex(bare, -1)
+	if len(pyImportWordRe.FindAllStringIndex(bare, -1)) != len(importMatches) {
+		return nil, false
+	}
+	var subprocessImportSpans [][2]int
+	for _, m := range importMatches {
+		if m[6] >= 0 { // from <mod> import ...
+			top, _, _ := strings.Cut(bare[m[8]:m[9]], ".")
+			if top == "" || top == "subprocess" || (!LarkPythonPure[top] && !pyReadOnlyExtraModules[top]) {
+				return nil, false
+			}
+			continue
+		}
+		end := m[1]
+		for end < len(bare) && (bare[end] == ' ' || bare[end] == '\t') {
+			end++
+		}
+		if end < len(bare) && bare[end] != '\n' && bare[end] != ';' {
+			return nil, false
+		}
+		hasSubprocess := false
+		for _, entry := range strings.Split(bare[m[4]:m[5]], ",") {
+			fields := strings.Fields(entry)
+			if len(fields) == 0 {
+				return nil, false
+			}
+			for i := 0; i+1 < len(fields); i++ {
+				if fields[i] == "as" && fields[i+1] == "subprocess" {
+					return nil, false
+				}
+			}
+			top, _, _ := strings.Cut(fields[0], ".")
+			if top == "" || (!LarkPythonPure[top] && !pyReadOnlyExtraModules[top]) {
+				return nil, false
+			}
+			if top == "subprocess" {
+				if len(fields) != 1 || fields[0] != "subprocess" {
+					return nil, false
+				}
+				hasSubprocess = true
+			}
+		}
+		if hasSubprocess {
+			subprocessImportSpans = append(subprocessImportSpans, [2]int{m[0], m[1]})
+		}
+	}
+	return subprocessImportSpans, true
+}
+
+func allSubprocessRefsAccounted(bare string, importSpans [][2]int, callMatches [][]int) bool {
+	for _, loc := range pySubprocessWordRe.FindAllStringIndex(bare, -1) {
+		if loc[0] > 0 && bare[loc[0]-1] == '.' {
+			return false
+		}
+		allowed := false
+		for _, sp := range importSpans {
+			if loc[0] >= sp[0] && loc[1] <= sp[1] {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			for _, cm := range callMatches {
+				if loc[0] == cm[0] {
+					allowed = true
+					break
+				}
+			}
+		}
+		if !allowed {
+			if attr := pySubprocessSafeAttrRe.FindStringIndex(bare[loc[0]:]); attr != nil {
+				after := loc[0] + attr[1]
+				for after < len(bare) && (bare[after] == ' ' || bare[after] == '\t') {
+					after++
+				}
+				if after >= len(bare) || bare[after] != '=' || (after+1 < len(bare) && bare[after+1] == '=') {
+					allowed = true
+				}
+			}
+		}
+		if !allowed {
+			return false
+		}
+	}
+	return true
+}
+
+func validReadOnlySubprocessRestArgs(rest string) bool {
+	if strings.TrimSpace(maskPythonComments(rest)) == "" {
+		return true
+	}
+	parts, ok := splitPythonTopLevel(rest, ',')
+	if !ok {
+		return false
+	}
+	for i, part := range parts {
+		arg := strings.TrimSpace(maskPythonComments(part))
+		if arg == "" {
+			if i == len(parts)-1 {
+				continue
+			}
+			return false
+		}
+		if strings.HasPrefix(arg, "*") {
+			return false
+		}
+		key, val, hasEq := strings.Cut(arg, "=")
+		if !hasEq {
+			return false
+		}
+		key, val = strings.TrimSpace(key), strings.TrimSpace(val)
+		if !pyIdentRe.MatchString(key) || val == "" || strings.HasPrefix(val, "=") {
+			return false
+		}
+		if !pyReadOnlySafeSubprocessKwargs[key] {
+			return false
+		}
+		if key == "shell" && val != "False" {
+			return false
+		}
+	}
+	return true
 }
 
 func inlinePythonCodeArg(words []string) (string, bool) {

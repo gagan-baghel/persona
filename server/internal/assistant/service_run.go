@@ -117,6 +117,8 @@ func stopTasks(s *Service) {
 // audit's retry, and the drain of the work under way.
 func shutdown(s *Service, budget time.Duration) {
 	s.todoViewsStop()
+	s.directionsStop()
+	s.directionTreeStop()
 	s.stopIdleArchiveAuditRetry()
 	s.drainInflight(budget)
 }

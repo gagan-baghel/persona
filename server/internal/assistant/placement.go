@@ -462,6 +462,14 @@ const (
 	placementPlan
 )
 
+// notePlacedPoolTask records that a pool task admitted just now owns its to-do: the pool's cap counts it from its claim
+// until the agent links, then through its to-do, and never counts it against another pool on the same launcher.
+func (s *Service) notePlacedPoolTask(ctx context.Context, t *PlanTask) {
+	if t.Pool != "" && t.TodoID != "" {
+		s.notePoolTodo(ctx, t.TodoID, t.Pool)
+	}
+}
+
 // placeStart applies the built-in group, machine and direction lines. Only a flexible
 // plan may score alternatives. Reports and approval previews never acquire a claim.
 func (s *Service) placeStart(ctx context.Context, t *PlanTask, stage placementStage) (func(), error) {
@@ -493,6 +501,7 @@ func (s *Service) placeStart(ctx context.Context, t *PlanTask, stage placementSt
 	// Keep the decision and reservation atomic, including for an alternative selected by the read-only ranking.
 	release, violation := s.claimIfAllowed(ctx, t.Machine, direction, lim)
 	if violation == nil {
+		s.notePlacedPoolTask(ctx, t)
 		return release, nil
 	}
 	if stage == placementPlan && movable && !admissionline.SharedLimit(violation) {
@@ -521,6 +530,7 @@ func (s *Service) placeStart(ctx context.Context, t *PlanTask, stage placementSt
 					release, refused = s.claimIfAllowed(ctx, alt.ID, direction, altLimits)
 					if refused == nil {
 						s.reroutePlanTask(ctx, t, from, alt, violation.Text(s.lang(ctx)))
+						s.notePlacedPoolTask(ctx, t)
 						return release, nil
 					}
 				}

@@ -54,17 +54,30 @@ const EMBEDDED_WS_SENSITIVE_PATTERNS: readonly RegExp[] = [
   /-----[\t\r\n\v\f\ufeff]*B[\t\r\n\v\f\ufeff]*E[\t\r\n\v\f\ufeff]*G[\t\r\n\v\f\ufeff]*I[\t\r\n\v\f\ufeff]*N[\s\ufeff]+(?:[A-Z0-9]+[\s\ufeff]+){0,4}P[\t\r\n\v\f\ufeff]*R[\t\r\n\v\f\ufeff]*I[\t\r\n\v\f\ufeff]*V[\t\r\n\v\f\ufeff]*A[\t\r\n\v\f\ufeff]*T[\t\r\n\v\f\ufeff]*E[\s\ufeff]+K[\t\r\n\v\f\ufeff]*E[\t\r\n\v\f\ufeff]*Y-----/i
 ];
 
+function decodePercentOnce(input: string): string {
+  if (!input.includes('%')) return input;
+  try {
+    return decodeURIComponent(input);
+  } catch (_) {
+    return input.replace(/(?:%[0-9A-Fa-f]{2})+/g, (seq: string): string => {
+      try {
+        return decodeURIComponent(seq);
+      } catch (_err) {
+        return seq.replace(/%([0-7][0-9A-Fa-f])/g, (_m: string, hex: string): string =>
+          String.fromCharCode(parseInt(hex, 16))
+        );
+      }
+    });
+  }
+}
+
 function decodePercentBounded(input: string, maxPasses: number = 4): string {
   let current = input;
   for (let i = 0; i < maxPasses; i++) {
     if (!current.includes('%')) break;
-    try {
-      const next = decodeURIComponent(current);
-      if (next === current) break;
-      current = next;
-    } catch (_) {
-      break;
-    }
+    const next = decodePercentOnce(current);
+    if (next === current) break;
+    current = next;
   }
   return current;
 }
@@ -437,6 +450,7 @@ export class PushInvalidationCoordinator {
   private lastStartedAtMs: number = 0;
   private timerHandle: number = -1;
   private timerTargetAtMs: number = 0;
+  private lifecycleEpoch: number = 0;
   private readonly throttleMs: number;
 
   constructor(throttleMs: number = PUSH_INVALIDATION_THROTTLE_MS) {
@@ -483,7 +497,9 @@ export class PushInvalidationCoordinator {
       }
       this.clearTrailing(host);
     }
+    const scheduledEpoch = this.lifecycleEpoch;
     const cb = (): void => {
+      if (this.lifecycleEpoch !== scheduledEpoch) return;
       this.timerHandle = -1;
       this.timerTargetAtMs = 0;
       this.flush(host);
@@ -593,8 +609,10 @@ export class PushInvalidationCoordinator {
     const runOwner: PushInvalidationOwner = { profile: entry.profile, manager: entry.manager };
     const launchedEntry = entry;
     const capturedRetryEpoch = entry.retryEpoch;
+    const capturedLifecycleEpoch = this.lifecycleEpoch;
     let dispatched = false;
     const handleFailure = (): void => {
+      if (this.lifecycleEpoch !== capturedLifecycleEpoch) return;
       this.inFlight = false;
       this.inFlightOwnerKey = '';
       const latest = this.pendingByOwner.get(key);
@@ -612,7 +630,13 @@ export class PushInvalidationCoordinator {
     };
     Promise.resolve()
       .then((): Promise<boolean> => {
-        if (ownerKeyOf(host.currentOwner()) !== key) {
+        if (
+          this.lifecycleEpoch !== capturedLifecycleEpoch ||
+          !host.isActive() ||
+          !host.isReady() ||
+          ownerKeyOf(host.currentOwner()) !== key ||
+          this.pendingByOwner.get(key) !== launchedEntry
+        ) {
           return Promise.resolve(false);
         }
         dispatched = true;
@@ -620,6 +644,7 @@ export class PushInvalidationCoordinator {
       })
       .then(
         (ok: boolean): void => {
+          if (this.lifecycleEpoch !== capturedLifecycleEpoch) return;
           this.inFlight = false;
           this.inFlightOwnerKey = '';
           const latest = this.pendingByOwner.get(key);
@@ -662,6 +687,7 @@ export class PushInvalidationCoordinator {
   }
 
   dispose(host: PushInvalidationHost): void {
+    this.lifecycleEpoch++;
     this.clearTrailing(host);
     this.pendingByOwner.clear();
     this.inFlight = false;

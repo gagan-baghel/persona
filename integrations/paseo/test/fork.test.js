@@ -249,6 +249,35 @@ test("a transcript's head: the session it was forked from and when its conversat
   assert.equal(readHead(join(dir, 'missing.jsonl'), B), undefined)
 })
 
+test('readHead and lineage.rootOf find forkedFrom after Claude preamble records', (t) => {
+  const claudeHome = tempDir(t, 'ppfork-preamble-')
+  const claudeDir = join(claudeHome, '.claude')
+  const cwd = tempDir(t, 'ppfork-preamble-work-')
+  const created = Date.now() - 2 * DAY
+  const started = iso(created + 1000)
+  transcript(claudeDir, cwd, A, { started })
+  const folder = join(claudeDir, 'projects', projectKey(cwd))
+  const path = join(folder, `${B}.jsonl`)
+  const lines = [
+    { type: 'mode', mode: 'normal', sessionId: B },
+    { type: 'file-history-snapshot', messageId: randomUUID(), snapshot: { trackedFileBackups: {} }, isSnapshotUpdate: false },
+    {
+      parentUuid: null,
+      type: 'user',
+      message: { role: 'user', content: 'Please go on' },
+      uuid: randomUUID(),
+      timestamp: started,
+      sessionId: B,
+      forkedFrom: { sessionId: A, messageUuid: randomUUID() },
+    },
+  ]
+  writeFileSync(path, lines.map((l) => JSON.stringify(l)).join('\n') + '\n')
+
+  assert.deepEqual(readHead(path, B), { parent: A, startedAt: Date.parse(started) })
+  const lineage = createLineage({ home: claudeHome, env: {} })
+  assert.equal(lineage.rootOf(B, { cwd, createdAt: iso(created) }), A)
+})
+
 test('lineage.rootOf does not poison the plain cache when queried with missing, invalid, or later createdAt', (t) => {
   const claudeHome = tempDir(t, 'ppfork-plain-cache-')
   const claudeDir = join(claudeHome, '.claude')

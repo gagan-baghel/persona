@@ -242,9 +242,12 @@ BUILD="${PERSONA_RELEASE_BUILD:-$(date -u +%Y%m%d%H%M)}"
 [[ "$BUILD" =~ ^[0-9]{12}$ ]] || { echo "PERSONA_RELEASE_BUILD must be UTC YYYYMMDDHHMM" >&2; exit 2; }
 # The nearest vX.Y.Z tag, a lightweight one too, as deploy.sh names its builds (#7201).
 VERSION="${PERSONA_RELEASE_VERSION:-${VERSION:-$(git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || echo dev)-$BUILD}}"
-# Site builds append a build number. The independent CLI/Web build uses a bare version without deploying.
+# A bare semantic version is a public release even with NO_DEPLOY=1: the independent cli-web workflow builds and
+# checks without deploying but still needs the verified plan for its bridge role, bilingual notes and policy
+# evidence. Local/site builds carry a build or git suffix (v1.2.3-202612151001, v1.2.3-4-gabcdef0-123) and stay
+# plan-free.
 if [[ -n "${PERSONA_RELEASE_TAG:-}" || -n "${PERSONA_RELEASE_VERSION:-}" ||
-      ( "$VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ && ( "$VERSION" == v* || -z "${NO_DEPLOY:-}" ) ) ]]; then
+      "$VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]]; then
   : "${PERSONA_RELEASE_PLAN:?a public release needs its verified version plan}"
 fi
 COMMIT="$(git rev-parse HEAD)"
@@ -257,9 +260,9 @@ if [ -n "$(git status --porcelain -- server web)" ]; then
   [ -n "${NO_DEPLOY:-}" ] || { echo "server/ or web/ has changes not committed: commit them first" >&2; exit 1; }
   STAMP="$COMMIT-dirty"
 fi
-# Policy gate for every build path, including the independent cli-web-release workflow, which passes no --plan:
-# verify the append-only release-policy ledger, the committed current snapshot and deterministic directed-graph
-# reachability before the expensive web/cross builds. The coupled release-PR chain additionally validates the plan.
+# Policy gate for every build path: verify the append-only release-policy ledger, the committed current snapshot
+# and deterministic directed-graph reachability before the expensive web/cross builds. Every semver release path
+# additionally carries the verified plan checked above (bridge, notes and baseline).
 (cd server && go run ./cmd/personad release policy-check)
 OUT=build-publish
 rm -rf "$OUT"

@@ -60,6 +60,7 @@ import persona.core.domain.tasks.StartFailurePlain
 import persona.core.domain.tasks.feedWake
 import persona.core.domain.tasks.startFailurePlain
 import persona.core.domain.tasks.taskHandoffs
+import persona.core.domain.tasks.triageStatus
 
 /**
  * The cards of one dispatch (#5110, the web's `HandoffCards`): one per Agent, no heading over them. A card with an
@@ -165,7 +166,13 @@ internal fun AgentHandoffCard(handoff: AgentHandoff, host: AssistantTaskHost, mo
                 if (host.collaborationRolesEnabled) HandoffBindingLine(handoff, session)
                 HandoffMeta(handoff, session, agent, closed)
                 if (rolePipeline != null) {
-                    PipelineLaunchReceipt(rolePipeline)
+                    val pipelineStopped = todo?.let { current ->
+                        MainPipelineDockLogic.stoppedState(
+                            rolePipeline.state,
+                            current.triageStatus({ key -> host.sessions.firstOrNull { s -> s.key == key } }),
+                        )
+                    }
+                    PipelineLaunchReceipt(rolePipeline, pipelineStopped)
                 }
             }
             if (interactive) JIcon(PersonaIcons.open, decorative = true, size = Tokens.Size.iconXS, tint = palette.ink2)

@@ -841,53 +841,23 @@ func readOnlyGH(words []shellWord) bool {
 		return false
 	}
 	args := wordValues(words)
-	if args[0] == "api" {
-		if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {
-			return true
-		}
-		return shellread.GitHubQuery(args)
-	}
-	if len(args) == 1 && (args[0] == "--version" || args[0] == "version" || args[0] == "--help" || args[0] == "-h") {
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		return true
 	}
 	if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {
 		switch args[0] {
-		case "pr", "issue", "repo", "run", "workflow", "release", "search", "auth", "label", "gist", "status",
+		case "api", "pr", "issue", "repo", "run", "workflow", "release", "search", "auth", "label", "gist", "status",
 			"project", "ruleset", "cache", "alias", "extension":
 			return true
 		}
 	}
-	isRunList := len(args) >= 2 && args[0] == "run" && args[1] == "list"
-	for _, arg := range args[1:] {
-		flag, _, _ := strings.Cut(arg, "=")
-		if flag == "--web" || (flag == "-w" && !isRunList) {
-			return false
-		}
-	}
-	if args[0] == "status" {
-		return true
-	}
-	if len(args) < 2 {
-		return false
-	}
-	switch args[0] + " " + args[1] {
-	case "pr view", "pr list", "pr status", "pr diff", "pr checks",
-		"issue view", "issue list", "issue status", "repo view", "repo list",
-		"run view", "run list", "workflow view", "workflow list", "release view", "release list",
-		"search issues", "search prs", "search code", "search repos", "search commits",
-		"auth status", "label list", "gist list", "gist view",
-		"project list", "project view", "project item-list", "project field-list",
-		"ruleset list", "ruleset view", "ruleset check",
-		"cache list", "alias list", "extension list":
-		return true
-	}
-	return false
+	return shellread.GitHubQuery(args)
 }
 
 func readOnlyUtility(command string, args []shellWord) bool {
 	switch command {
 	case "cat", "head", "tail", "ls", "pwd", "wc", "nl", "cut", "tr", "basename", "dirname", "realpath",
-		"stat", "file", "uname", "whoami", "id", "which", "whereis", "type", "readlink", "diff", "cmp",
+		"stat", "uname", "whoami", "id", "which", "whereis", "type", "readlink", "diff", "cmp",
 		"sha1sum", "sha224sum", "sha256sum", "sha384sum", "sha512sum", "shasum", "b2sum", "md5sum", "md5", "cksum",
 		"paste", "hexdump", "od", "nproc", "uptime", "free", "df", "du", "ps", "pgrep",
 		"column", "fold", "expand", "unexpand", "fmt", "rev", "strings", "tac", "comm",
@@ -902,6 +872,8 @@ func readOnlyUtility(command string, args []shellWord) bool {
 	}
 	values := wordValues(args)
 	switch command {
+	case "file":
+		return readOnlyFileArgs(values)
 	case "rg":
 		return readOnlyGrepArgs(values)
 	case "sort":
@@ -1075,8 +1047,17 @@ var rgLongBool = map[string]bool{
 	"--no-ignore-messages": true, "--no-ignore-files": true, "--no-ignore-exclude": true,
 }
 
-// rgArgUnconsumed reports whether args[i] cannot have been consumed as the value of args[i-1].
-func rgArgUnconsumed(args []string, i int, shortBool, shortValue string) bool {
+var fileLongBool = map[string]bool{
+	"--brief": true, "--checking-printout": true, "--debug": true, "--dereference": true,
+	"--no-dereference": true, "--mime": true, "--mime-type": true, "--mime-encoding": true,
+	"--keep-going": true, "--list": true, "--no-buffer": true, "--no-pad": true,
+	"--preserve-date": true, "--raw": true, "--special-files": true, "--uncompress": true,
+	"--uncompress-noreport": true, "--uncompress-norestore": true, "--print0": true,
+	"--apple": true, "--extension": true, "--no-sandbox": true, "--version": true, "--help": true,
+}
+
+// argUnconsumed reports whether args[i] cannot have been consumed as the value of args[i-1].
+func argUnconsumed(args []string, i int, shortBool, shortValue string, longBool map[string]bool) bool {
 	if i == 0 {
 		return true
 	}
@@ -1085,7 +1066,7 @@ func rgArgUnconsumed(args []string, i int, shortBool, shortValue string) bool {
 		return true
 	}
 	if strings.HasPrefix(prev, "--") {
-		return strings.Contains(prev, "=") || rgLongBool[prev]
+		return strings.Contains(prev, "=") || longBool[prev]
 	}
 	if len(prev) <= 1 {
 		return false
@@ -1102,13 +1083,43 @@ func rgArgUnconsumed(args []string, i int, shortBool, shortValue string) bool {
 	return true
 }
 
+func readOnlyFileArgs(args []string) bool {
+	const fileShortBool = "bcdDEhiIklLnNprsSvzZ0"
+	const fileShortValue = "eFfMmP"
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" && argUnconsumed(args, i, fileShortBool, fileShortValue, fileLongBool) {
+			return true
+		}
+		if strings.HasPrefix(arg, "--") {
+			flag, _, _ := strings.Cut(arg, "=")
+			if len(flag) >= 3 && strings.HasPrefix("--compile", flag) {
+				return false
+			}
+			continue
+		}
+		if len(arg) < 2 || arg[0] != '-' {
+			continue
+		}
+		for j := 1; j < len(arg); j++ {
+			if arg[j] == 'C' {
+				return false
+			}
+			if strings.IndexByte(fileShortValue, arg[j]) >= 0 {
+				break
+			}
+		}
+	}
+	return true
+}
+
 func readOnlyGrepArgs(args []string) bool {
 	const rgShortBool = "nNHIisSFvwxcloqUPua0bp.Lhz"
 	const rgShortValue = "ABCdeEfgjmMrtT"
 	prevConsumed := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		canParse := prevConsumed || rgArgUnconsumed(args, i, rgShortBool, rgShortValue)
+		canParse := prevConsumed || argUnconsumed(args, i, rgShortBool, rgShortValue, rgLongBool)
 		prevConsumed = false
 		if arg == "--" && canParse {
 			return true
@@ -1124,7 +1135,7 @@ func readOnlyGrepArgs(args []string) bool {
 			continue
 		}
 		flag, _, inline := strings.Cut(arg, "=")
-		if flag == "--pre" || flag == "--pre-glob" || (inline && flag == "--engine") {
+		if flag == "--pre" || flag == "--pre-glob" || flag == "--hostname-bin" || (inline && flag == "--engine") {
 			return false
 		}
 	}

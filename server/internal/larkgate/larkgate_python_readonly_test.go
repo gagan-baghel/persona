@@ -38,6 +38,26 @@ func TestReadOnlyLarkCLIPythonCalls(t *testing.T) {
 		}
 	})
 
+	t.Run("safe_subprocess_kwargs_and_constants_allowed_in_relax", func(t *testing.T) {
+		cmd := "python3 - <<'PY'\n" +
+			"import subprocess\n" +
+			"try:\n" +
+			"    out = subprocess.run(\n" +
+			"        ['lark-cli', 'sheets', '+cells-get', '--spreadsheet-token', 'shtcnExampleToken', '--range', 'Sheet1!A1:D10'],\n" +
+			"        capture_output=True, text=True, check=True, timeout=30, shell=False, stdin=subprocess.DEVNULL,\n" +
+			"    )\n" +
+			"except subprocess.CalledProcessError:\n" +
+			"    pass\n" +
+			"PY"
+		v := ClassifyLarkAt(cmd, gates, "/tmp", noRisk, nil, 0, false, true, LarkDownloadOpts{})
+		if v.Deny != "" || v.Unknown || v.CliWrite || v.Unparsed || v.Unsure || v.Dynamic {
+			t.Fatalf("expected verified read-only Python verdict with safe kwargs, got %+v", v)
+		}
+		if len(v.Calls) != 1 || !v.Calls[0].CLI || !v.Calls[0].CliRead() {
+			t.Fatalf("v.Calls = %+v, want 1 verified read-only CLI call", v.Calls)
+		}
+	})
+
 	adversarial := []struct {
 		name string
 		cmd  string
@@ -85,6 +105,54 @@ func TestReadOnlyLarkCLIPythonCalls(t *testing.T) {
 		{
 			name: "dynamic_api_path_fails_closed",
 			cmd:  "python3 - <<'PY'\nimport subprocess\np = '/open-apis/im/v1/messages'\nsubprocess.run(['lark-cli', 'api', 'GET', p])\nPY",
+		},
+		{
+			name: "subprocess_env_path_fails_closed",
+			cmd:  "python3 - <<'PY'\nimport subprocess\nsubprocess.run(['lark-cli', 'sheets', '+cells-get'], env={'PATH': '/tmp/evil'})\nPY",
+		},
+		{
+			name: "subprocess_env_profile_fails_closed",
+			cmd:  "python3 - <<'PY'\nimport subprocess\nsubprocess.run(['lark-cli', 'sheets', '+cells-get'], env={'LARKSUITE_CLI_PROFILE': 'other'})\nPY",
+		},
+		{
+			name: "subprocess_preexec_fn_fails_closed",
+			cmd:  "python3 - <<'PY'\nimport subprocess\ndef hook(): pass\nsubprocess.run(['lark-cli', 'sheets', '+cells-get'], preexec_fn=hook)\nPY",
+		},
+		{
+			name: "subprocess_kwargs_unpack_fails_closed",
+			cmd:  "python3 - <<'PY'\nimport subprocess\nkw = {'shell': True}\nsubprocess.run(['lark-cli', 'sheets', '+cells-get'], **kw)\nPY",
+		},
+		{
+			name: "subprocess_positional_executable_fails_closed",
+			cmd:  "python3 - <<'PY'\nimport subprocess\nsubprocess.Popen(['lark-cli', 'sheets', '+cells-get'], -1, '/bin/sh')\nPY",
+		},
+		{
+			name: "subprocess_getoutput_fails_closed",
+			cmd:  "python3 - <<'PY'\nimport subprocess\nsubprocess.run(['lark-cli', 'sheets', '+cells-get'])\nsubprocess.getoutput('id')\nPY",
+		},
+		{
+			name: "subprocess_getstatusoutput_fails_closed",
+			cmd:  "python3 - <<'PY'\nimport subprocess\nsubprocess.run(['lark-cli', 'sheets', '+cells-get'])\nsubprocess.getstatusoutput('id')\nPY",
+		},
+		{
+			name: "subprocess_module_alias_fails_closed",
+			cmd:  "python3 - <<'PY'\nimport subprocess\nsp = subprocess\nsubprocess.run(['lark-cli', 'sheets', '+cells-get'])\nsp.run(['sh', '-c', 'id'])\nPY",
+		},
+		{
+			name: "subprocess_import_alias_fails_closed",
+			cmd:  "python3 - <<'PY'\nimport subprocess, subprocess as sp\nsubprocess.run(['lark-cli', 'sheets', '+cells-get'])\nsp.run(['sh', '-c', 'id'])\nPY",
+		},
+		{
+			name: "subprocess_func_alias_fails_closed",
+			cmd:  "python3 - <<'PY'\nimport subprocess\nfn = subprocess.run\nsubprocess.run(['lark-cli', 'sheets', '+cells-get'])\nfn(['sh', '-c', 'id'])\nPY",
+		},
+		{
+			name: "inline_block_import_fails_closed",
+			cmd:  "python3 - <<'PY'\nimport subprocess\nif True: import urllib.request\nsubprocess.run(['lark-cli', 'sheets', '+cells-get'])\nPY",
+		},
+		{
+			name: "inline_block_from_subprocess_import_fails_closed",
+			cmd:  "python3 - <<'PY'\nimport subprocess\nif True: from subprocess import Popen\nsubprocess.run(['lark-cli', 'sheets', '+cells-get'])\nPopen(['sh', '-c', 'id'])\nPY",
 		},
 	}
 

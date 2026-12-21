@@ -87,6 +87,7 @@ type PurposeHealthEntry struct {
 	lastFailedAt     time.Time
 	lastAlertAt      time.Time
 	suppressedAlerts int
+	seenObserved     map[string]struct{}
 }
 
 type PurposeHealthBook struct {
@@ -587,6 +588,51 @@ func (b *PurposeHealthBook) Record(key PurposeHealthKey, err error, isProbe bool
 	}
 }
 
+const maxObservedDedupKeys = 64
+
+// RecordObservedFailure records an upstream failure observed outside direct ai.Client calls
+// (for example, an inbox launcher session turn or start failure) into the purpose health book
+// without opening an API circuit breaker. When dedupKey is non-empty, repeated observations
+// of the same turn are ignored so sweeps cannot double-count one failure.
+func (b *PurposeHealthBook) RecordObservedFailure(key PurposeHealthKey, kind assistantwire.PurposeFailureKind, reason, dedupKey string, at time.Time, logf func(string, ...any)) bool {
+	if b == nil || key.Purpose == "" || key.Provider == "" || reason == "" {
+		return false
+	}
+	b.Mu.Lock()
+	now := b.clock()
+	if at.IsZero() {
+		at = now
+	} else {
+		at = at.UTC()
+	}
+	e := b.entryLocked(key, at)
+	if dedupKey != "" {
+		if e.seenObserved == nil {
+			e.seenObserved = map[string]struct{}{}
+		}
+		if _, seen := e.seenObserved[dedupKey]; seen {
+			b.Mu.Unlock()
+			return false
+		}
+		if len(e.seenObserved) >= maxObservedDedupKeys {
+			clear(e.seenObserved)
+		}
+		e.seenObserved[dedupKey] = struct{}{}
+	}
+	e.totalCalls++
+	e.totalFailures++
+	e.push(true)
+	e.lastFailedAt = at
+	e.lastFailure = textfmt.Clip(textfmt.OneLine(reason), 240)
+	e.lastFailureKind = kind
+	b.Mu.Unlock()
+	if logf != nil {
+		logf("purpose_health observed_failure purpose=%q provider=%q model=%q kind=%s error=%q",
+			key.Purpose, key.Provider, key.Model, kind, reason)
+	}
+	return true
+}
+
 // NoteFallbackRouted records that a tripped or held primary routed a call to a healthy configured fallback.
 func (b *PurposeHealthBook) NoteFallbackRouted(primary PurposeHealthKey, fallbackLabel string, logf func(string, ...any)) {
 	var shouldLog bool
@@ -727,6 +773,50 @@ func (b *PurposeHealthBook) PurposeSnapshot(purpose, provider, model string) *as
 		return &snap
 	}
 	return nil
+}
+
+// LauncherPurposeSnapshot returns the latest recorded health snapshot for a launcher purpose.
+// When model is non-empty, it delegates to PurposeSnapshot; when model is empty (launcher default),
+// it scans all matching (purpose, provider) entries (including empty-model entries) in one pass,
+// preferring non-closed circuits and then the most recently failed entry.
+func (b *PurposeHealthBook) LauncherPurposeSnapshot(purpose, provider, model string) *assistantwire.PurposeModelHealth {
+	if b == nil || purpose == "" || provider == "" {
+		return nil
+	}
+	if model != "" {
+		return b.PurposeSnapshot(purpose, provider, model)
+	}
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	var bestKey PurposeHealthKey
+	var best *PurposeHealthEntry
+	for k, e := range b.Entries {
+		if k.Purpose != purpose || k.Provider != provider || (e.totalCalls == 0 && e.fallbackRoutes == 0) {
+			continue
+		}
+		if best == nil {
+			bestKey, best = k, e
+			continue
+		}
+		curOpen := e.State != assistantwire.PurposeCircuitClosed
+		bestOpen := best.State != assistantwire.PurposeCircuitClosed
+		if curOpen != bestOpen {
+			if curOpen {
+				bestKey, best = k, e
+			}
+			continue
+		}
+		if e.lastFailedAt.After(best.lastFailedAt) ||
+			(e.lastFailedAt.Equal(best.lastFailedAt) && (e.lastUsedAt.After(best.lastUsedAt) ||
+				(e.lastUsedAt.Equal(best.lastUsedAt) && purposeHealthKeyLess(k, bestKey)))) {
+			bestKey, best = k, e
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	snap := best.snapshot(bestKey)
+	return &snap
 }
 
 // ---- configured fallback resolution ----

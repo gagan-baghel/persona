@@ -4,7 +4,7 @@ import { phonePasswordLogin } from '../platform/PhonePasswordLogin';
 import { isPairingLink } from '../core/WireCompatibility';
 import { encodeContinuationState } from '../core/ContinuationState';
 import { parseXiaoYiWant } from '../core/XiaoYiRoutes';
-import { DeviceFeatures, deviceFeatures } from '../models/DeviceFeatures';
+import { DeviceFeatures, deviceFeatures, shouldSuspendBackgroundTransportAfterVoicePermission } from '../models/DeviceFeatures';
 import { UrgentCallCenter, urgentCallCenter } from '../models/UrgentCallCenter';
 import { nativeVoipCall } from '../platform/NativeVoipCall';
 import { XiaoYiRuntimeContext } from '../xiaoyi/XiaoYiRuntimeContext';
@@ -772,6 +772,16 @@ export default class EntryAbility extends UIAbility {
         if (!this.visible && !urgentCallCenter.hasActiveCall()) client.suspendBackgroundTransport();
       }
     };
+    DeviceFeatures.onPermissionBackgroundCleanup = (): void => {
+      if (shouldSuspendBackgroundTransportAfterVoicePermission(
+        this.visible,
+        deviceFeatures.isRequestingVoicePermission(),
+        deviceFeatures.voiceActive,
+        urgentCallCenter.hasActiveCall()
+      )) {
+        client.suspendBackgroundTransport();
+      }
+    };
     UrgentCallCenter.onUrgentCallLifecycle = (active: boolean, title?: string): void => {
       if (active) {
         nativeBackgroundContinuity.acquireContinuousTask('urgent_call:active', 'voip', title || tr('background_task_voice_title')).catch(() => {});
@@ -888,13 +898,14 @@ export default class EntryAbility extends UIAbility {
     this.lifecycle++;
     const keepRecordingAlive = KnowledgeRecording.hasActiveCapture() && nativeBackgroundContinuity.hasActiveMode('audio_recording');
     const keepVoiceAlive = (deviceFeatures.voiceActive || urgentCallCenter.hasActiveCall()) && nativeBackgroundContinuity.hasActiveMode('voip');
+    const preserveForVoicePermission = deviceFeatures.isRequestingVoicePermission();
     nativeBackgroundContinuity.runWithSuspendDelay('persona_background_flush', async (): Promise<void> => {
       await Promise.all([
         KnowledgeRecording.backgroundAll(keepRecordingAlive).then(() => {
           if (!keepRecordingAlive) nativeMeetingServices.setRecordingEvent('');
         }),
         deviceFeatures.background(keepVoiceAlive),
-        client.background(keepVoiceAlive)
+        client.background(keepVoiceAlive || preserveForVoicePermission)
       ]);
     }).catch(() => {});
   }
@@ -909,6 +920,7 @@ export default class EntryAbility extends UIAbility {
     nativeNotifications.refresh().then(async (): Promise<void> => {
       if (!this.visible || epoch !== this.lifecycle) return;
       await client.foregrounded();
+      deviceFeatures.notifyConnectionReady();
       if (this.visible && epoch === this.lifecycle) {
         this.dispatchNormalWants();
         this.reconcileBackgroundWorkOnResume();
@@ -935,6 +947,7 @@ export default class EntryAbility extends UIAbility {
     KnowledgeRecording.onUploadLifecycle = undefined;
     KnowledgeRecording.onEndedElsewhereNotice = undefined;
     DeviceFeatures.onVoiceLifecycle = undefined;
+    DeviceFeatures.onPermissionBackgroundCleanup = undefined;
     UrgentCallCenter.onUrgentCallLifecycle = undefined;
     try { this.callee.off('refreshWidget'); } catch (_) {}
     IntentSuggestionsService.resetSchedule();
