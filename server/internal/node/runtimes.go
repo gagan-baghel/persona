@@ -847,15 +847,6 @@ func (h *runtimeConn) isClosed(id string) bool {
 	return h.closed[id]
 }
 
-func (h *runtimeConn) clearClosed(id string) {
-	if h == nil || id == "" {
-		return
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	delete(h.closed, id)
-}
-
 type pendingPlanMode struct {
 	requested string
 	actor     *proto.ModeActor
