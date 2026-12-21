@@ -16,7 +16,7 @@ import (
 type InputQueued struct {
 	SessionRef
 	ClientMsgID wireids.ClientMsgID `json:"client_msg_id,omitempty"`
-	OnceID      string              `json:"once_id,omitempty"`
+	OnceID      RelayOnceID         `json:"once_id,omitempty"`
 	Text        string              `json:"text,omitempty"`
 }
 
@@ -25,9 +25,9 @@ func QueuedInput(machine string, p map[string]any) InputQueued {
 	q := InputQueued{SessionRef: SessionRef{MachineID: machine}}
 	q.SessionID, _ = p["session_id"].(string)
 	id, _ := p["client_msg_id"].(string)
-	q.ClientMsgID = wireids.ClientMsgID(id)
-	q.OnceID, _ = p["once_id"].(string)
-	if strings.TrimSpace(id) == "" && strings.TrimSpace(q.OnceID) == "" {
+	once, _ := p["once_id"].(string)
+	q.ClientMsgID, q.OnceID = wireids.ClientMsgID(id), RelayOnceID(once)
+	if strings.TrimSpace(id) == "" && strings.TrimSpace(once) == "" {
 		q.Text, _ = p["text"].(string)
 	}
 	return q
@@ -40,7 +40,7 @@ func QueuedTurn(raw json.RawMessage) (machine, event string, params json.RawMess
 	var q InputQueued
 	_ = json.Unmarshal(raw, &q)
 	r := map[string]any{"session_id": q.SessionID, "queued": true}
-	for k, v := range map[string]string{"client_msg_id": q.ClientMsgID.String(), "once_id": q.OnceID, "text": q.Text} {
+	for k, v := range map[string]string{"client_msg_id": q.ClientMsgID.String(), "once_id": string(q.OnceID), "text": q.Text} {
 		if v != "" {
 			r[k] = v
 		}
