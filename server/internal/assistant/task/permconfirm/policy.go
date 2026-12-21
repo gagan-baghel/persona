@@ -303,7 +303,7 @@ func EvaluateResolvedPermission(
 			p.Requested = cmp.Or(taskPerm, dispatchcap.TaskWorkspaceMode(taskCap, r, callerPerm, false), r.ConfiguredLegacyMode())
 		}
 		if taskCap == "workspace" && dispatchcap.ModeRequiredCeiling(p.Requested) == "full" {
-			p.Reason = "unsupported" // above the task's ceiling, as on the verified path below: nothing the owner confirms
+			p.Reason, p.UnverifiedCause = "unsupported", "" // above the task's ceiling, as on the verified path below
 		}
 		return
 	}

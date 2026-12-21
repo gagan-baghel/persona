@@ -86,7 +86,7 @@ func TestUnverifiedWrapperRowKeepsTheWorkspaceCeiling(t *testing.T) {
 			}
 			review, p := previewRow(t, svc, planID, body)
 			t.Logf("preview: %+v", p)
-			if p.Reason != "unsupported" || p.OwnerConfirmable || p.Requested != proto.ModeBypass {
+			if p.Reason != "unsupported" || p.OwnerConfirmable || p.Requested != proto.ModeBypass || p.UnverifiedCause != "" {
 				t.Errorf("a workspace-capped wrapper row asking for Full access = %+v, want unsupported and not confirmable", p)
 			}
 			body["permissions"], body["confirm_unverified"] = review.Permissions, []int{0}
