@@ -1127,9 +1127,13 @@ Measured with `claude plugin … --json` in throwaway `CLAUDE_CONFIG_DIR`s while
   `claude plugin list --json` plus `claude plugin marketplace list --json` showing that plugin on at the bundled
   version from the node's own folder, whose files are compared with the bundle. The screen is read again right before
   the key goes, so a dialog that changed in between is not answered.
-- The free-text field trap: the question picker's parser reads the choice above "Chat about this" as
-  AskUserQuestion's free-text field with typed text in it (`screen.typedOption`), so "Turn it on" arrives as
-  `Kind: type_something, Text: "Turn it on"` rather than as its label. Matching on the label alone never fired.
+- The free-text field trap: the question picker's parser used to read the choice above "Chat about this" as
+  AskUserQuestion's free-text field with typed text in it by its place alone, so "Turn it on" arrived as
+  `Kind: type_something, Text: "Turn it on"` and the card offered it as a row to type into (#38023). Claude Code asks
+  its own questions with the same picker and no field, so `screen.freeText` now takes that place for the field only
+  when it is labelled "Type something" or the dialog shows it has one (check boxes, the tab bar, the "ctrl+g to edit
+  in Vim" hint). Not captured yet: a one-question, single-choice field with typed text and the cursor elsewhere. If
+  Claude Code shows no hint there, that text reads as a choice, since nothing else on the screen tells it from one.
 
 ## A plugin update reaches only sessions that start again; the inbox can lose a message silently (2026-11-22)
 
