@@ -1447,6 +1447,24 @@ describe("messages kept across a reload", () => {
     restoreOutbox("m", "s");
     expect(outbox()["m/s"]).toMatchObject([{ id, state: "failed" }]);
   });
+
+  it("skips corrupt or null localStorage entries instead of aborting restoreOutbox and pruneOutboxBefore", () => {
+    const now = Date.now();
+    store.set("outbox-msg:m/s/corrupt-json", "{broken");
+    store.set("outbox-msg:m/s/null-entry", "null");
+    store.set("outbox-msg:m/s/valid-sent", JSON.stringify({ id: "valid-sent", text: "still recoverable", at: now, state: "sent", acceptedAt: now }));
+    store.set("outbox-msg:m/s/old-failed", JSON.stringify({ id: "old-failed", text: "expired before clear", at: now - 10_000, state: "failed" }));
+
+    restoreOutbox("m", "s");
+    expect(outbox()["m/s"]?.map((e) => e.id)).toEqual(["valid-sent", "old-failed"]);
+
+    reload();
+    store.set("outbox-msg:m/s/corrupt-json", "{broken");
+    store.set("outbox-msg:m/s/null-entry", "null");
+    store.set("outbox-msg:m/s/old-failed", JSON.stringify({ id: "old-failed", text: "expired before clear", at: now - 10_000, state: "failed" }));
+    expect(pruneOutboxBefore("m", "s", now)).toBe(1);
+    expect(store.has("outbox-msg:m/s/old-failed")).toBe(false);
+  });
 });
 
 describe("inSendOrder", () => {
