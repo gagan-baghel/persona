@@ -1,6 +1,8 @@
 package roundbind
 
 import (
+	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -174,6 +176,25 @@ func ConfirmUnconfirmedIdle(
 	return true
 }
 
+// ConfirmUnconfirmedIdleTracked is ConfirmUnconfirmedIdle where newly finished turns are settled
+// via GoUnderTrackedGate so shutdown waits for them and Stop cancels their context.
+func ConfirmUnconfirmedIdleTracked(
+	suppressedKey string,
+	reached, hasActive, settling bool,
+	recover *RecoverGate,
+	judging *Judging,
+	ctx context.Context,
+	sessions []proto.Session,
+	sessionBlocked func(proto.Session) bool,
+	readTurn func(proto.Session) (endKey string, closed, awaitingAnswer, matchesLedger, lateAbort, read bool, items []proto.Item),
+	settleNewTurn func(context.Context, proto.Session),
+	clearUnconfirmed func(),
+) bool {
+	return ConfirmUnconfirmedIdle(suppressedKey, reached, hasActive, sessions, sessionBlocked, readTurn, func(c proto.Session) {
+		GoUnderTrackedGate(settling, recover, judging, ctx, "", func(gctx context.Context) { settleNewTurn(gctx, c) })
+	}, clearUnconfirmed)
+}
+
 // LastSendAfterReview returns the latest delivered-send timestamp from a supervision FollowedUpAt
 // (counted only when strictly after the latest review timestamp so task_review writes are excluded)
 // and any additional in-flight or unsettled send timestamps.
@@ -324,10 +345,45 @@ const (
 	ResumedPrecheckClearAlreadyJudged
 )
 
+// HasActiveWorkingAndDetail combines HasActiveWorkingRow with UnconfirmedAcceptWaitDetail so
+// callers can check active working/blocked rows and capture the suppressed refusal detail in one
+// pass.
+func HasActiveWorkingAndDetail(sessions []proto.Session) (bool, string) {
+	return HasActiveWorkingRow(sessions), UnconfirmedAcceptWaitDetail(sessions)
+}
+
+// UnconfirmedAcceptWaitDetail builds an accurate wait detail when task_review(accepted) is refused
+// solely for a persisted unconfirmed start (resumed_at == nil). It names active or blocked agents
+// (including needs_you) directly without claiming "all agents have stopped", and reports an
+// unconfirmed start / unreachable node when no agent row looks active.
+func UnconfirmedAcceptWaitDetail(sessions []proto.Session) string {
+	var parts []string
+	for _, c := range sessions {
+		label := c.MachineID + " / " + c.Title
+		if c.Title == "" {
+			label = c.MachineID + " / " + c.SessionID
+		}
+		switch {
+		case c.Status == proto.StatusBlocked || c.State == proto.StateNeedsYou || c.PendingInteractions > 0 ||
+			c.Work != nil && c.Work.Phase == proto.WorkBlocked && c.Work.InteractionID != "":
+			parts = append(parts, label+" (needs_you)")
+		case c.Starting:
+			parts = append(parts, label+" (starting)")
+		case (c.Status == proto.StatusWorking || c.State == proto.StateWorking) && !IsStandaloneCompactionRow(c.Compaction, c.Status, c.UpdatedAt):
+			parts = append(parts, label+" (working)")
+		}
+	}
+	if len(parts) > 0 {
+		return "its start is not confirmed yet; agent active or blocked: " + strings.Join(parts, ", ")
+	}
+	return "its start is not confirmed yet (node not answering or transcript check pending)"
+}
+
 // ClassifyResumedPrecheck decides whether recoverUnjudgedResumed should proceed, skip, or clear a
-// resumed_at marker already covered by a judged turnDone ledger entry.
-func ClassifyResumedPrecheck(loaded, forAccept, recovered, settling, known, hasFailures, hasDeferred, turnDone, hasJudged bool, judgedAt, resumedAt time.Time) int {
-	if !loaded || (!forAccept && recovered) || settling {
+// resumed_at marker already covered by a judged turnDone ledger entry. hasResumed covers both an
+// explicit supervision.resumed_at mark and a restarted first round's ledger start (RoundResumed).
+func ClassifyResumedPrecheck(loaded, hasResumed, forAccept, recovered, settling, known, hasFailures, hasDeferred, turnDone, hasJudged bool, judgedAt, resumedAt time.Time) int {
+	if !loaded || !hasResumed || (!forAccept && recovered) || settling {
 		return ResumedPrecheckSkip
 	}
 	if known && (hasFailures || hasDeferred) {
@@ -394,62 +450,110 @@ func CandidateSkip(deferredActive, ignoreLooked, lookedMatch, sameSettledRecord,
 	return skip, recordLooked, pruneRetry
 }
 
+// GoUnderTrackedGate runs fn in a goroutine admitted by both recover and judging, using a context
+// detached from baseCtx's cancellation so it outlasts the caller while still cancelled immediately
+// by judging.Stop and awaited by both judging.Wait and recover.Wait.
+func GoUnderTrackedGate(busy bool, recover *RecoverGate, judging *Judging, baseCtx context.Context, todo string, fn func(context.Context)) {
+	if busy || !recover.Enter() {
+		return
+	}
+	ctx, leave, ok := judging.Track(context.WithoutCancel(baseCtx), todo)
+	if !ok {
+		recover.Done()
+		return
+	}
+	go func() {
+		defer func() {
+			leave()
+			recover.Done()
+		}()
+		fn(ctx)
+	}()
+}
+
 // DeferUnconfirmedListStart checks whether a FromList working edge on an idle supervised task
 // might be an older-node idle compaction and defers it without touching the node on the fleet
-// queue. It skips deferral when a prompt/progress was recorded after the task settled or when no
-// settled turn/review/done state exists. Otherwise it persists the unconfirmed marker synchronously
-// (seeded with the current ledger turn key when known for the same session), then runs an off-queue
-// transcript read under enter/done without completionMu; when that read finishes, it re-enters
-// runLocked and applies onConfirmed or ApplyDeferredRealStart only when stillCurrent reports that
-// the task, marker, and ledger have not moved. If the node read fails, the marker stays persisted
-// so accept and settlement fail closed.
+// queue. It skips deferral when a prompt/progress was recorded after the task settled (intentional
+// trade-off: lastProgressAt also advances on observed progress, so active tasks take the normal
+// start path) or when neither a judged ledger turn nor a review/done state exists (an unreviewed
+// task after a cut-off turn falls through to the normal path with no extra judgment). Otherwise it
+// persists the unconfirmed marker synchronously, then runs an off-queue transcript read under
+// recover and judging.Track("", so shutdown waits for it and Stop cancels its context without
+// marking the task's turn as settling). Stopped services write nothing and leave the marker. If a
+// real-start read finds the task still marked while only the ledger anchor moved (e.g. a previous
+// round's settlement landed mid-read), it rechecks once against the current anchor rather than
+// dropping the start.
 func DeferUnconfirmedListStart(
 	fromList, hasSup bool,
 	heard func() bool,
-	turnInfo func() (known, hasKey, settledTurn, sameSession, promptAfterSettled bool, key string),
+	turnInfo func() (known, sameSession, settledTurn, promptAfterSettled bool, key, state string, turnAt time.Time),
 	shouldCheck bool,
 	at, deferAt time.Time,
 	markUnconfirmed func(string),
-	enter func() bool,
-	done func(),
-	readItems func() ([]proto.Item, bool),
+	recover *RecoverGate,
+	judging *Judging,
+	baseCtx context.Context,
+	readItems func(context.Context) ([]proto.Item, bool),
 	runLocked func(func()),
-	stillCurrent func() bool,
-	onConfirmed func(tailKey string),
+	readCurrent func(context.Context) (stillMarked, known, sameSession bool, key, state string, turnAt time.Time),
+	onConfirmed func(ctx context.Context, tailKey string),
 	realStartState func() (skipStart, hasNewerTimer bool, progKind string, progAt time.Time),
-	cancelTimer, clearDone, startWork func(),
+	cancelTimer func(),
+	clearDone, startWork func(context.Context),
 ) bool {
 	if !fromList || !hasSup || heard() {
 		return false
 	}
-	known, hasKey, settledTurn, sameSession, promptAfterSettled, key := turnInfo()
-	if promptAfterSettled || !ShouldCheckIdleCompactionListEdge(known, hasKey, settledTurn, shouldCheck, false) {
+	aKnown, aSame, settledTurn, promptAfterSettled, aKey, aState, aAt := turnInfo()
+	if promptAfterSettled || !ShouldCheckIdleCompactionListEdge(aKnown, aKey != "", settledTurn, shouldCheck, false) {
 		return false
 	}
 	seedKey := ""
-	if known && settledTurn && sameSession && hasKey {
-		seedKey = key
+	if aKnown && settledTurn && aSame && aKey != "" {
+		seedKey = aKey
 	}
 	markUnconfirmed(seedKey)
-	GoUnderGate(false, enter, done, func() {
-		items, read := readItems()
-		if !read {
-			return
-		}
-		tailKey, match := IsIdleCompactionListEdge(items, at, known && sameSession, key)
-		runLocked(func() {
-			if !stillCurrent() {
+	GoUnderTrackedGate(false, recover, judging, baseCtx, "", func(pctx context.Context) {
+		for attempt := 0; attempt < 2; attempt++ {
+			items, read := readItems(pctx)
+			if !read || judging.Stopped() {
 				return
 			}
-			if match {
-				if onConfirmed != nil {
-					onConfirmed(tailKey)
+			tailKey, match := IsIdleCompactionListEdge(items, at, aKnown && aSame, aKey)
+			recheck := false
+			runLocked(func() {
+				if judging.Stopped() {
+					return
 				}
+				stillMarked, cKnown, cSame, cKey, cState, cAt := readCurrent(pctx)
+				if !stillMarked {
+					return
+				}
+				if !SameTurnAnchor(cKnown, aKnown, cKey, aKey, cState, aState, cAt, aAt) {
+					if !match && attempt == 0 {
+						aKnown, aSame, aKey, aState, aAt, recheck = cKnown, cSame, cKey, cState, cAt, true
+					}
+					return
+				}
+				if match {
+					if onConfirmed != nil {
+						onConfirmed(pctx, tailKey)
+					}
+					return
+				}
+				skipStart, hasNewerTimer, progKind, progAt := realStartState()
+				ApplyDeferredRealStart(deferAt, skipStart, hasNewerTimer, progKind, progAt, cancelTimer,
+					func() {
+						if clearDone != nil {
+							clearDone(pctx)
+						}
+					},
+					func() { startWork(pctx) })
+			})
+			if !recheck {
 				return
 			}
-			skipStart, hasNewerTimer, progKind, progAt := realStartState()
-			ApplyDeferredRealStart(deferAt, skipStart, hasNewerTimer, progKind, progAt, cancelTimer, clearDone, startWork)
-		})
+		}
 	})
 	return true
 }

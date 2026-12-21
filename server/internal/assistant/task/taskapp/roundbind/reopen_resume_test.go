@@ -1,7 +1,9 @@
 package roundbind
 
 import (
+	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -327,41 +329,57 @@ func TestDeferUnconfirmedListStartAndWatchRetryBackoff(t *testing.T) {
 
 	// Off-queue confirmed idle compaction: no synchronous read on caller, persists seed then confirms tailKey.
 	var seeded, confirmed string
-	readStarted, releaseRead, doneCh := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var rg RecoverGate
+	var jg Judging
+	readStarted, releaseRead := make(chan struct{}), make(chan struct{})
 	deferred := DeferUnconfirmedListStart(true, true, func() bool { return false },
-		func() (bool, bool, bool, bool, bool, string) { return true, true, true, true, false, "turn-1" },
+		func() (bool, bool, bool, bool, string, string, time.Time) {
+			return true, true, true, false, "turn-1", "done", t0
+		},
 		true, t0.Add(time.Second), t0,
 		func(k string) { seeded = k },
-		func() bool { return true }, func() { close(doneCh) },
-		func() ([]proto.Item, bool) { close(readStarted); <-releaseRead; return compactItems, true },
-		func(fn func()) { fn() }, func() bool { return true },
-		func(k string) { confirmed = k },
+		&rg, &jg, context.Background(),
+		func(context.Context) ([]proto.Item, bool) {
+			close(readStarted)
+			<-releaseRead
+			return compactItems, true
+		},
+		func(fn func()) { fn() },
+		func(context.Context) (bool, bool, bool, string, string, time.Time) {
+			return true, true, true, "turn-1", "done", t0
+		},
+		func(_ context.Context, k string) { confirmed = k },
 		func() (bool, bool, string, time.Time) {
 			t.Fatal("must not start real work for idle compaction")
 			return false, false, "", time.Time{}
 		},
-		nil, nil, func() { t.Fatal("must not call startWork for idle compaction") })
+		nil, nil, func(context.Context) { t.Fatal("must not call startWork for idle compaction") })
 	if !deferred || seeded != "turn-1" {
 		t.Fatalf("deferred=%v seeded=%q", deferred, seeded)
 	}
 	<-readStarted
 	close(releaseRead)
-	<-doneCh
+	jg.Wait()
+	rg.Wait()
 	if confirmed != "turn-1" {
 		t.Fatalf("confirmed tailKey = %q, want turn-1", confirmed)
 	}
 
 	// Prompt sent after settled or unjudged turn with !shouldCheck skips deferral immediately.
 	if DeferUnconfirmedListStart(true, true, func() bool { return false },
-		func() (bool, bool, bool, bool, bool, string) { return false, false, false, false, true, "" },
+		func() (bool, bool, bool, bool, string, string, time.Time) {
+			return false, false, false, true, "", "", time.Time{}
+		},
 		true, t0.Add(time.Second), t0, func(string) { t.Fatal("must not mark when prompt sent after settled") },
-		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil) {
+		&rg, &jg, context.Background(), nil, nil, nil, nil, nil, nil, nil, nil) {
 		t.Fatal("prompt sent after settled must not defer")
 	}
 	if DeferUnconfirmedListStart(true, true, func() bool { return false },
-		func() (bool, bool, bool, bool, bool, string) { return true, true, false, true, false, "turn-1" },
+		func() (bool, bool, bool, bool, string, string, time.Time) {
+			return true, true, false, false, "turn-1", "done", t0
+		},
 		false, t0.Add(time.Second), t0, func(string) { t.Fatal("must not mark for unjudged turn without review/done state") },
-		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil) {
+		&rg, &jg, context.Background(), nil, nil, nil, nil, nil, nil, nil, nil) {
 		t.Fatal("unjudged turn without review/done state must not defer")
 	}
 	if !PromptSentAfterSettled(t0.Add(time.Second), t0) || PromptSentAfterSettled(t0, t0.Add(time.Second)) || PromptSentAfterSettled(time.Time{}, t0) {
@@ -369,34 +387,115 @@ func TestDeferUnconfirmedListStartAndWatchRetryBackoff(t *testing.T) {
 	}
 
 	// Off-queue real start: preserves newer settle timer and newer done report while starting work.
-	doneCh2 := make(chan struct{})
+	var rg2 RecoverGate
+	var jg2 Judging
 	canceledTimer, clearedDone, startedWork := false, false, false
 	DeferUnconfirmedListStart(true, true, func() bool { return false },
-		func() (bool, bool, bool, bool, bool, string) { return true, true, true, true, false, "turn-1" },
+		func() (bool, bool, bool, bool, string, string, time.Time) {
+			return true, true, true, false, "turn-1", "done", t0
+		},
 		true, t0.Add(time.Second), t0,
-		func(string) {}, func() bool { return true }, func() { close(doneCh2) },
-		func() ([]proto.Item, bool) { return realItems, true },
-		func(fn func()) { fn() }, func() bool { return true },
-		func(string) { t.Fatal("must not confirm real prompt as idle compaction") },
+		func(string) {}, &rg2, &jg2, context.Background(),
+		func(context.Context) ([]proto.Item, bool) { return realItems, true },
+		func(fn func()) { fn() },
+		func(context.Context) (bool, bool, bool, string, string, time.Time) {
+			return true, true, true, "turn-1", "done", t0
+		},
+		func(context.Context, string) { t.Fatal("must not confirm real prompt as idle compaction") },
 		func() (bool, bool, string, time.Time) { return false, true, "done", t0.Add(time.Second) },
-		func() { canceledTimer = true }, func() { clearedDone = true }, func() { startedWork = true })
-	<-doneCh2
+		func() { canceledTimer = true }, func(context.Context) { clearedDone = true }, func(context.Context) { startedWork = true })
+	jg2.Wait()
+	rg2.Wait()
 	if canceledTimer || clearedDone || !startedWork {
 		t.Fatalf("real start flags: canceledTimer=%v clearedDone=%v startedWork=%v", canceledTimer, clearedDone, startedWork)
 	}
 
-	// WatchNeedsResumedOrUnconfirmed respects retryHold even when an unconfirmed mark is present.
+	// Stop gate: stopping while off-queue read is in flight cancels pctx and writes nothing (marker stays).
+	var rgStop RecoverGate
+	var jgStop Judging
+	stopEntered, stopCtxDone := make(chan struct{}), make(chan struct{})
+	DeferUnconfirmedListStart(true, true, func() bool { return false },
+		func() (bool, bool, bool, bool, string, string, time.Time) {
+			return true, true, true, false, "turn-1", "done", t0
+		},
+		true, t0.Add(time.Second), t0,
+		func(string) {}, &rgStop, &jgStop, context.Background(),
+		func(pctx context.Context) ([]proto.Item, bool) {
+			close(stopEntered)
+			<-pctx.Done()
+			close(stopCtxDone)
+			return realItems, true // even if read returns data after Stop, nothing may land
+		},
+		func(fn func()) { fn() },
+		func(context.Context) (bool, bool, bool, string, string, time.Time) {
+			t.Fatal("must not readCurrent or land after Stop")
+			return false, false, false, "", "", time.Time{}
+		},
+		func(context.Context, string) { t.Fatal("must not confirm after Stop") },
+		nil, nil, nil, func(context.Context) { t.Fatal("must not startWork after Stop") })
+	<-stopEntered
+	jgStop.Stop()
+	<-stopCtxDone
+	jgStop.Wait()
+	rgStop.Wait()
+
+	// F7 anchor-shift recheck: a real start whose first check sees an updated ledger anchor rechecks once and lands.
+	var rgRecheck RecoverGate
+	var jgRecheck Judging
+	reads, checks, landed := 0, 0, false
+	DeferUnconfirmedListStart(true, true, func() bool { return false },
+		func() (bool, bool, bool, bool, string, string, time.Time) {
+			return false, false, false, false, "", "", time.Time{}
+		},
+		true, t0.Add(time.Second), t0,
+		func(string) {}, &rgRecheck, &jgRecheck, context.Background(),
+		func(context.Context) ([]proto.Item, bool) { reads++; return realItems, true },
+		func(fn func()) { fn() },
+		func(context.Context) (bool, bool, bool, string, string, time.Time) {
+			checks++
+			return true, true, true, "turn-prev", "done", t0
+		},
+		func(context.Context, string) { t.Fatal("must not confirm real start as compaction") },
+		func() (bool, bool, string, time.Time) { return false, false, "", time.Time{} },
+		nil, nil, func(context.Context) { landed = true })
+	jgRecheck.Wait()
+	rgRecheck.Wait()
+	if reads != 2 || checks != 2 || !landed {
+		t.Fatalf("anchor-shift recheck: reads=%d checks=%d landed=%v", reads, checks, landed)
+	}
+
+	// WatchNeedsResumedOrUnconfirmed respects retryHold even when an unconfirmed mark is present,
+	// and handles both unconfirmed markers and restarted first rounds (hasResumed from RoundResumed).
 	if WatchNeedsResumedOrUnconfirmed(true, true, false, true, false, false, true, false, false, false) {
 		t.Fatal("retryHold must suppress watchTurn backoff even while unconfirmed mark is present")
 	}
 	if !WatchNeedsResumedOrUnconfirmed(true, true, false, true, false, false, false, false, false, false) {
 		t.Fatal("unconfirmed mark without retryHold must trigger watchTurn")
 	}
+	if !WatchNeedsResumedOrUnconfirmed(true, true, false, false, true, false, false, false, false, false) {
+		t.Fatal("restarted first round (hasResumed) without unconfirmed mark must trigger watchTurn")
+	}
+	if ClassifyResumedPrecheck(true, false, false, false, false, false, false, false, false, false, time.Time{}, time.Time{}) != ResumedPrecheckSkip {
+		t.Fatal("ClassifyResumedPrecheck must skip when hasResumed is false")
+	}
+	if ClassifyResumedPrecheck(true, true, false, false, false, false, false, false, false, false, time.Time{}, t0) != ResumedPrecheckProceed {
+		t.Fatal("ClassifyResumedPrecheck must proceed for restarted first round with hasResumed=true")
+	}
 	if skip, rec, prune := CandidateSkip(false, true, true, false, true, false, true); !skip || rec || prune {
 		t.Fatalf("ignoreLooked must still honor active retryHold: skip=%v rec=%v prune=%v", skip, rec, prune)
 	}
 	if skip, rec, prune := CandidateSkip(false, true, true, false, true, true, true); skip || rec || !prune {
 		t.Fatalf("ignoreLooked with stale retry must not skip and must prune: skip=%v rec=%v prune=%v", skip, rec, prune)
+	}
+
+	// N2: UnconfirmedAcceptWaitDetail names needs_you without "all agents have stopped", and names unreachable/unconfirmed cleanly.
+	dBlocked := UnconfirmedAcceptWaitDetail([]proto.Session{{MachineID: "box", Title: "Fix crash", State: proto.StateNeedsYou}})
+	if !strings.Contains(dBlocked, "needs_you") || strings.Contains(dBlocked, "all agents have stopped") {
+		t.Fatalf("unexpected blocked detail: %q", dBlocked)
+	}
+	dEmpty := UnconfirmedAcceptWaitDetail(nil)
+	if !strings.Contains(dEmpty, "not confirmed yet") || strings.Contains(dEmpty, "waiting for completion judgment") {
+		t.Fatalf("unexpected unconfirmed detail: %q", dEmpty)
 	}
 }
 

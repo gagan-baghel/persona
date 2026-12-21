@@ -24,17 +24,18 @@ import (
 
 type reopenDeadlockHub struct {
 	*settleIntegrationHub
-	startMu      sync.Mutex
-	nextSess     int
-	onDeviceCall func(assistant.DeviceCall)
+	startMu         sync.Mutex
+	nextSess        int
+	onDeviceCall    func(context.Context, assistant.DeviceCall)
+	afterDeviceCall func(assistant.DeviceCall)
 }
 
 func (h *reopenDeadlockHub) DeviceCall(ctx context.Context, p assistant.DeviceCall) (json.RawMessage, error) {
 	h.startMu.Lock()
-	hook := h.onDeviceCall
+	hook, after := h.onDeviceCall, h.afterDeviceCall
 	h.startMu.Unlock()
 	if hook != nil {
-		hook(p)
+		hook(ctx, p)
 	}
 	if p.Method == assistantwire.DeviceSessionStart {
 		h.startMu.Lock()
@@ -59,7 +60,11 @@ func (h *reopenDeadlockHub) DeviceCall(ctx context.Context, p assistant.DeviceCa
 		h.resumeFakeHub.mu.Unlock()
 		return json.Marshal(map[string]any{"session": sess, "session_id": sid})
 	}
-	return h.settleIntegrationHub.DeviceCall(ctx, p)
+	raw, err := h.settleIntegrationHub.DeviceCall(ctx, p)
+	if after != nil {
+		after(p)
+	}
+	return raw, err
 }
 
 func (h *reopenDeadlockHub) setJudge(reply string, fail bool) {
@@ -247,8 +252,40 @@ func newFleetDrainCanary(t *testing.T, s *assistant.Service, hub *reopenDeadlock
 	todoID, sid := startPlannedReopenTask(t, s, "Fleet queue drain canary", map[string]bool{mainTodoID: true})
 	c := &fleetDrainCanary{todoID: todoID, sid: sid, rev: 1}
 	now := time.Now().UTC()
-	hub.setItems(sid, closedClaudeItems(now, "canary-0", "Canary ready.")...)
+	// Keep an open transcript turn on the canary so transient Idle edges never settle or mutate the
+	// canary's turn ledger between consecutive drains.
+	hub.setItems(sid, proto.Item{ID: "u-canary-0", Role: "user", Kind: proto.KindText, Text: "Canary ready.", TS: now})
+	s.TurnStarted(t.Context(), assistant.SessionRef{MachineID: "box", SessionID: sid})
 	return c
+}
+
+// waitOffQueueRead runs trigger and waits deterministically for an off-queue DeviceSessionItems
+// call on targetSID to finish (signaled via hub.afterDeviceCall rather than polling).
+func waitOffQueueRead(t *testing.T, hub *reopenDeadlockHub, targetSID string, trigger func()) {
+	t.Helper()
+	done := make(chan struct{})
+	var once sync.Once
+	hub.startMu.Lock()
+	prev := hub.afterDeviceCall
+	hub.afterDeviceCall = func(p assistant.DeviceCall) {
+		if prev != nil {
+			prev(p)
+		}
+		if p.Device == "box" && p.Method == assistantwire.DeviceSessionItems {
+			raw, _ := json.Marshal(p.Params)
+			if strings.Contains(string(raw), targetSID) {
+				once.Do(func() { close(done) })
+			}
+		}
+	}
+	hub.startMu.Unlock()
+	defer func() {
+		hub.startMu.Lock()
+		hub.afterDeviceCall = prev
+		hub.startMu.Unlock()
+	}()
+	trigger()
+	waitChan(t, "off-queue DeviceSessionItems for "+targetSID, 10*time.Second, done)
 }
 
 // drain queues a deterministic working edge on the canary session behind any prior box sessions.changed
@@ -269,8 +306,6 @@ func (c *fleetDrainCanary) drain(t *testing.T, s *assistant.Service, hub *reopen
 	waitUntil(t, "fleet queue drained via canary", func() bool {
 		return readReopenTodo(t, s, c.todoID).Phase == "working"
 	})
-	c.rev++
-	setBoxSessions(s, hub, mainSess, boxSession(c.sid, proto.StatusIdle, proto.StateIdle, c.rev, now.Add(2*time.Millisecond), nil))
 }
 
 func closedClaudeItems(at time.Time, turnKey, reply string) []proto.Item {
@@ -602,14 +637,14 @@ func TestIdleCompactionDoesNotStartRoundOrBumpResumedAt(t *testing.T) {
 
 		t1 := time.Now().UTC()
 		hub.setItems(sid, closedClaudeItems(t1, "turn-1", "Round 1 done.")...)
-		setBoxSession(s, hub, sid, proto.StatusWorking, proto.StateWorking, 10, t1, nil)
+		hub.setSessions("box", boxSession(sid, proto.StatusWorking, proto.StateWorking, 10, t1, nil))
 		s.TurnStarted(ctx, ref)
 		if _, err := runAgentToolOn(t, s, "box", sid, "report_to_supervisor", map[string]any{
 			"kind": "done", "text": "Done", "phase": "done",
 		}); err != nil {
 			t.Fatalf("report done: %v", err)
 		}
-		setBoxSession(s, hub, sid, proto.StatusIdle, proto.StateIdle, 12, t1.Add(time.Second), nil)
+		hub.setSessions("box", boxSession(sid, proto.StatusIdle, proto.StateIdle, 12, t1.Add(time.Second), nil))
 		s.TurnEnded(ctx, ref)
 		waitUntil(t, "round 1 settled pending_review", func() bool {
 			cur := readReopenTodo(t, s, todoID)
@@ -624,7 +659,10 @@ func TestIdleCompactionDoesNotStartRoundOrBumpResumedAt(t *testing.T) {
 			proto.Item{ID: "cs-1", Role: "system", Kind: proto.KindNotice, Text: transcript.CompactSummaryNotice, TS: cAt.Add(100 * time.Millisecond)},
 		)
 		hub.setItems(sid, compactItems...)
-		workingRow := setBoxSession(s, hub, sid, proto.StatusWorking, proto.StateWorking, 18, cAt.Add(200*time.Millisecond), nil)
+		var workingRow proto.Session
+		waitOffQueueRead(t, hub, sid, func() {
+			workingRow = setBoxSession(s, hub, sid, proto.StatusWorking, proto.StateWorking, 18, cAt.Add(200*time.Millisecond), nil)
+		})
 		canary.drain(t, s, hub, workingRow)
 
 		// Must not bump resumed_at or set phase=working (fails on merge base).
@@ -826,14 +864,14 @@ func TestSuppressedCompactionRealPromptStaysRefusedAndJudged(t *testing.T) {
 		ref := assistant.SessionRef{MachineID: "box", SessionID: sid}
 		t1 := time.Now().UTC()
 		hub.setItems(sid, closedClaudeItems(t1, "turn-1", "Round 1 done.")...)
-		setBoxSession(s, hub, sid, proto.StatusWorking, proto.StateWorking, 10, t1, nil)
+		hub.setSessions("box", boxSession(sid, proto.StatusWorking, proto.StateWorking, 10, t1, nil))
 		s.TurnStarted(ctx, ref)
 		if _, err := runAgentToolOn(t, s, "box", sid, "report_to_supervisor", map[string]any{
 			"kind": "done", "text": "Done", "phase": "done",
 		}); err != nil {
 			t.Fatalf("report done: %v", err)
 		}
-		setBoxSession(s, hub, sid, proto.StatusIdle, proto.StateIdle, 12, t1.Add(time.Second), nil)
+		hub.setSessions("box", boxSession(sid, proto.StatusIdle, proto.StateIdle, 12, t1.Add(time.Second), nil))
 		s.TurnEnded(ctx, ref)
 		waitUntil(t, "round 1 pending_review", func() bool {
 			cur := readReopenTodo(t, s, todoID)
@@ -845,7 +883,10 @@ func TestSuppressedCompactionRealPromptStaysRefusedAndJudged(t *testing.T) {
 			proto.Item{ID: "cs-1", Role: "system", Kind: proto.KindNotice, Text: transcript.CompactSummaryNotice, TS: cAt.Add(100 * time.Millisecond)},
 		)
 		hub.setItems(sid, base...)
-		workingRow := setBoxSession(s, hub, sid, proto.StatusWorking, proto.StateWorking, 18, cAt.Add(200*time.Millisecond), nil)
+		var workingRow proto.Session
+		waitOffQueueRead(t, hub, sid, func() {
+			workingRow = setBoxSession(s, hub, sid, proto.StatusWorking, proto.StateWorking, 18, cAt.Add(200*time.Millisecond), nil)
+		})
 		canary.drain(t, s, hub, workingRow)
 		later := append(append([]proto.Item(nil), base...),
 			proto.Item{ID: "u-turn-2", Role: "user", Kind: proto.KindText, Text: "Redo iPad layout", TS: cAt.Add(time.Second)},
@@ -867,8 +908,8 @@ func TestSuppressedCompactionRealPromptStaysRefusedAndJudged(t *testing.T) {
 		if err == nil {
 			t.Fatalf("accepted while agent waited on permission prompt: %s", res)
 		}
-		if !strings.Contains(err.Error(), "needs_you") {
-			t.Fatalf("expected refusal detail to mention needs_you, got: %v", err)
+		if !strings.Contains(err.Error(), "needs_you") || strings.Contains(err.Error(), "all agents have stopped") {
+			t.Fatalf("expected refusal detail to mention needs_you without claiming agents stopped, got: %v", err)
 		}
 	})
 
@@ -1072,14 +1113,14 @@ func TestParkedPRWakeAfterCheckDoneResumedRoundAccepts(t *testing.T) {
 		// 1. Dispatched -> report_to_supervisor(done) -> brief.log completion & completion_reported_at.
 		t1 := time.Now().UTC()
 		hub.setItems(sid, closedClaudeItems(t1, "turn-1", "PR "+prURL+" opened and ready.")...)
-		setBoxSession(s, hub, sid, proto.StatusWorking, proto.StateWorking, 10, t1, nil)
+		hub.setSessions("box", boxSession(sid, proto.StatusWorking, proto.StateWorking, 10, t1, nil))
 		s.TurnStarted(ctx, ref)
 		if _, err := runAgentToolOn(t, s, "box", sid, "report_to_supervisor", map[string]any{
 			"kind": "done", "text": "PR " + prURL + " ready", "phase": "done",
 		}); err != nil {
 			t.Fatalf("step 1 report_to_supervisor: %v", err)
 		}
-		setBoxSession(s, hub, sid, proto.StatusIdle, proto.StateIdle, 12, t1.Add(time.Second), nil)
+		hub.setSessions("box", boxSession(sid, proto.StatusIdle, proto.StateIdle, 12, t1.Add(time.Second), nil))
 		s.TurnEnded(ctx, ref)
 		waitUntil(t, "step 1 pending_review", func() bool {
 			cur := readReopenTodo(t, s, todoID)
@@ -1251,14 +1292,14 @@ func TestListWorkingEdgeVerifiesOffFleetQueueWithoutStallingOtherMachines(t *tes
 
 	t1 := time.Now().UTC()
 	hub.setItems(sid, closedClaudeItems(t1, "turn-1", "Round 1 done.")...)
-	setBoxSession(s, hub, sid, proto.StatusWorking, proto.StateWorking, 10, t1, nil)
+	hub.setSessions("box", boxSession(sid, proto.StatusWorking, proto.StateWorking, 10, t1, nil))
 	s.TurnStarted(ctx, ref)
 	if _, err := runAgentToolOn(t, s, "box", sid, "report_to_supervisor", map[string]any{
 		"kind": "done", "text": "Done", "phase": "done",
 	}); err != nil {
 		t.Fatalf("report done: %v", err)
 	}
-	setBoxSession(s, hub, sid, proto.StatusIdle, proto.StateIdle, 12, t1.Add(time.Second), nil)
+	hub.setSessions("box", boxSession(sid, proto.StatusIdle, proto.StateIdle, 12, t1.Add(time.Second), nil))
 	s.TurnEnded(ctx, ref)
 	waitUntil(t, "round 1 pending_review", func() bool {
 		cur := readReopenTodo(t, s, todoID)
@@ -1271,7 +1312,7 @@ func TestListWorkingEdgeVerifiesOffFleetQueueWithoutStallingOtherMachines(t *tes
 	free := func() { rel.Do(func() { close(releaseRead) }) }
 	t.Cleanup(free)
 	hub.startMu.Lock()
-	hub.onDeviceCall = func(p assistant.DeviceCall) {
+	hub.onDeviceCall = func(_ context.Context, p assistant.DeviceCall) {
 		if p.Device == "box" && p.Method == assistantwire.DeviceSessionItems {
 			raw, _ := json.Marshal(p.Params)
 			if strings.Contains(string(raw), sid) {
@@ -1319,4 +1360,126 @@ func TestListWorkingEdgeVerifiesOffFleetQueueWithoutStallingOtherMachines(t *tes
 		cur := readReopenTodo(t, s, todoID)
 		return cur.Supervision != nil && cur.Supervision.ResumedAt != nil && cur.Phase == "working"
 	})
+}
+
+// Stopping the manager while an off-queue FromList working-edge verification is in flight must
+// cancel the transcript read context immediately and write nothing after stop, leaving the
+// persisted unconfirmed_start marker intact for the next service.
+func TestManagerStopDuringOffQueueListStartCheckWritesNothing(t *testing.T) {
+	restore := assistant.SetSuperviseTimings(10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
+	t.Cleanup(restore)
+
+	s, hub, database, todoID, sid := setupReopenDeadlockEnv(t, `{"verdict":"done","reason":"round 1 done"}`)
+	ctx := t.Context()
+	ref := assistant.SessionRef{MachineID: "box", SessionID: sid}
+
+	t1 := time.Now().UTC()
+	hub.setItems(sid, closedClaudeItems(t1, "turn-1", "Round 1 done.")...)
+	hub.setSessions("box", boxSession(sid, proto.StatusWorking, proto.StateWorking, 10, t1, nil))
+	s.TurnStarted(ctx, ref)
+	if _, err := runAgentToolOn(t, s, "box", sid, "report_to_supervisor", map[string]any{
+		"kind": "done", "text": "Done", "phase": "done",
+	}); err != nil {
+		t.Fatalf("report done: %v", err)
+	}
+	hub.setSessions("box", boxSession(sid, proto.StatusIdle, proto.StateIdle, 12, t1.Add(time.Second), nil))
+	s.TurnEnded(ctx, ref)
+	waitUntil(t, "round 1 pending_review", func() bool {
+		cur := readReopenTodo(t, s, todoID)
+		return cur.Supervision != nil && cur.Supervision.State == "pending_review" && cur.Supervision.ResumedAt == nil
+	})
+
+	// Restart cleanly on the same Postgres store so no queued round-1 supervision signals remain
+	// in memory to delay BusHub.Run shutdown drain.
+	s.Close()
+	hub2 := &reopenDeadlockHub{settleIntegrationHub: newSettleIntegrationHub(t, `{"verdict":"done","reason":"round 1 done"}`)}
+	hub2.setSessions("server", proto.Session{
+		SessionID: "main0001", MachineID: "server", Assistant: true,
+		Status: proto.StatusIdle, State: proto.StateIdle, Cwd: "/home/u/.persona/assistant",
+	})
+	hub2.setSessions("box", boxSession(sid, proto.StatusIdle, proto.StateIdle, 12, t1.Add(time.Second), nil))
+	devs2 := &settleIntegrationDevices{Devices: devices.New(devices.Options{}), hub: hub2.settleIntegrationHub}
+	s = assistant.New(assistant.Options{
+		Hub: hub2, Devices: devs2, Store: func() assistant.Store { return database }, Logf: safeTestLogf(t),
+	})
+	t.Cleanup(s.Close)
+
+	stopMgr, stopped, _ := startBusHubRun(t, s, helloHub(t))
+
+	readEntered, releaseRead := make(chan struct{}), make(chan struct{})
+	var ctxCancelled atomic.Bool
+	var once, rel sync.Once
+	free := func() { rel.Do(func() { close(releaseRead) }) }
+	t.Cleanup(free)
+	hub2.startMu.Lock()
+	hub2.onDeviceCall = func(callCtx context.Context, p assistant.DeviceCall) {
+		if p.Device == "box" && p.Method == assistantwire.DeviceSessionItems {
+			raw, _ := json.Marshal(p.Params)
+			if strings.Contains(string(raw), sid) {
+				once.Do(func() { close(readEntered) })
+				select {
+				case <-callCtx.Done():
+					ctxCancelled.Store(true)
+				case <-releaseRead:
+				}
+			}
+		}
+	}
+	hub2.startMu.Unlock()
+
+	t2 := time.Now().UTC().Add(2 * time.Second)
+	hub2.setItems(sid, append(closedClaudeItems(t1, "turn-1", "Round 1 done."),
+		proto.Item{ID: "u-turn-2", Role: "user", Kind: proto.KindText, Text: "Redo iPad layout", TS: t2},
+	)...)
+	setBoxSession(s, hub2, sid, proto.StatusWorking, proto.StateWorking, 20, t2, nil)
+	waitChan(t, "off-queue check entered DeviceSessionItems", 10*time.Second, readEntered)
+
+	type unconfLedger struct {
+		UnconfirmedStart map[string]string `json:"unconfirmed_start"`
+	}
+	var beforeDoc unconfLedger
+	beforeRev, found, err := database.SettingWithRevision(ctx, "assistant.task_turns", &beforeDoc)
+	if err != nil || !found {
+		t.Fatalf("read assistant.task_turns before stop: found=%v err=%v", found, err)
+	}
+	if _, ok := beforeDoc.UnconfirmedStart[todoID]; !ok {
+		t.Fatalf("expected unconfirmed_start marker persisted before stop, got %+v", beforeDoc.UnconfirmedStart)
+	}
+
+	stopAt := time.Now()
+	stopMgr()
+	waitChan(t, "BusHub.Run stop", 10*time.Second, stopped)
+	elapsed := time.Since(stopAt)
+	free()
+
+	if !ctxCancelled.Load() {
+		t.Errorf("off-queue transcript read context was not cancelled by stop")
+	}
+	if elapsed >= 3*time.Second {
+		t.Errorf("shutdown drain overrun (%s >= 3s) while off-queue check was in flight", elapsed)
+	}
+
+	var afterDoc unconfLedger
+	afterRev, found, err := database.SettingWithRevision(ctx, "assistant.task_turns", &afterDoc)
+	if err != nil || !found {
+		t.Fatalf("read assistant.task_turns after stop: found=%v err=%v", found, err)
+	}
+	if afterRev != beforeRev {
+		t.Errorf("assistant.task_turns revision advanced after stop: %d -> %d", beforeRev, afterRev)
+	}
+	if _, ok := afterDoc.UnconfirmedStart[todoID]; !ok {
+		t.Errorf("unconfirmed_start marker was cleared after stop; must remain for next service")
+	}
+	rows, err := database.ListTodoSupervision(ctx)
+	if err != nil {
+		t.Fatalf("list todo supervision after stop: %v", err)
+	}
+	for _, r := range rows {
+		if r.TodoID == todoID && r.ResumedAt != nil {
+			t.Errorf("supervision.resumed_at was written after stop: %v", r.ResumedAt)
+		}
+	}
+	if cur := readReopenTodo(t, s, todoID); cur.Phase == "working" {
+		t.Errorf("todo phase was moved to working after stop")
+	}
 }

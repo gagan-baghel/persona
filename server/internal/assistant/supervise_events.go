@@ -433,20 +433,20 @@ func checkStaleAccept(ctx context.Context, s *Service, tp *Todo, verdict string,
 		return nil
 	}
 	uKey, suppressed := unconfirmedStart(ctx, s, tp.ID, "", false, false)
+	active, activeDetail := false, ""
 	detailErr := func() error {
-		cur := *tp
-		if cur.Supervision != nil && cur.Supervision.ResumedAt == nil && suppressed {
-			sup, now := *cur.Supervision, time.Now().UTC()
-			sup.ResumedAt, cur.Supervision = &now, &sup
+		if suppressed && tp.Supervision.ResumedAt == nil {
+			return taskapp.ResumedWorkErrorWithDetail(tp.ID, cmp.Or(activeDetail, roundbind.UnconfirmedAcceptWaitDetail(nil)))
 		}
-		return taskapp.ResumedWorkErrorWithDetail(tp.ID, s.resumedAcceptWaitDetail(ctx, cur))
+		return taskapp.ResumedWorkErrorWithDetail(tp.ID, s.resumedAcceptWaitDetail(ctx, *tp))
 	}
 	return roundbind.CheckStaleAccept(tp.Supervision.ResumedAt != nil, suppressed, allowReconcile, func() bool {
 		if !slices.ContainsFunc(tp.Agents, func(a TodoAgent) bool { return a.active() }) {
 			return false
 		}
 		raw := s.withPersonWait(s.taskAgents(ctx, *tp))
-		return roundbind.HasActiveWorkingRow(s.proveStoppedAgents(ctx, *tp, currentTaskAgents(raw, supersededAgents(*tp, raw))))
+		active, activeDetail = roundbind.HasActiveWorkingAndDetail(s.proveStoppedAgents(ctx, *tp, currentTaskAgents(raw, supersededAgents(*tp, raw))))
+		return active
 	}, func() bool { return confirmUnconfirmedIdle(ctx, s, *tp, uKey) }, detailErr, func() error {
 		if cur := *tp; cur.Supervision != nil && cur.DoneAt == nil && cur.Supervision.ResumedAt != nil {
 			if work, closed, judged := s.resumeRoundView(cur.ID); !taskapp.ResumeMarkerSuperseded(cur.Supervision.ResumedAt, work, closed, judged, s.taskWorkCurrent(cur.ID, work)) {
