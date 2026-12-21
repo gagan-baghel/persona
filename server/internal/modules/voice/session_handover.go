@@ -28,6 +28,7 @@ func (c *conversation) runTool(gen int, e event) {
 	}
 	if !slices.Contains(c.toolSet(), e.name) {
 		c.logf("call %s: %s is a tool this session did not declare: ignored", firstNonEmpty(e.callID, "-"), e.name)
+		c.times.undeclared()
 		return
 	}
 	at, reply := c.gate.agent, c.reply
@@ -107,9 +108,11 @@ func (c *conversation) runTool(gen int, e event) {
 	}
 	c.sendApp(map[string]any{"type": "tool", "id": e.callID, "label": label, "done": false})
 	delete(c.delegations, e.id) // its delegation is the tool's: the result answers it
-	answer := func(out string) {
+	called, from := time.Now(), c.times.lastPause()
+	answer := func(out, code string) {
 		// A tool's result goes on its call only (not said once that is gone: the model has moved on).
 		c.deliver(&sentWords{words: plainWords(out), delegation: e.id, gen: gen, onCall: true})
+		c.times.toolAnswered(from, called, time.Now(), code) // its code only: never its arguments or result
 		c.sendApp(map[string]any{"type": "tool", "id": e.callID, "done": true})
 	}
 	if e.name == "send_to_agent" {
@@ -120,7 +123,7 @@ func (c *conversation) runTool(gen int, e event) {
 		c.whenSpoken("call "+firstNonEmpty(e.callID, "-")+" (send_to_agent)", at, func(spoken bool) {
 			if !spoken {
 				answer(prompts.RenderVoiceRefused(prompts.VoiceRefused{Lang: string(c.language()), Code: "unprompted",
-					Task: clipRunes(in.Text, taskMost), Agent: true}))
+					Task: clipRunes(in.Text, taskMost), Agent: true}), "unprompted")
 				return
 			}
 			answer(c.toolOutput(e))
@@ -130,8 +133,9 @@ func (c *conversation) runTool(gen int, e event) {
 	go func() { answer(c.toolOutput(e)) }()
 }
 
-func (c *conversation) toolOutput(e event) string {
-	return runTool(c.ctx, c.pl.hub, c.language(), e.name, e.args)
+// toolOutput is what the model is told of a hub tool's call, and its failure code ("" none).
+func (c *conversation) toolOutput(e event) (string, string) {
+	return runToolCoded(c.ctx, c.pl.hub, c.language(), e.name, e.args)
 }
 
 // startTask hands a delegation the model made to the main conversation (mu held). Nothing is sent back on the
@@ -156,6 +160,7 @@ func (c *conversation) handOver(name, task, delegation string, gen int, at time.
 		return
 	}
 	c.logf("%s: a task for the main conversation (%s)", name, taskSize(task))
+	from := c.times.lastPause() // the pause its first agent answer is measured from (latency.go)
 	c.whenSaid(name, at, reply, func(spoken bool) {
 		// What was said, taken now: the caption of the user's request often comes after the model's call (gate.go).
 		c.mu.Lock()
@@ -164,7 +169,7 @@ func (c *conversation) handOver(name, task, delegation string, gen int, at time.
 		}
 		recent := c.recent(recentLines)
 		c.mu.Unlock()
-		r := &voiceRun{Tasks: []string{clipRunes(task, taskMost)}, Delegation: delegation, Gen: gen}
+		r := &voiceRun{Tasks: []string{clipRunes(task, taskMost)}, Delegation: delegation, Gen: gen, heardAt: from}
 		refuse := func(code string) {
 			c.tell(r, plainWords(prompts.RenderVoiceRefused(prompts.VoiceRefused{Lang: string(c.language()), Code: code, Task: r.Tasks[0]})), true, false)
 		}
@@ -294,6 +299,10 @@ func (c *conversation) captionDue() bool {
 func (c *conversation) tell(r *voiceRun, w words, final, agent bool) {
 	c.mu.Lock()
 	gen, delegation := c.gen, ""
+	if agent && !r.heardAt.IsZero() {
+		c.times.useful(r.heardAt, time.Now()) // the run's first agent answer (latency.go)
+		r.heardAt = time.Time{}
+	}
 	if final && r.Delegation != "" {
 		delegation = c.claim(r.Delegation, r.Gen)
 		r.Delegation = ""

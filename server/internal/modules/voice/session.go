@@ -207,6 +207,8 @@ type conversation struct {
 	sus suspension
 	// log is what the call's log counts, and its id (calllog.go).
 	log callLog
+	// times are the call's latency samples and route outcomes (latency.go).
+	times callTimes
 	// asked is the protocol the app's start asked for (the log: an extension's call gets 1 whatever it asks).
 	asked int
 	// tail are the model's lines after the user's last line in the app, oldest first (protocol 2): a user's caption
@@ -335,6 +337,7 @@ func (c *conversation) writeApp(done chan<- struct{}) {
 				_ = c.app.Close(*f.close, "voice session ended")
 				return
 			case f.audio != nil:
+				c.times.audioOut(time.Now())
 				b := f.audio
 				if !f.typed && c.typed.Load() {
 					b = append([]byte{avatarFramePCM}, f.audio...)
@@ -690,7 +693,11 @@ func (c *conversation) shutdown() {
 	if listened != "" {
 		c.logf("%s", listened)
 	}
-	c.logf("conversation closed %s", c.summary(lines))
+	figures := c.figures()
+	c.logf("conversation closed %s; %s", c.summary(lines), figures.logLine())
+	if c.pl != nil {
+		c.pl.stats.add(figures)
+	}
 	if archive != nil {
 		c.pl.startArchive(archive)
 	}

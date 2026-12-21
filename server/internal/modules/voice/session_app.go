@@ -35,6 +35,9 @@ func (c *conversation) readApp() {
 			}
 			up, ready, w := c.up, c.ready, c.w
 			voiced := c.pace.heard(now, ms)
+			if !c.dictation {
+				c.times.heard(now, voiced, now.Before(c.pace.playEnd) || c.tts != nil && c.ttsPlaying(now))
+			}
 			held := c.held(b, voiced) // paused or waking: kept for the next session (suspend.go)
 			c.heardOwn(now, voiced, len(b), held, ready)
 			if !held {

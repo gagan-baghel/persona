@@ -70,6 +70,14 @@ type callLines struct {
 	meeting                    string // a meeting call's Talk spans and audio (meetingCall.meetingLog)
 }
 
+// figures are the call's latency samples and route outcomes, with its runs' last states (latency.go).
+func (c *conversation) figures() callFigures {
+	c.log.mu.Lock()
+	states := maps.Clone(c.log.runs)
+	c.log.mu.Unlock()
+	return c.times.figures(states)
+}
+
 // summary is the call's last line, after "conversation closed".
 func (c *conversation) summary(n callLines) string {
 	l := &c.log

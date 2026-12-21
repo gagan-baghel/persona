@@ -34,6 +34,8 @@ type voiceRun struct {
 	Delegation string
 	Gen        int
 	appIDs     []string // the app's  "Persona main chat working" lines that end with it
+	// heardAt is the user's pause before the handover, until its first agent answer is told (latency.go).
+	heardAt time.Time
 
 	checked  time.Time // its answer was last read
 	readRev  int64     // known transcript revision at that read, zero if unknown or the read failed

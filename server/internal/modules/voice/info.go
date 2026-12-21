@@ -31,9 +31,10 @@ const (
 const infoProtocol = 2
 
 // serveInfo is GET /info: the wire it speaks and its features, what is missing before a conversation can start and the
-// settings it did not take. Never a key, nor the upstreams.
+// settings it did not take, and the latency and route outcomes of the calls ended since it started (latency.go).
+// Never a key, nor the upstreams.
 func (pl *Plugin) serveInfo(w http.ResponseWriter, _ *http.Request) {
-	out := map[string]any{"protocol": infoProtocol, "features": features}
+	out := map[string]any{"protocol": infoProtocol, "features": features, "stats": pl.stats.wire()}
 	if pl.cfg.Setup != "" {
 		out["setup"] = pl.cfg.Setup
 	}

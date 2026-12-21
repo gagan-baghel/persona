@@ -35,6 +35,7 @@ type Plugin struct {
 	// (Provider.Tools unset, #1420): their sessions go without them from then on, for as long as the plugin runs.
 	toolless sync.Map
 	calls    atomic.Int64 // the calls taken since it started: a call's id in the log (calllog.go)
+	stats    latencyBook  // the latency and route outcomes of the calls ended since it started (latency.go)
 	speaks   atomic.Int64 // the texts read aloud since it started: a read-aloud's id in the log (speak.go)
 	// heard is what the last good tone read answered (tone.go): whether any card was saved, and the assistant's name
 	// read-aloud speaks as.

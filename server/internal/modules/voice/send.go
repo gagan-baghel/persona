@@ -121,6 +121,7 @@ func (c *conversation) handOverBoundAs(name, kind, task, rest, delegation string
 	}
 	c.logf("%s: %s for %s (%s)", name, what, c.target.logName(), taskSize(task))
 	continuousMeeting := c.meeting != nil && c.meeting.continuous
+	from := c.times.lastPause() // the pause its first agent answer is measured from (latency.go)
 	acted := time.Now()
 	voiced := c.pace.voice // the app's audio last had a voice in it, as the model acted (the soft gate)
 	if continuousMeeting {
@@ -145,6 +146,7 @@ func (c *conversation) handOverBoundAs(name, kind, task, rest, delegation string
 		}
 		c.mu.Unlock()
 		r := c.newBoundRun(task, delegation, gen)
+		r.heardAt = from
 		c.logf("run %s: for %s, in session %d", r.ID, name, sessionNo(gen))
 		switch {
 		case !spoken && task != "" && (anyway || soft) && r.task == strings.TrimSpace(task):
