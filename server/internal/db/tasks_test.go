@@ -642,7 +642,7 @@ func TestTaskPlansMadeSince(t *testing.T) {
 			got = append(got, strings.TrimPrefix(r.ID, prefix+"_")+":"+r.State)
 		}
 	}
-	if strings.Join(got, ",") != "stale_queued:started,0:started,1:started,3:dismissed,4:started" {
+	if strings.Join(got, ",") != "stale_queued:started,0:started,1:started,3:dismissed,4:started,old_recent:started" {
 		t.Fatalf("queue candidates = %v", got)
 	}
 }

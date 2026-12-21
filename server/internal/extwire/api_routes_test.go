@@ -1,6 +1,9 @@
 package extwire
 
-import "testing"
+import (
+	"net/http"
+	"testing"
+)
 
 func TestAPIPrefixMatchesRoute(t *testing.T) {
 	legacy := APIPrefix{Prefix: "recordings"}
@@ -77,6 +80,39 @@ func TestMatchRoutePatternsMethodAndTemplates(t *testing.T) {
 	for _, tc := range cases {
 		if got := MatchRoutePatterns(patterns, tc.method, tc.path); got != tc.want {
 			t.Errorf("%s %s = %v, want %v", tc.method, tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestRouteMatchingKeepsEscapedSlashesInOneSegment(t *testing.T) {
+	files := APIPrefix{Prefix: "files", Routes: []string{"GET /{name}"}}
+	if !files.MatchesRoute(http.MethodGet, "/api/v1/files/a%2Fb") {
+		t.Fatal("GET /api/v1/files/a%2Fb must match GET /{name} as one escaped segment")
+	}
+	if files.MatchesRoute(http.MethodGet, "/api/v1/files/a/b") {
+		t.Fatal("the decoded two-segment path must not match GET /{name}")
+	}
+	recordings := APIPrefix{Prefix: "recordings", Routes: []string{"PUT /{id}"}}
+	if !recordings.MatchesRoute(http.MethodPut, "/api/v1/recordings/rec%2F1") {
+		t.Fatal("PUT /api/v1/recordings/rec%2F1 must match PUT /{id}")
+	}
+	if !MatchRoutePatterns([]string{"GET /api/v1/recordings/{id}/photos"}, http.MethodGet, "/api/v1/recordings/a%2Fb/photos") {
+		t.Fatal("an escaped recording id must stay one segment in the Core classifier")
+	}
+}
+
+func TestRouteMatchingRejectsUnsafeOrEmptySegments(t *testing.T) {
+	pattern := []string{"PUT /api/v1/recordings/{id}"}
+	for _, path := range []string{
+		"/api/v1/recordings/..",
+		"/api/v1/recordings/%2e%2e",
+		"/api/v1/recordings/%2E%2E",
+		"/api/v1/recordings/%2e%2e%2fetc",
+		"/api/v1/recordings//rec-1",
+		"/api/v1/recordings/rec-1/../other",
+	} {
+		if MatchRoutePatterns(pattern, http.MethodPut, path) {
+			t.Errorf("unsafe path %q matched %v", path, pattern)
 		}
 	}
 }

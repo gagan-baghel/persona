@@ -38,15 +38,21 @@ class WindowShareListeners {
   readonly windowId: number;
   readonly onKnock: (target: harmonyShare.SharableTarget) => void;
   readonly onGesture: (target: harmonyShare.SharableTarget) => void;
+  readonly knockBound: boolean;
+  readonly gestureBound: boolean;
 
   constructor(
     windowId: number,
     onKnock: (target: harmonyShare.SharableTarget) => void,
-    onGesture: (target: harmonyShare.SharableTarget) => void
+    onGesture: (target: harmonyShare.SharableTarget) => void,
+    knockBound: boolean,
+    gestureBound: boolean
   ) {
     this.windowId = windowId;
     this.onKnock = onKnock;
     this.onGesture = onGesture;
+    this.knockBound = knockBound;
+    this.gestureBound = gestureBound;
   }
 }
 
@@ -95,9 +101,17 @@ class NativeHarmonyShareController {
 
   register(id: string, windowId: number, provider: HarmonyShareProvider): void {
     if (!id || windowId <= 0 || !this.isSupported()) return;
+    const previous = this.providers.find((item: RegisteredProvider) => item.id === id);
     this.windowGenerations.set(windowId, (this.windowGenerations.get(windowId) || 0) + 1);
     this.providers = this.providers.filter((item: RegisteredProvider) => item.id !== id);
     this.providers.push({ id: id, windowId: windowId, provider: provider });
+    if (previous && previous.windowId !== windowId) {
+      this.windowGenerations.set(previous.windowId, (this.windowGenerations.get(previous.windowId) || 0) + 1);
+      const oldStillUsed = this.providers.some((item: RegisteredProvider) => item.windowId === previous.windowId);
+      if (!oldStillUsed) {
+        this.removeWindowListener(previous.windowId);
+      }
+    }
     if (!this.suspended) {
       this.ensureWindowListener(windowId);
     }
@@ -165,24 +179,36 @@ class NativeHarmonyShareController {
     const handler = (target: harmonyShare.SharableTarget): void => {
       void this.handleShareTarget(windowId, target);
     };
-    const entry = new WindowShareListeners(windowId, handler, handler);
+    let knockBound = false;
+    let gestureBound = false;
     try {
-      harmonyShare.on('knockShare', { windowId: windowId, sendOnly: false }, entry.onKnock);
-      harmonyShare.on('gesturesShare', { windowId: windowId, sendOnly: false }, entry.onGesture);
-      this.listeners.set(windowId, entry);
+      harmonyShare.on('knockShare', { windowId: windowId, sendOnly: false }, handler);
+      knockBound = true;
     } catch (_) {}
+    try {
+      harmonyShare.on('gesturesShare', { windowId: windowId, sendOnly: false }, handler);
+      gestureBound = true;
+    } catch (_) {}
+    if (knockBound || gestureBound) {
+      const entry = new WindowShareListeners(windowId, handler, handler, knockBound, gestureBound);
+      this.listeners.set(windowId, entry);
+    }
   }
 
   private removeWindowListener(windowId: number): void {
     const entry = this.listeners.get(windowId);
     if (!entry) return;
     this.listeners.delete(windowId);
-    try {
-      harmonyShare.off('knockShare', { windowId: windowId }, entry.onKnock);
-    } catch (_) {}
-    try {
-      harmonyShare.off('gesturesShare', { windowId: windowId }, entry.onGesture);
-    } catch (_) {}
+    if (entry.knockBound) {
+      try {
+        harmonyShare.off('knockShare', { windowId: windowId }, entry.onKnock);
+      } catch (_) {}
+    }
+    if (entry.gestureBound) {
+      try {
+        harmonyShare.off('gesturesShare', { windowId: windowId }, entry.onGesture);
+      } catch (_) {}
+    }
   }
 
   private async handleShareTarget(windowId: number, target: harmonyShare.SharableTarget): Promise<void> {

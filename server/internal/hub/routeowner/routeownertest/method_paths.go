@@ -61,6 +61,14 @@ func MethodPathChecks(t *testing.T, f MethodPathFixture) {
 	if code := serve(http.MethodPost, "/api/v1/recordings/r1/photos", ""); code != http.StatusServiceUnavailable {
 		t.Fatalf("second declared API status=%d, want offline relay 503", code)
 	}
+	// A wildcard PUT /{id} must not capture the more specific literal day-audio route.
+	if code := serve(http.MethodPut, "/api/v1/recordings/day-audio-upload", ""); code != http.StatusNoContent {
+		t.Errorf("wildcard captured literal day-audio-upload: status=%d, want Core 204", code)
+	}
+	// An escaped slash remains one id segment for both route selection and the migratable classifier.
+	if code := serve(http.MethodPut, "/api/v1/recordings/r%2F1", ""); code != http.StatusServiceUnavailable {
+		t.Errorf("escaped recording id status=%d, want delegated offline relay 503", code)
+	}
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/recordings/r1"},
 		{http.MethodPost, "/api/v1/recordings/r1/stop"},
@@ -68,6 +76,14 @@ func MethodPathChecks(t *testing.T, f MethodPathFixture) {
 		if code := serve(tc.method, tc.path, ""); code != http.StatusNoContent {
 			t.Errorf("undeclared %s %s status=%d, want Core 204", tc.method, tc.path, code)
 		}
+	}
+
+	f.Report("m-c4b", &extwire.Report{APIs: []extwire.APIPrefix{
+		{Prefix: "recordings", Routes: []string{"PUT /{id}"}},
+		{Prefix: "recordings", Routes: []string{"PUT /day-audio-upload"}},
+	}})
+	if code := serve(http.MethodPut, "/api/v1/recordings/day-audio-upload", ""); code != http.StatusServiceUnavailable {
+		t.Errorf("explicitly declared day-audio-upload status=%d, want offline relay 503", code)
 	}
 
 	f.Report("m-c4b", &extwire.Report{APIs: []extwire.APIPrefix{

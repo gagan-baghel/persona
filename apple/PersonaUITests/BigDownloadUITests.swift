@@ -1,6 +1,7 @@
 import XCTest
 
-// Large downloads show real progress and go on from where they stopped (#37542, docs/apple/ios.md「Large downloads」),
+// Large downloads show real progress and go on from where they stopped, Save to Files ones after the app is killed too
+// (#37542, docs/apple/ios.md「Large downloads」),
 // against scripts/mock/mock_hub.py with MOCK_BIG_DOWNLOAD=gen:48 (PERSONA_MOCK_HUB), or with real videos of hundreds of
 // MB (MOCK_BIG_DOWNLOAD=<video>,<another>) for the end-to-end runs. Each test taps its own of the chat's eight video
 // cards, so none finds another's copy. The mock's GET /mock/bigdl slows a download down, cuts it, refuses connections
@@ -37,6 +38,7 @@ final class BigDownloadUITests: XCTestCase {
             var dropped: Bool
         }
 
+        var path: String
         var size: Int
         var etag: String
         var reads: [Read]
@@ -116,6 +118,7 @@ final class BigDownloadUITests: XCTestCase {
     /// Waits for the download to end (the card shows the video's details again) and dismisses whatever it opened: the
     /// system player for a video, the toast for made-up bytes that do not play.
     @MainActor private func finish(_ app: XCUIApplication, _ card: XCUIElement, limit: TimeInterval) -> [(TimeInterval, String)] {
+        _ = watch(card, every: 0.1, limit: 5) { downloading($0) } // the tap's download has begun (the card says so)
         let seen = watch(card, limit: limit) { !downloading($0) }
         print("BIGDL-DONE \(name) at=\(Date.now.timeIntervalSince1970)") // what comes after is the player, not the download
         let close = app.buttons.matching(NSPredicate(format: "label IN %@", ["关闭", "Close", "完成", "Done"])).firstMatch
@@ -342,6 +345,92 @@ final class BigDownloadUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 1) // the text's change has faded in
         shot(app, "bigdl-card-stopped")
         XCTAssertTrue(status(card).contains("已下载") || status(card).contains("downloaded"), "no stopped state: \(stopped)")
+    }
+
+    /// Save to Files on the Files page and the app killed midway (#37542, the queue that outlives the app): opened
+    /// again, the download goes on by itself from the bytes it kept, and Save to Files opens once the file is whole.
+    @MainActor func testSaveToFilesGoesOnAfterTheAppIsKilled() throws {
+        let first = try mock("reset=1")
+        _ = try mock("rate=\(rate(first.size, seconds: 20))")
+        let name = (first.path as NSString).lastPathComponent
+        var app = try saveToFiles(name)
+        let start = Date.now
+        Thread.sleep(forTimeInterval: 6) // about 30 %
+        shot(app, "bigdl-save-row")
+        app.terminate()
+
+        app = try launch()
+        let going = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "继续下载", "Continuing")).firstMatch
+        XCTAssertTrue(going.waitForExistence(timeout: 60), "the download did not go on by itself:\n\(app.debugDescription)")
+        shot(app, "bigdl-save-continuing")
+        let reads = try finished(name, limit: 180)
+        // Save to Files runs in another process: its buttons are not in this app's tree, but it covers the chat.
+        let chat = app.buttons["video-card"].firstMatch
+        XCTAssertTrue(chat.waitForExistence(timeout: 30))
+        let covered = expectation(for: NSPredicate(format: "hittable == false"), evaluatedWith: chat)
+        wait(for: [covered], timeout: 60)
+        Thread.sleep(forTimeInterval: 2)
+        shot(app, "bigdl-save-picker")
+        XCTAssertEqual(reads.first?.dropped, true, "\(reads)")
+        XCTAssertEqual(reads.last?.status, 206, "it started over instead of going on: \(reads)")
+        assertJoined(reads, size: first.size)
+        report("save-killed", ms: Int(Date.now.timeIntervalSince(start) * 1000), reads, size: first.size)
+    }
+
+    /// Save to Files on the Files page while the hub is away longer than the app tries: the row stays and says how far
+    /// it got, and a tap on it goes on from there, into Save to Files. Its own name in ~/Movies (another-…).
+    @MainActor func testAStoppedSaveToFilesGoesOnWhenItsRowIsTapped() throws {
+        let first = try mock("reset=1")
+        _ = try mock("rate=\(rate(first.size, seconds: 20))")
+        let name = "another-" + (first.path as NSString).lastPathComponent
+        let app = try saveToFiles(name)
+        let start = Date.now
+        Thread.sleep(forTimeInterval: 6)
+        _ = try mock("down=40")
+        let down = Date.now
+        let row = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "轻点继续", "Tap to resume")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "the row did not stay after the tries:\n\(app.debugDescription)")
+        Thread.sleep(forTimeInterval: 1)
+        shot(app, "bigdl-save-stopped")
+        Thread.sleep(forTimeInterval: max(0, 41 - Date.now.timeIntervalSince(down)))
+        row.tap()
+        let reads = try finished(name, limit: 180)
+        XCTAssertEqual(reads.last?.status, 206, "the tap started over: \(reads)")
+        assertJoined(reads, size: first.size)
+        report("save-stopped", ms: Int(Date.now.timeIntervalSince(start) * 1000), reads, size: first.size)
+    }
+
+    /// The mock's answers for ~/Movies/<name>, once one of them went to the end of the file (or after `limit`).
+    private func finished(_ name: String, limit: TimeInterval) throws -> [Mock.Read] {
+        let deadline = Date.now.addingTimeInterval(limit)
+        while true {
+            let reads = try mock().reads.filter { $0.path.hasSuffix("/Movies/" + name) }
+            if reads.contains(where: { !$0.dropped && $0.sent > 0 }) || Date.now > deadline { return reads }
+            Thread.sleep(forTimeInterval: 1)
+        }
+    }
+
+    /// The machine page's Files, ~/Movies, the file's long press › Save to Files: the download starts.
+    @MainActor private func saveToFiles(_ name: String) throws -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let pair = "persona://pair?url=" + (try hub).addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
+        app.launchArguments = ["-pairURL", pair, "-tab", "settings", "-openMachines", "YES", "-openMachineDetail", "macbook"]
+        app.launchPinned()
+        let files = app.buttons["machine.files"]
+        XCTAssertTrue(files.waitForExistence(timeout: 40), "no Files row on the machine page")
+        for _ in 0..<6 where !files.isHittable { app.swipeUp(velocity: .slow) }
+        files.tap()
+        let folder = app.staticTexts["Movies"]
+        XCTAssertTrue(folder.waitForExistence(timeout: 20), "no Movies folder:\n\(app.debugDescription)")
+        folder.tap()
+        let file = app.staticTexts[name]
+        XCTAssertTrue(file.waitForExistence(timeout: 20), "no \(name) in Movies:\n\(app.debugDescription)")
+        file.press(forDuration: 1.2)
+        let save = app.buttons["存到「文件」"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5), "no Save to Files in the menu")
+        save.tap()
+        return app
     }
 
     /// The file changes on the computer midway: the app downloads the new one whole, never joining the two.

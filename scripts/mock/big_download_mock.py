@@ -3,7 +3,7 @@
 MOCK_BIG_DOWNLOAD=<video>[,<video>]: videos sent from another device in the widget chat, one message with nine
 <persona-file kind="video"> cards ("大视频 1.mp4" … "大视频 9.mp4", at /tmp/bigdl/<n>/; as MOCK_SENT_VIDEO), each the
 same file on disk under a path of its own so that one test's download never finds another's copy, and the file in ~/Movies
-on the MacBook (Files page, Save to Files). Its bytes are read from disk as they go out, so it can be any size;
+on the MacBook under its name and as another-<name> (Files page, Save to Files). Its bytes are read from disk as they go out, so it can be any size;
 `…/file/download` answers as the hub's http.ServeContent does (hub/download.go): Content-Length, a strong ETag,
 Accept-Ranges, `Range: bytes=N-` with If-Range (206, or the whole file when the ETag no longer matches), 416 past the
 end. A second file is what the first one "changes" into.
@@ -75,13 +75,14 @@ def register(d):
     first_size = os.path.getsize(paths[0])
     home = hub.mock_abs("macbook", "", "")[0]
     cards = ["/tmp/bigdl/%d/%s" % (n, name) for n in range(1, CARDS + 1)]  # where the chat's cards say the videos are
-    listed = home + "/" + FOLDER + "/" + name
+    listed = [home + "/" + FOLDER + "/" + n for n in (name, "another-" + name)]  # two names: two tests, no shared bytes
     tags = "\n".join('<persona-file kind="video" path="%s" name="大视频 %d.mp4" size="%d" duration="60.0"/>'  # i18n-ignore
                      % (path, n, first_size) for n, path in enumerate(cards, 1))
     hub.ITEMS[WIDGET].append(hub.it("user", "text", 0, text="这几个录屏有点大，你先下下来看看\n\n" + tags))  # i18n-ignore
     # ~/Movies lists the file at its size (the tree's pictures carry their bytes; this one is only on disk).
     hub.MOCK_TREE[FOLDER + "/"] = None
-    hub.MOCK_TREE[FOLDER + "/" + name] = ("video/mp4", "")
+    for n in (name, "another-" + name):
+        hub.MOCK_TREE[FOLDER + "/" + n] = ("video/mp4", "")
     size_of = hub.mock_size
     hub.mock_size = lambda v: os.path.getsize(current()) if v == ("video/mp4", "") else size_of(v)
 
@@ -93,7 +94,7 @@ def register(d):
         return hub.mock_abs(req.match["mid"], (req.query.get("path") or [""])[0], (req.query.get("cwd") or [""])[0])[1]
 
     def ours(req):
-        return asked_path(req) in cards or asked_path(req) == listed
+        return asked_path(req) in cards or asked_path(req) in listed
 
     def describe(h, req):
         """GET …/file?stream=1 for the file: described, its bytes left to …/file/download (the viewer's video)."""
