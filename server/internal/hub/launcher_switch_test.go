@@ -87,6 +87,7 @@ func TestModesLauncher(t *testing.T) {
 // the hub waits for it longer than the node can take (clientop.SendWait).
 func TestSendMessagePassesApplySwitch(t *testing.T) {
 	h := newTestHub(t)
+	poolTestManager(t, h, "assistant", nil) // a manager from before agents.forks: not asked (session_side.go forks)
 	var got map[string]any
 	modelsNode(t, h, MachineConfig{ID: "box"}, func(method string, p map[string]any) (any, error) {
 		if method == "session.send" {
