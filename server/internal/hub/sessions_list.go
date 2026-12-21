@@ -297,6 +297,7 @@ func (h *Hub) pagedSessions(w http.ResponseWriter, r *http.Request, manager stri
 			sessionListErr(w, err)
 			return
 		}
+		sessioncache.LocalizePage(h.requestLang(r), page.Sessions)
 		// A successful empty search still identifies this contract to new clients.
 		writeJSON(w, struct {
 			sessionlist.Page
@@ -345,6 +346,7 @@ func (h *Hub) pagedSessions(w http.ResponseWriter, r *http.Request, manager stri
 			return
 		}
 	}
+	sessioncache.LocalizePage(h.requestLang(r), page.Sessions)
 	var counts *sessionlist.Counts
 	if with := r.URL.Query().Get("with_counts"); with == "1" || with == "true" {
 		o := opts

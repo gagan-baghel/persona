@@ -80,8 +80,6 @@ func firstPositiveInt(vals ...int) int { return transcriptindex.FirstPositiveInt
 // extractAgyUsage forwards the pure token/usage summary to the execution domain.
 func extractAgyUsage(steps []agyStep) agyTranscriptUsage { return agytranscript.ExtractUsage(steps) }
 
-func parseAgyModelWindow(raw string) int { return transcriptindex.ParseAgyModelWindow(raw) }
-
 func recordAgyModelWindows(windows map[string]int) {
 	if len(windows) == 0 {
 		return

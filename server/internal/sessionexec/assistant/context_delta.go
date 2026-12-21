@@ -562,9 +562,5 @@ func ContextDelta(seen map[string]string, snapshot string) (string, map[string]s
 // InlineTodo reads the to-do id an inline index item starts with.
 func InlineTodo(item string) string { return inlineTodo(item) }
 
-// RowIDMap exposes the section-key to row-id classifier table to the node root
-// shim and its white-box reader.
-func RowIDMap() map[string]func(row string) string { return rowIDs }
-
 // TopicTrailerID is the synthetic identity of the omitted-topics trailer row.
 const TopicTrailerID = topicTrailerID

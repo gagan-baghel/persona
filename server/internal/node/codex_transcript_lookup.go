@@ -7,8 +7,7 @@ import (
 	"github.com/nwverse/persona/server/internal/agentexec/codex/codexhistory"
 )
 
-// codexTranscriptGlob is the test-injectable rollout glob seam. It is also
-// taken by the home-index block helper in codex_home_index_test.go.
+// codexTranscriptGlob is the test-injectable rollout glob seam (also used by the home-index helper).
 var codexTranscriptGlob = filepath.Glob
 
 const (
@@ -16,14 +15,11 @@ const (
 	oldCodexLookupMax = codexhistory.OpaqueLookupMax
 )
 
-// oldCodexLookup is the node-root alias for the node-free cache entry shape.
-// node.go's oldCache field keeps this map type; the decision rules live in
-// agentexec/codex/codexhistory.
+// oldCodexLookup aliases the node-free cache entry shape for node.go's oldCache field.
 type oldCodexLookup = codexhistory.OpaqueEntry
 
-// oldCodexTranscript resolves an opaque identity after its rollout has aged out
-// of discovery and the node has restarted. This is a read lookup, not inventory:
-// do not register the source, which would advertise old or archived conversations.
+// oldCodexTranscript resolves an opaque identity after rollout aging/restart.
+// Read-only: do not register the source, which would advertise old conversations.
 func (n *Node) oldCodexTranscript(id string) string {
 	return n.oldCodexTranscriptIn(id, nil)
 }
@@ -65,13 +61,17 @@ func (n *Node) oldCodexTranscriptIn(id string, pass *codexListPass) string {
 }
 
 // opaqueTranscriptLookup binds the node's shared oldCache map and mutex to the
-// node-free state machine. The map is initialized here so the engine and the
-// node field always share one map instance.
+// node-free state machine. First-use initialization runs under n.mu so concurrent
+// callers share one map instead of racing or replacing each other's reference.
 func (n *Node) opaqueTranscriptLookup() *codexhistory.OpaqueLookup {
-	if n.oldCache == nil {
-		n.oldCache = map[string]oldCodexLookup{}
+	n.mu.Lock()
+	cache := n.oldCache
+	if cache == nil {
+		cache = map[string]oldCodexLookup{}
+		n.oldCache = cache
 	}
-	return codexhistory.NewOpaqueLookup(n.oldCache, &n.mu,
+	n.mu.Unlock()
+	return codexhistory.NewOpaqueLookup(cache, &n.mu,
 		codexhistory.WithOpaqueGlob(func(pattern string) ([]string, error) { return codexTranscriptGlob(pattern) }),
 		codexhistory.WithOpaqueLog(n.logf),
 		codexhistory.WithOpaqueThreadID(rolloutThreadID),

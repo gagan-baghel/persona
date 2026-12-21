@@ -1,55 +1,14 @@
+//go:build !node_shard || node_launcher
+
 package node
 
 import (
-	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// fixedBins are the bin directories launcherScript looks for codex, traex and omp in besides the PATH and
-// ~/.local/bin. They are this machine's, not the test's: asNode leaves them out (#5547).
-const fixedBins = ":/opt/homebrew/bin:/usr/local/bin"
-
-// asNode runs script the way the node does (loginShell: `zsh -ic`), with defs as the ~/.zshrc it sources first
-// (aliases only expand in a script parsed after they were defined), in a minimal environment: nothing of the test
-// runner's leaks into the output, nor what is installed on this machine.
-func asNode(t *testing.T, defs, script string) string {
-	t.Helper()
-	return asNodeIn(t, t.TempDir(), defs, script)
-}
-
-// asNodeIn is asNode with dir as the HOME, for a test that puts something in it first.
-func asNodeIn(t *testing.T, dir, defs, script string) string {
-	t.Helper()
-	zsh, err := exec.LookPath("zsh")
-	if err != nil {
-		t.Skip("no zsh")
-	}
-	if err := os.WriteFile(filepath.Join(dir, ".zshrc"), []byte(defs), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	script = strings.ReplaceAll(script, fixedBins, "")
-	cmd := exec.CommandContext(context.Background(), zsh, "-ic", script)
-	cmd.Env = []string{"HOME=" + dir, "ZDOTDIR=" + dir, "PATH=/usr/bin:/bin", "USER=tester", "TERM=dumb"}
-	out, err := cmd.Output()
-	if err != nil && len(out) == 0 {
-		t.Fatalf("zsh: %v", err)
-	}
-	return string(out)
-}
-
-// listFrom is the node's launcher list for a ~/.zshrc made of defs.
-func listFrom(t *testing.T, defs string) []proto.Launcher {
-	t.Helper()
-	list, _, _, _ := mergeLaunchers(asNode(t, defs, launcherScript))
-	return withoutInstalledWorkAgents(list)
-}
 
 func fixture(t *testing.T, name string) string {
 	t.Helper()
@@ -58,14 +17,6 @@ func fixture(t *testing.T, name string) string {
 		t.Fatal(err)
 	}
 	return string(b)
-}
-
-func byName(list []proto.Launcher) map[string]proto.Launcher {
-	m := map[string]proto.Launcher{}
-	for _, l := range list {
-		m[l.Name] = l
-	}
-	return m
 }
 
 // Aliases that start claude are launchers, with the gateway and model they set; the others are not. An alias that
@@ -233,19 +184,6 @@ func TestRedactAliasDefinition(t *testing.T) {
 	if got := redactSecrets(`ANTHROPIC_AUTH_TOKEN=sk-fake-aaaaaaaaaaaaaaaaaaaa claude`); strings.Contains(got, "aaaaaaaa") {
 		t.Fatalf("redacted: %s", got)
 	}
-}
-
-// withoutInstalledWorkAgents drops pi, cursor and agy. The launcher script lists them whenever the program is
-// installed, and this machine may have one; the assertions here are about the rc file, not those programs.
-func withoutInstalledWorkAgents(list []proto.Launcher) []proto.Launcher {
-	out := make([]proto.Launcher, 0, len(list))
-	for _, l := range list {
-		if l.Name == "pi" || l.Name == "cursor" || l.Name == "agy" || l.Name == agyRemoteCLILauncher {
-			continue
-		}
-		out = append(out, l)
-	}
-	return out
 }
 
 // pi, the Cursor CLI and the Antigravity CLI on PATH are launchers of their own, after the Claude and Codex ones.

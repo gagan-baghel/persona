@@ -120,6 +120,11 @@ type Options struct {
 	// TranscriptionChanged invalidates the assistant's availability cache after an extension registry change.
 	// It must not block or call back into the registry; nil means no observer.
 	TranscriptionChanged func()
+	// TranscriptionBridgeTarget resolves the owner's chosen transcription contribution ref and the installation
+	// identity that choice is pinned to, for the runtime-instance-scoped transcription stream seam (Wave C2c,
+	// Tracking #36339). The bridge verifies the pin against TranscriptionInstall before dialing. Nil makes the seam
+	// fail closed; the composition root wires this to the assistant's current choice.
+	TranscriptionBridgeTarget func(ctx context.Context) (ref, pinnedInstall string, err error)
 	// TracksChanged invalidates the headless track registry after extension contributions change.
 	TracksChanged func()
 	// MCPToolsChanged tells the assistant its extensions' tools may have changed, so running personad mcp processes
@@ -273,21 +278,27 @@ type Manager struct {
 	imessageRestartTrace func(id string)
 	subs                 *subscriptions.Service // source subscriptions (subscriptions.go); nil until Run
 	// subsLive is subs once it runs, for the connectors' events, which start before it (connectorChanged).
-	subsLive         atomic.Pointer[subscriptions.Service]
-	connectorsOff    sync.Map // connector ID -> true for connectors that default to off
-	migrated         sync.Map
-	githubExt        githubExtREST
-	media            mediaCache
-	avatars          *remoteimage.Fetcher // the avatars route's (avatars.go)
-	mapTiles         *mapTiles            // the map tiles routes' (map_tiles.go)
-	recalls          recallLocks
-	jobProbes        jobProbes
-	extensions       *extensions
-	moduleUpdates    sync.Mutex // orders module reconciliation with extension startup
-	moduleSwitch     atomic.Pointer[moduleswitch.Set]
-	hostCLIMu        sync.Mutex
-	hostCLIState     *hostCLIState
-	extTokens        extTokens
+	subsLive      atomic.Pointer[subscriptions.Service]
+	connectorsOff sync.Map // connector ID -> true for connectors that default to off
+	migrated      sync.Map
+	githubExt     githubExtREST
+	media         mediaCache
+	avatars       *remoteimage.Fetcher // the avatars route's (avatars.go)
+	mapTiles      *mapTiles            // the map tiles routes' (map_tiles.go)
+	recalls       recallLocks
+	jobProbes     jobProbes
+	extensions    *extensions
+	moduleUpdates sync.Mutex // orders module reconciliation with extension startup
+	moduleSwitch  atomic.Pointer[moduleswitch.Set]
+	hostCLIMu     sync.Mutex
+	hostCLIState  *hostCLIState
+	extTokens     extTokens
+	// transcriptionBridge is the controlled per-run-instance transcription stream seam (Wave C2c); nil until
+	// StartTranscriptionBridge. It grants the recording extension run a bearer token over a local Unix socket.
+	transcriptionBridge *transcriptionBridge
+	// audioBridge is the Wave C2b in-place PCM range stream seam; nil until StartAudioBridge. Same per-run grant
+	// pattern, backed by the Core kb audio-range primitives.
+	audioBridge      *audioBridge
 	legacyCalls      legacyCalls
 	lastLeaseRenewAt atomic.Int64 // unix nanos of last extensionLeaseLoop round (#18578)
 	uiPages          pageSessions

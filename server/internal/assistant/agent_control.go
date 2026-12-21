@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
+	"github.com/nwverse/persona/server/internal/assistant/idleclose"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/matter/gate"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
@@ -350,12 +351,12 @@ func (s *Service) ownedInterruptTarget(ctx context.Context, machine, self string
 	return current, nil
 }
 
-// interruptLanded waits up to interruptSettleWait for the agent's session to stop reading as working, after it was asked
-func (s *Service) interruptLanded(ctx context.Context, machine, id string) bool {
+// A blocked or unknown session still needs evidence that the interrupt landed.
+func (s *Service) interruptLanded(ctx context.Context, machine string, target proto.Session) bool {
 	deadline := time.Now().Add(interruptSettleWait)
 	for {
-		c, presence, _ := s.sessionState(ctx, machine, id)
-		if presence == sessionPresenceMissing || (presence == sessionPresencePresent && c.Status != proto.StatusWorking) {
+		c, presence, err := s.sessionState(ctx, machine, target.SessionID)
+		if err == nil && (presence == sessionPresenceMissing || presence == sessionPresencePresent && idleclose.InterruptConfirmed(target, c)) {
 			return true
 		}
 		if time.Now().After(deadline) {

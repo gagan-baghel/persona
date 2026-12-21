@@ -995,3 +995,32 @@ func ReclaimWriterLease(ctx context.Context, reclaim LeaseExtend, lease *db.Mana
 	}
 	return err
 }
+
+// ObserveWriteLeaseErr coalesces background reclaim checks after a fenced write reports ErrWriterLeaseLost.
+func ObserveWriteLeaseErr(ctx context.Context, store WriterLeaseStore, lease *db.ManagerWriterLease, ttl, timeout time.Duration, beginReclaim func() bool, endReclaim func(), lostOnce func(func()), onLost func(), logf func(string, ...any)) {
+	if onLost == nil || store == nil || ctx.Err() != nil || lease == nil || !beginReclaim() {
+		return
+	}
+	go func() {
+		defer endReclaim()
+		err := ReclaimWriterLease(ctx, store.ReclaimManagerWriterLease, lease, ttl, timeout, logf)
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		if !errors.Is(err, db.ErrWriterLeaseLost) {
+			if logf != nil {
+				logf("writer lease reclaim after state write failed (epoch %d): %v", lease.Epoch, err)
+			}
+			return
+		}
+		if !sameLeaseBinding(store.WriterLease(), lease) {
+			return
+		}
+		lostOnce(func() {
+			if logf != nil {
+				logf("writer lease lost during state write (epoch %d): stopping manager", lease.Epoch)
+			}
+			onLost()
+		})
+	}()
+}

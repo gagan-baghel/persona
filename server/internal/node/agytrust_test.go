@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -516,14 +517,13 @@ func TestAgyEligibilityStopsFirstMessage(t *testing.T) {
 	const refusal = "⚠ Eligibility Check\n  ⎿  Eligibility check failed: private detail\n" + agyStatusLineScreen
 	x := newWorkFirstFixture(t, agyAgent, agentWithStatus(agyAgent, proto.StatusIdle))
 	x.f.setScreen(pane, refusal)
-	err := x.n.agyTrustFolder(t.Context(), pane, nil, &agyWelcomeWatch{})
-	if rpcCode(err) != notDelivered || strings.Contains(err.Error(), "private detail") {
+	if err := x.n.agyTrustFolder(t.Context(), pane, nil, &agyWelcomeWatch{}); rpcCode(err) != notDelivered || strings.Contains(err.Error(), "private detail") {
 		t.Fatalf("want a safe refusal, got %v", err)
 	}
-	if err := x.n.workAgentFirst(t.Context(), pane, "example", agyAgent, agyFirstMessage); err != nil || x.submissions.Load() != 0 {
+	if err := x.n.workAgentFirst(i18n.With(t.Context(), i18n.En), pane, "example", agyAgent, agyFirstMessage); err != nil || x.submissions.Load() != 0 {
 		t.Fatalf("typed into a refused pane or lost its session: %v", err)
 	}
-	if p, ok := x.n.lostFirst.get("example"); !ok || p.why == "" || strings.Contains(p.why, "private detail") {
+	if p, ok := x.n.lostFirst.get("example"); !ok || p.why != i18n.T(i18n.Default, "rpc-errors.agy_eligibility") {
 		t.Fatalf("missing refusal for a registered pane: %q", p.why)
 	}
 	x.f.setScreen(pane, agyIdleScreen)
@@ -533,7 +533,7 @@ func TestAgyEligibilityStopsFirstMessage(t *testing.T) {
 		}
 	})
 	id := x.start(t, agyAgent)
-	if p, ok := x.n.lostFirst.get(id); x.submissions.Load() != 1 || !ok || p.why != lostAgyEligibility(t.Context()) {
+	if p, ok := x.n.lostFirst.get(id); x.submissions.Load() != 1 || !ok || p.why != i18n.T(i18n.Default, "hub-transcript_text.agy_first_eligibility") {
 		t.Fatalf("submissions = %d, lost = %t, reason = %q", x.submissions.Load(), ok, p.why)
 	}
 }

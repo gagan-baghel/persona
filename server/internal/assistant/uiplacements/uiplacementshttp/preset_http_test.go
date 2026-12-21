@@ -133,6 +133,48 @@ func TestPresetHTTPApplyTagsUndoAndRestoresFold(t *testing.T) {
 	}
 }
 
+// TestPresetHTTPLegacyNarrowOverrideUndoRestoresFold runs the full compact_focus catalog on a legacy row that also
+// carries a narrower ios:compact background override. The client applies the preset's global fold and additionally
+// clears the legacy narrow leaf; undo must restore the narrow pre-image and converge the canonical fold back to
+// expanded, after which every GET still reads pinned on both sheets.
+func TestPresetHTTPLegacyNarrowOverrideUndoRestoresFold(t *testing.T) {
+	f := newBackgroundRouteFixture(t)
+	f.seedLegacyBackgroundRow(t, narrowBackgroundBucket("ios:compact", pinned))
+	f.folded = false
+
+	initial := f.get(t, assistantwire.UIPlacementsPath)
+	if got := effectiveBackgroundVisibility(initial, "ios:compact"); got != pinned {
+		t.Fatalf("seed ios:compact = %q, want pinned", got)
+	}
+
+	// The curated catalog folds the global switch; real clients also clear the legacy narrower override.
+	ops := append(presetCatalogOps(t), clearNarrowBackgroundOp("ios:compact"))
+	body := presetPatchBody(t, f.owner, initial.Layout.Revision, CompactFocusPresetID, ops)
+	applied := response[assistantwire.UIPlacementReceipt](t,
+		uiPlacementRequest(f.mux, http.MethodPatch, assistantwire.UIPlacementsPath, f.owner.HubScope, "full", body), http.StatusOK)
+	if applied.ProtectedUndo == nil || applied.ProtectedUndo.PresetID != CompactFocusPresetID {
+		t.Fatalf("compact_focus must project preset undo: %+v", applied.ProtectedUndo)
+	}
+	if f.folded != true {
+		t.Fatalf("preset apply must fold canonical, folded=%v", f.folded)
+	}
+
+	undoBody := puUndoBody(t, f.owner, applied.Layout.Revision)
+	response[assistantwire.UIPlacementReceipt](t,
+		uiPlacementRequest(f.mux, http.MethodPatch, assistantwire.UIPlacementsPath, f.owner.HubScope, "full", undoBody), http.StatusOK)
+	if f.folded != false {
+		t.Fatalf("preset undo must restore canonical expanded, folded=%v", f.folded)
+	}
+
+	after := f.get(t, assistantwire.UIPlacementsPath)
+	if got := effectiveBackgroundVisibility(after, "global"); got != pinned {
+		t.Fatalf("post-undo global = %q, want pinned", got)
+	}
+	if got := effectiveBackgroundVisibility(after, "ios:compact"); got != pinned {
+		t.Fatalf("post-undo ios:compact = %q, want pinned", got)
+	}
+}
+
 func committedBackgroundVisibilityForTest(t *testing.T, state assistantwire.UIPlacementState) assistantwire.UIPlacementVisibility {
 	t.Helper()
 	for _, bucket := range state.Layout.Overrides {

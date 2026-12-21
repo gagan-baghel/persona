@@ -108,6 +108,8 @@ var (
 	// bounds the routine cooldown in tests that shorten it (routineCooldown).
 	superviseEvery       = 10 * time.Minute
 	superviseUrgentEvery = 2 * time.Minute
+	// newSuperviseTimes are the timings the services made next take as their own (SetSuperviseTimings; nil: these).
+	newSuperviseTimes atomic.Pointer[superviseTimings]
 	// superviseNoMainLogEvery is how often a digest that still leaves signals waiting for a main conversation (none is
 	// set and no conversation that dispatched them can be told, or no machine) says so in the log: the watch's every
 	// pass (superviseTick) tries again, and each said it once before.
@@ -658,8 +660,13 @@ func (s *Service) restoreSupervisePending(ctx context.Context) {
 	r.mu.Unlock()
 	b.mu.Lock()
 	b.init()
+	now := time.Now()
 	for id, g := range persisted {
+		to, until, urg, hasMeta := s.writerLease.Handover().ConsumeSuperviseMeta(id, now)
 		if _, newer := b.pending[id]; !newer {
+			if hasMeta {
+				g.batchTo, g.batchUntil, g.digestUrgency = to, until, urg
+			}
 			b.pending[id] = g
 		}
 	}
@@ -1150,8 +1157,8 @@ type superviseTimings struct {
 	cooldown time.Duration
 }
 
-// superviseTimings are s's own timings, the package's for each one it does not set. Tests set them on their Service,
-// so that a digest timer left over from one test never reads what another test's cleanup writes.
+// superviseTimings are s's own timings, the package's for each one it does not set. Tests set them on their Service
+// (SetSuperviseTimings as it is made), so that a digest timer left over from one test never reads another test's.
 func (s *Service) superviseTimings() superviseTimings {
 	p := s.superviseTimes
 	if p.gather <= 0 {
@@ -1969,12 +1976,11 @@ func (s *Service) planHistoryAfterRemedies(ctx context.Context, history func(con
 	return func(context.Context) ([]*TaskPlan, error) { return read() }
 }
 
-// SetSuperviseTimings makes supervision messages gather for gather and come at most every every (urgent: urgent), and
-// answers what puts them back: for the hub's end-to-end tests, which cannot reach the package's own.
+// SetSuperviseTimings makes the supervision messages of the services made from now on gather for gather and come at
+// most every every (urgent: urgent), and answers what puts them back: for end-to-end tests outside the package.
 func SetSuperviseTimings(gather, every, urgent time.Duration) (restore func()) {
-	g, e, u := superviseGather, superviseEvery, superviseUrgentEvery
-	superviseGather, superviseEvery, superviseUrgentEvery = gather, every, urgent
-	return func() { superviseGather, superviseEvery, superviseUrgentEvery = g, e, u }
+	was := newSuperviseTimes.Swap(&superviseTimings{gather: gather, every: every, urgent: urgent})
+	return func() { newSuperviseTimes.Store(was) }
 }
 
 // The outbox slot is stable across reminders. An older in-flight digest

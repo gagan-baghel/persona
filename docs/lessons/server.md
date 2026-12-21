@@ -1624,6 +1624,9 @@ The Hub traffic report kept only hourly totals, but capturing and splitting the 
 memory grow with every record. Feed the binary pipe to the same line reader as an export. Keep the deadline active
 during reads and check the producer's exit status before publishing totals, even when the last line looks complete.
 
+Creating the final report before writing JSON can leave a truncated file that blocks retries. Close the private
+staged file first, then hard-link it to the requested path so concurrent exports cannot replace each other (#36512).
+
 ## Database-move diagnostic timestamps (#6212)
 
 - A persisted move time is an absolute instant. Formatting it with `.Local()` and a minute-only layout makes operational errors depend on the hub machine's zone and loses the offset. Use explicit UTC RFC 3339 for these database-move diagnostics; normal user-facing calendars and schedules still use the configured user zone. Test equivalent UTC, positive-offset and negative-offset inputs, and keep the time-zone guard unchanged.

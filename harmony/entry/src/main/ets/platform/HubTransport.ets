@@ -1,4 +1,5 @@
 import type { HubAccess } from '../core/HubAccess';
+import type { HubCompatState } from '../core/HubCompat';
 import {
   CLIENT_PROTOCOL,
   MIN_HUB_PROTOCOL,
@@ -436,6 +437,8 @@ export class HubTransport {
   private sendQueue: Promise<void> = Promise.resolve();
   private closeCode: number = 0;
   private closeReason: string = '';
+  private awaitingAdmissionRejection: boolean = false;
+  private admissionErrorDelivered: boolean = false;
 
   private readonly access: HubAccess | undefined;
   private readonly credentialOrigin: string;
@@ -1120,25 +1123,43 @@ export class HubTransport {
           try {
             const text = utf8String(message, true);
             const event = JSON.parse(text) as Record<string, Object>;
-            if (this.streamPath === '/api/v1/ws' && event['type'] === 'hello' && this.hubId && event['hub_id'] !== this.hubId) {
+            if (this.awaitingAdmissionRejection) {
+              const code = event && typeof event === 'object' && typeof event['code'] === 'string' ? (event['code'] as string) : '';
+              if (!this.admissionErrorDelivered && event && typeof event === 'object' &&
+                event['type'] === 'error' && hubCompatFromErrorCode(code) !== undefined) {
+                this.admissionErrorDelivered = true;
+                this.messageCallback?.(text);
+                continue;
+              }
+              this.failSocket(new Error('hub_identity_mismatch')); return;
+            }
+            if (this.streamPath === '/api/v1/ws' && event && typeof event === 'object' &&
+              event['type'] === 'hello' && this.hubId && event['hub_id'] !== this.hubId) {
               const missingHubId = !event['hub_id'];
               const minAppBuild = typeof event['min_app_build'] === 'number' ? (event['min_app_build'] as number) : 0;
-              const diagnosticCompat = missingHubId && typeof event['protocol'] === 'number' ? evaluateHubCompat({
+              // A zero build fails normal admission. On an unidentified hello, wait for the Hub's
+              // error and close unless a known build or protocol mismatch is already conclusive.
+              const appBuild: number = missingHubId ? this.appBuildNumber() : 0;
+              const diagnosticCompat: HubCompatState = missingHubId && typeof event['protocol'] === 'number' ? evaluateHubCompat({
                 protocol: event['protocol'] as number,
                 min_client_protocol: typeof event['min_client_protocol'] === 'number' ? (event['min_client_protocol'] as number) : undefined,
-                min_app_build: minAppBuild
-              }, this.appBuildNumber()) : 'ok';
+                min_app_build: appBuild > 0 ? minAppBuild : 0
+              }, appBuild) : 'ok';
               const diagnosticHello = missingHubId && event['features'] === undefined &&
                 (minAppBuild > 0 || diagnosticCompat !== 'ok');
               if (!diagnosticHello) {
                 this.failSocket(new Error('hub_identity_mismatch')); return;
               }
+              this.awaitingAdmissionRejection = true;
               if (diagnosticCompat === 'ok') continue;
             }
             this.messageCallback?.(text);
           }
           catch (_) { this.failSocket(new Error('invalid_utf8')); return; }
         } else if (messageOpcode === 2) {
+          if (this.awaitingAdmissionRejection) {
+            this.failSocket(new Error('hub_identity_mismatch')); return;
+          }
           this.binaryCallback?.(toArrayBuffer(message));
         }
       }

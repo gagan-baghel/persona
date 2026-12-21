@@ -216,7 +216,7 @@ rl.on('line', (line) => {
   assert.deepEqual(cp.compact, { pre_tokens: 250000 })
 })
 
-async function setupCompactRuntime(t, { summaryStepCount = 2, promptHandler, runtimeOptions }) {
+async function setupCompactRuntime(t, { summaryStepCount = 2, promptHandler, runtimeOptions, initialEpoch }) {
   const dir = mkdtempSync(join(tmpdir(), 'agy-compact-settle-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const agyDir = join(dir, 'agy')
@@ -227,6 +227,7 @@ async function setupCompactRuntime(t, { summaryStepCount = 2, promptHandler, run
   mkdirSync(cacheDir, { recursive: true })
   mkdirSync(cwd, { recursive: true })
 
+  if (initialEpoch) writeFileSync(join(agyDir, 'brain', RAW, '.persona-history-epoch'), initialEpoch)
   const transcriptPath = join(logsDir, 'transcript_full.jsonl')
   const initialSteps = [
     { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: AT, content: '<USER_REQUEST>\nhi\n</USER_REQUEST>' },
@@ -448,7 +449,8 @@ function compactFlags({ transcriptPath: transcript }) {
 for (const params of [{ text: '/compact' }, { text: '/compact keep decisions', compact_only: true },
   { text: '/compact in brief', silent_compaction: true }]) {
   test(`standalone ${params.text} cancels only after a durable checkpoint and keeps the next input`, async t => {
-    const setup = await setupCompactRuntime(t, { promptHandler: compactThenKeepWorking, summaryStepCount: 6 })
+    const initialEpoch = '1234abcd'
+    const setup = await setupCompactRuntime(t, { promptHandler: compactThenKeepWorking, summaryStepCount: 6, initialEpoch })
     const { node, row, transcriptPath } = setup
     const { flag, prompts } = compactFlags(setup)
     const brain = join(transcriptPath, '../../..')
@@ -475,9 +477,19 @@ for (const params of [{ text: '/compact' }, { text: '/compact keep decisions', c
     assert.deepEqual(node.all('session.compaction.settled'), [{ session_id: SESSION }])
     assert.equal(row().turn_error, undefined)
     await until('next turn completion', () => readFileSync(marker, 'utf8').includes(':'))
-    assert.match(readFileSync(epoch, 'utf8').trim(), /^[a-f0-9]{8}$/)
+    // An equivalent handoff restores the original nonempty epoch.
+    // A divergent handoff rotates it. The durable epoch must agree with
+    // the published history in either ordering, even after a second read.
     const page = await node.peer.call('session.items', { session_id: SESSION, limit: 20 })
-    assert.equal(page.items.filter(item => item.role === 'user' && item.text === 'next').length, 1)
+    const persisted = readFileSync(epoch, 'utf8').trim()
+    assert.match(persisted, /^[a-f0-9]{8}$/)
+    assert.ok(page.history.endsWith(`:projected:${persisted}`))
+    const reread = await node.peer.call('session.items', { session_id: SESSION, limit: 20 })
+    assert.equal(reread.history, page.history)
+    for (const { items } of [page, reread]) {
+      assert.equal(items.filter(item => item.role === 'user' && item.text === 'next').length, 1)
+      assert.equal(items.filter(item => item.text === 'Noted.').length, 1)
+    }
     assert.equal(page.items.some(item => item.text === '已中断'), false) // i18n-ignore
   })
 }

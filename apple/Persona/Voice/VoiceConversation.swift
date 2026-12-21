@@ -424,6 +424,11 @@ private enum VoiceRouteResult {
     var muted = false {
         didSet {
             uplink.isMuted = muted || held
+            if muted, hearing {
+                hearing = false
+                timers.removeValue(forKey: "hearing")?.cancel()
+                refreshPhase()
+            }
             if surface == .call, oldValue != muted, !applyingCallMute { deps.callEvents?(.muted(muted)) }
         }
     }
@@ -607,8 +612,11 @@ private enum VoiceRouteResult {
                 self.levels.set(input: level)
             }
         }
-        uplink.onBargeIn { @Sendable [weak self] in
-            Task { @MainActor in self?.bargeIn() }
+        uplink.onBargeIn { @Sendable [weak self] cut in
+            Task { @MainActor in
+                guard let self, self.isCurrent(epoch), self.uplink.acceptsBargeIn(cut) else { return }
+                self.bargeIn()
+            }
         }
         let audio = deps.audio()
         do {
@@ -1395,7 +1403,7 @@ private enum VoiceRouteResult {
                 thoughtAbout = id
                 think(true)
             }
-            hearing = !t.final
+            hearing = !t.final && !muted && !held
             hearingTick += 1
             let tick = hearingTick
             if hearing {

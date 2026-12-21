@@ -121,7 +121,7 @@ func ExecuteAgentCard(ctx context.Context, engine *Engine, st SettingStore, call
 	if _, err := engine.Record(ctx, st, NewCardAuditInput(caller, gate, ix)); err != nil {
 		return proto.Resolution{}, false
 	}
-	return AutonomousCardResolution(ix.Kind), true
+	return AutonomousCardResolutionForMode(ix.Kind, ix.PlanThen), true
 }
 
 // ExecuteParkWatch evaluates a park_watch command and records its audit entry when allowed.

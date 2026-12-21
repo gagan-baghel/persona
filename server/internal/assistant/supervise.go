@@ -543,19 +543,11 @@ func (s *Service) restoreParkAfterSideTurn(ctx context.Context, id string, work 
 	}
 }
 
-// supervisionStore is what the ledgers keep in the database; a store without it keeps them in memory only.
-type supervisionStore interface {
-	ListTodoSupervision(ctx context.Context) ([]db.TodoSupervisionRow, error)
-	PutTodoSupervision(ctx context.Context, r db.TodoSupervisionRow) error
-	ReviewTodo(ctx context.Context, id, reason string, accepted bool, at time.Time, ledger *db.TodoSupervisionRow, notice *db.FeedRow, expected db.TodoReviewGuard, guard func() error) (*db.TodoRow, bool, error)
-	LinkTodoReviewer(ctx context.Context, todoID, machineID, sessionID, title, cwd, agent, via string, at time.Time) error
-}
-
-var _ supervisionStore = (*db.DB)(nil)
-
-func (s *Service) supervisionDB() supervisionStore {
-	st, _ := s.store().(supervisionStore)
-	return st
+// supervisionDB is the ledgers' store (nil: they are kept in memory only) through the gate of task supervision's
+// writes: a service stopped for good writes no ledger, whatever context its caller has (stopTasks).
+func (s *Service) supervisionDB() roundbind.SupervisionStore {
+	st, _ := s.store().(roundbind.SupervisionStore)
+	return s.tasks.turns.judging.GatedSupervision(st)
 }
 func supervisionFromRow(r db.TodoSupervisionRow) *Supervision {
 	if v := decodeSupervision(r); v != nil {
@@ -959,7 +951,7 @@ func (s *Service) updateSupervisionGuardedLockedAtEvent(ctx context.Context, id 
 	s.todosChanged(ctx)
 	after := t // a review or an owner wait opened a round (a judgment closes its own)
 	if after.Supervision = v; roundbind.RoundOpened(roundOpens(after)).After(roundbind.RoundOpened(roundOpens(t))) {
-		go s.markRound(s.runCtx(), id, time.Time{})
+		s.tasks.turns.judging.Go(s.runCtx(), "", func(ctx context.Context) { s.markRound(ctx, id, time.Time{}) })
 	}
 	return *v, true, supervisionProgressEvent(t, before, *v), nil
 }

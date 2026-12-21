@@ -200,16 +200,6 @@ func (s *Service) channelTargetFor(ctx context.Context, id string, v channel.Vie
 	return resolvedTargetFromChannelpace(t), nil
 }
 
-// channelRoute is where the accepted message goes: its thread's conversation when the channel keeps one per thread
-// (a new one for the thread's first message, or when the thread's is gone), else the channel's target.
-func (s *Service) channelRoute(ctx context.Context, binding threadBindingRef, v channel.View, m channel.Message) (resolvedTarget, error) {
-	t, err := channelpace.Route(ctx, channelPorts{s}, bindingToChannelpace(binding), v, m)
-	if err != nil {
-		return resolvedTarget{}, err
-	}
-	return resolvedTargetFromChannelpace(t), nil
-}
-
 // forwardChannelMessage pins the destination and rendered input before any node
 // write. Recovery uses the same execution identity and the original target.
 func (s *Service) forwardChannelMessage(ctx context.Context, binding threadBindingRef, v channel.View, m channel.Message, delivery *channelDelivery) (*channel.Run, error) {
@@ -498,12 +488,6 @@ func (s *Service) extensionMirror(ctx context.Context, machine, session string) 
 }
 func (s *Service) extensionMirrorChecked(ctx context.Context, machine, session string, quietCleared bool) {
 	channelpace.MirrorChecked(ctx, channelPorts{s}, machine, session, quietCleared)
-}
-
-// channelLastTurn is the conversation's last turn: what was asked and its answer (false when it has no answer).
-func (s *Service) channelLastTurn(ctx context.Context, machine, session string) (string, string, bool) {
-	asked, answer, _, ok := s.channelLastTurnOf(ctx, machine, session)
-	return asked, answer, ok
 }
 
 // channelLastTurnOf is channelLastTurn with what tells this turn from another with the same words: its last item's ID

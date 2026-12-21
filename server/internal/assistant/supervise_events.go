@@ -502,6 +502,7 @@ func (s *Service) supervisedWorking(ctx context.Context, t Todo) {
 		}
 	}
 	if t.Supervision == nil || !taskapp.ShouldMarkSupervisionResumed(t.Supervision.State, len(t.Supervision.Reviews), t.Supervision.Waits != nil) {
+		s.roundStarted(ctx, t) // a first round gets no resumed mark: the turn ledger keeps its start instead
 		return
 	}
 	ownerWaitEnded, endedPendingReview := false, false

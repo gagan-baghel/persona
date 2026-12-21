@@ -29,6 +29,20 @@ func AgentState(sess proto.Session, seenAt time.Time) string {
 		return proto.StateUnread
 	case proto.StatusIdle:
 		return proto.StateIdle
+	case proto.StatusInterrupted:
+		// A restart is resumable, unlike an offline terminal. With no
+		// host state, keep the status-only row so older clients also
+		// infer the restart reason. Never erase an explicit unknown.
+		if sess.State == proto.StateNeedsYou {
+			return proto.StateNeedsYou
+		}
+		if sess.Starting || sess.State == proto.StateWorking || todoruntime.BackgroundRunning(sess) {
+			return proto.StateWorking
+		}
+		if sess.State != "" && sess.State != proto.StateOffline {
+			return proto.StateUnknown
+		}
+		return sess.State
 	case proto.StatusOffline:
 		return proto.StateOffline
 	}

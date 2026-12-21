@@ -890,6 +890,9 @@ class SpaceProWave40AssistantThreadsTest {
 
         coordinator.refresh(includeArchived = false, expectedHubGen = 1L)
         advanceUntilIdle()
+        // Wave 40 Opus P3 N1: conditional hub with legacy untrimmed/duplicate tags exposes raw expectedGroups for editable UI 1:1 parity.
+        assertTrue(state.value.assistantThreads.groupsEditable)
+        assertEquals(listOf("Work", "Reading"), state.value.assistantThreads.groups.map { it.tag })
         assertEquals(listOf(" Work ", "Work", "Reading"), state.value.assistantThreads.expectedGroups.map { it.tag })
 
         coordinator.createGroup("Deep", "purple", expectedHubGen = 1L)
@@ -927,6 +930,28 @@ class SpaceProWave40AssistantThreadsTest {
         advanceUntilIdle()
         assertNull(state.value.mainAssistantSessionId)
         assertEquals(SpatialAssistantThreadsNoticeKind.StartedNewMain, state.value.assistantThreads.feedbackKind)
+
+        // Wave 40 Opus P3 N2: refresh requested while a mutation is active is deferred and executes upon completion.
+        val deferredGate = CompletableDeferred<Unit>()
+        fakeApi.configGate = deferredGate
+        coordinator.createGroup("DeferredGrp", "blue", expectedHubGen = 1L)
+        assertTrue(state.value.assistantThreads.busy)
+        val callsBeforeDeferredRefresh = fakeApi.calls.size
+        coordinator.refresh(includeArchived = true, expectedHubGen = 1L)
+        assertEquals(callsBeforeDeferredRefresh, fakeApi.calls.size)
+        deferredGate.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(state.value.assistantThreads.busy)
+        assertTrue(fakeApi.calls.drop(callsBeforeDeferredRefresh).contains("archived"))
+
+        // Wave 40 Opus P3 N3 & N4: recovery refresh starts atomically and its failure preserves original mutation error banner.
+        fakeApi.nextError = ConversationGroupConflictException("stale group list")
+        fakeApi.nextConfigError = HubFailure(HubError.Server, "Network hiccup", status = 502, retryable = true)
+        coordinator.createGroup("ConflictGrp", "teal", expectedHubGen = 1L)
+        advanceUntilIdle()
+        assertEquals(SpatialAssistantThreadsErrorKind.Conflict, state.value.assistantThreads.feedbackErrorKind)
+        assertFalse(state.value.assistantThreads.loading)
+        assertFalse(state.value.assistantThreads.busy)
     }
 
     @Test

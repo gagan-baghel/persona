@@ -569,13 +569,209 @@ func (r *Runner) GetChatAs(ctx context.Context, identity, chatID string) (Chat, 
 			}
 			return Chat{}, classified
 		}
-		var chat Chat
-		if err := cli.DecodeData(out, &chat); err != nil {
+		var meta botChatMeta
+		if err := cli.DecodeData(out, &meta); err != nil {
 			return Chat{}, cliError(KindOther, errors.New("invalid chat JSON"))
 		}
+		if identity == "bot" {
+			switch classifyBotChatMeta(meta) {
+			case botChatMetaNotInChat:
+				return Chat{}, &Error{Kind: KindBotNotInChat}
+			case botChatMetaEmpty:
+				return Chat{}, cliError(KindOther, errors.New("incomplete chat JSON"))
+			}
+		}
+		chat := meta.Chat
 		chat.ChatID = chatID
 		return chat, nil
 	}, func(err error) bool { return identity == "bot" && KindOf(err) == KindBotNotInChat })
+}
+
+type botChatMeta struct {
+	Chat
+	Avatar                 string          `json:"avatar"`
+	I18nNames              json.RawMessage `json:"i18n_names"`
+	BotCount               json.RawMessage `json:"bot_count"`
+	UserCount              json.RawMessage `json:"user_count"`
+	AgentCount             json.RawMessage `json:"agent_count"`
+	AddMemberPermission    string          `json:"add_member_permission"`
+	MembershipApproval     string          `json:"membership_approval"`
+	ModerationPermission   string          `json:"moderation_permission"`
+	EditPermission         string          `json:"edit_permission"`
+	ShareCardPermission    string          `json:"share_card_permission"`
+	AtAllPermission        string          `json:"at_all_permission"`
+	GroupMessageType       string          `json:"group_message_type"`
+	HideMemberCountSetting string          `json:"hide_member_count_setting"`
+	TenantKey              string          `json:"tenant_key"`
+	ChatTag                string          `json:"chat_tag"`
+}
+
+type botChatMetaState uint8
+
+const (
+	botChatMetaValid botChatMetaState = iota
+	botChatMetaNotInChat
+	botChatMetaEmpty
+)
+
+// classifyBotChatMeta distinguishes genuine bot-in-chat metadata from Lark's
+// redacted 7-field stub (`ok: true` with empty chat_mode/chat_type/owner_id and
+// zeroed member counts) and explicit zero-bot group responses. Direct/P2P chats
+// (Bot DM) always stay valid so they are never falsely disabled even when count
+// fields are zero or omitted.
+func classifyBotChatMeta(meta botChatMeta) botChatMetaState {
+	chatMode := strings.ToLower(strings.TrimSpace(meta.ChatMode))
+	chatType := strings.ToLower(strings.TrimSpace(meta.ChatType))
+	if chatMode == "p2p" || chatMode == "direct" ||
+		chatType == "p2p" || chatType == "direct" ||
+		meta.IsGroup == ChatGroupFalse ||
+		strings.TrimSpace(meta.P2PTargetID) != "" ||
+		strings.TrimSpace(meta.P2PTargetType) != "" {
+		return botChatMetaValid
+	}
+
+	botCount, hasBotCount := parseOptionalCount(meta.BotCount)
+	userCount, hasUserCount := parseOptionalCount(meta.UserCount)
+	agentCount, hasAgentCount := parseOptionalCount(meta.AgentCount)
+
+	isGroup := chatMode == "group" || chatMode == "topic" ||
+		chatType == "group" || chatType == "topic" || chatType == "public" ||
+		meta.IsGroup == ChatGroupTrue
+	if isGroup && hasBotCount && botCount == 0 && !strings.EqualFold(strings.TrimSpace(meta.HideMemberCountSetting), "only_owner") {
+		return botChatMetaNotInChat
+	}
+
+	hasMemberMetadata := chatMode != "" ||
+		chatType != "" ||
+		meta.IsGroup != ChatGroupUnspecified ||
+		strings.TrimSpace(meta.OwnerID) != "" ||
+		strings.TrimSpace(meta.AddMemberPermission) != "" ||
+		strings.TrimSpace(meta.MembershipApproval) != "" ||
+		strings.TrimSpace(meta.ModerationPermission) != "" ||
+		strings.TrimSpace(meta.EditPermission) != "" ||
+		strings.TrimSpace(meta.ShareCardPermission) != "" ||
+		strings.TrimSpace(meta.AtAllPermission) != "" ||
+		strings.TrimSpace(meta.GroupMessageType) != "" ||
+		strings.TrimSpace(meta.HideMemberCountSetting) != "" ||
+		strings.TrimSpace(meta.TenantKey) != "" ||
+		strings.TrimSpace(meta.ChatTag) != ""
+	if hasMemberMetadata {
+		return botChatMetaValid
+	}
+	if hasBotCount && botCount == 0 {
+		return botChatMetaNotInChat
+	}
+	if (hasBotCount && botCount > 0) || (hasUserCount && userCount > 0) {
+		return botChatMetaValid
+	}
+	hasStubMarker := (hasUserCount && userCount == 0) ||
+		(hasAgentCount && agentCount == 0) ||
+		strings.TrimSpace(meta.ChatStatus) != "" ||
+		strings.TrimSpace(meta.Name) != "" ||
+		strings.TrimSpace(meta.Avatar) != "" ||
+		hasNonNullJSON(meta.I18nNames)
+	if hasStubMarker {
+		return botChatMetaNotInChat
+	}
+	return botChatMetaEmpty
+}
+
+func parseOptionalCount(raw json.RawMessage) (int, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0, false
+	}
+	var s string
+	if json.Unmarshal(trimmed, &s) == nil {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return 0, false
+		}
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 0 {
+			return 0, false
+		}
+		return n, true
+	}
+	var n int
+	if json.Unmarshal(trimmed, &n) == nil && n >= 0 {
+		return n, true
+	}
+	return 0, false
+}
+
+func hasNonNullJSON(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
+}
+
+// ChatBotOpenIDsAs reads the bot open_ids currently in an exact `oc_...` chat
+// via read-only `im chat.members bots --chat-id=<id> --as <identity>`.
+// It returns an error when the response omits items, reports has_more, or
+// contains an unparseable bot_id so callers never falsely conclude a bot is
+// absent from an incomplete payload.
+func (r *Runner) ChatBotOpenIDsAs(ctx context.Context, identity, chatID string) ([]string, error) {
+	if r == nil {
+		return nil, &Error{Kind: KindNotInstalled}
+	}
+	if identity != "bot" && identity != "user" {
+		return nil, ErrInvalidIdentity
+	}
+	if !strings.HasPrefix(chatID, "oc_") || len(chatID) < 4 || !ValidChatID(chatID) {
+		return nil, ErrInvalidChatID
+	}
+	profile, err := r.resolveProfile(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out, err := r.executeProfile(ctx, profile, []string{"im", "chat.members", "bots", "--chat-id=" + chatID}, outputJSON, identity, nil)
+	if err != nil {
+		return nil, err
+	}
+	trimmed := bytes.TrimSpace(out)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, cliError(KindOther, errors.New("invalid chat bots JSON"))
+	}
+	var env struct {
+		OK    *bool           `json:"ok"`
+		Code  json.RawMessage `json:"code"`
+		Error json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal(trimmed, &env); err != nil {
+		return nil, cliError(KindOther, errors.New("invalid chat bots JSON"))
+	}
+	code := cli.ErrorCode(env.Code)
+	if (env.OK != nil && !*env.OK) || (code != "" && code != "0") || cli.HasJSONError(env.Error) {
+		classified := classifyFailure(cli.Captured(trimmed, nil))
+		if classified == nil {
+			classified = cliError(KindOther, errors.New("chat bots query failed"))
+		}
+		if identity == "user" && signedOut(KindOf(classified)) {
+			r.invalidateAuth()
+		}
+		return nil, classified
+	}
+	var raw struct {
+		Items *[]struct {
+			BotID string `json:"bot_id"`
+		} `json:"items"`
+		HasMore bool `json:"has_more"`
+	}
+	if err := cli.DecodeData(trimmed, &raw); err != nil || raw.Items == nil {
+		return nil, cliError(KindOther, errors.New("invalid chat bots JSON"))
+	}
+	if raw.HasMore {
+		return nil, cliError(KindOther, errors.New("incomplete chat bots list"))
+	}
+	bots := make([]string, 0, len(*raw.Items))
+	for _, item := range *raw.Items {
+		id := strings.TrimSpace(item.BotID)
+		if !ValidOpenID(id) {
+			return nil, cliError(KindOther, errors.New("unverified chat bot id"))
+		}
+		bots = append(bots, id)
+	}
+	return bots, nil
 }
 
 const (

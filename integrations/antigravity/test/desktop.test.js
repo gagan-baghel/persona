@@ -7008,20 +7008,25 @@ test('desktop close R14 hardening: evidence ledger across hub_away/mixed-summary
     st.trajId = 'r14-empty-tail-preserve'
     st.trajStatus = 'CASCADE_RUN_STATUS_WAITING_FOR_USER'
     st.stepCount = 25
+    st.updated = new Date(Date.parse(st.updated) + 1000).toISOString()
     st.summaryWaits = null
     st.steps = s25
     nextAskHandler = () => new Promise(() => {})
     const askBefore = node.asked.length
+    // A refresh already reading the prior trajectory can deliver an old
+    // pair before the replacement pair. Capture distinct, still-live cards
+    // for this revision before injecting any truncated native pages.
+    const cancels = id => node.events.filter(e => e.event === 'interaction.cancel' && e.params?.id === id).length
+    const current = index => node.asked.slice(askBefore).findLast(c =>
+      c.tool_input?.command === `echo r14-keep-${index}` && !cancels(c.id))
     await runtime.listNow()
-    await waitUntil('cards 2 and 24 emitted', () => {
-      const slice = node.asked.slice(askBefore).map(c => JSON.stringify(c))
-      return slice.some(s => s.includes('r14-keep-2')) && slice.some(s => s.includes('r14-keep-24'))
-    })
-    const card2 = node.asked.slice(askBefore).find(c => JSON.stringify(c).includes('r14-keep-2'))
-    const card24 = node.asked.slice(askBefore).find(c => JSON.stringify(c).includes('r14-keep-24'))
-    const cancels2 = () => node.events.filter(e => e.event === 'interaction.cancel' && e.params?.id === card2.id).length
-    const cancels24 = () => node.events.filter(e => e.event === 'interaction.cancel' && e.params?.id === card24.id).length
-    const base2 = cancels2(), base24 = cancels24()
+    await waitUntil('cards 2 and 24 emitted for the new revision', () =>
+      node.last('runtime.sessions')?.sessions.some(s => s.session_id === sessionId &&
+        s.status === 'blocked' && s.updated_at === st.updated) && current(2) && current(24))
+    await runtime.listNow()
+    const card2 = current(2), card24 = current(24)
+    assert.ok(card2 && card24)
+    assert.notEqual(card2.id, card24.id)
 
     const cases = [
       ['empty_tail_repeated_0_1', off => (off === 9 ? { steps: [] } : { steps: s25.slice(0, 2) })],
@@ -7034,8 +7039,8 @@ test('desktop close R14 hardening: evidence ledger across hub_away/mixed-summary
         if (m === 'GetCascadeTrajectorySteps') return handler(Number(b?.stepOffset) || 0)
       }
       await runtime.listNow()
-      assert.equal(cancels2(), base2, `${name}: must NOT cancel live card 2`)
-      assert.equal(cancels24(), base24, `${name}: must NOT cancel live card 24`)
+      assert.equal(cancels(card2.id), 0, `${name}: must NOT cancel live card 2`)
+      assert.equal(cancels(card24.id), 0, `${name}: must NOT cancel live card 24`)
       const row = (node.last('runtime.sessions')?.sessions || []).find(s => s.session_id === sessionId)
       assert.equal(row?.status, 'blocked', `${name}: session must stay blocked while live cards survive`)
     }
@@ -7785,7 +7790,9 @@ test('desktop close R16 hardening: close-only evidence, reverse confirmAskLive r
         cardHistory.slice(n0).some(c => JSON.stringify(c).includes(cmd)) &&
         (node.last('runtime.sessions')?.sessions || []).some(s => s.session_id === sid1 && s.status === 'blocked' && s.updated_at === stA.updated))
       await runtime.listNow()
-      const cardId = cardHistory.slice(n0).find(c => JSON.stringify(c).includes(cmd)).id
+      // A list refresh can withdraw and reissue the same question. Force
+      // close must confirm the current card, not an earlier id for the command.
+      const cardId = cardHistory.slice(n0).findLast(c => JSON.stringify(c).includes(cmd)).id
       let getConvN = 0, entered, release
       const ready = new Promise(r => { entered = r })
       const gate = new Promise(r => { release = r })

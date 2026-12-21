@@ -1,5 +1,6 @@
 {
   "bundle_confirmation": "Dependencies or pack members changed and need confirmation together",
+  "moved_to_official": "Now provided by the official extension market",
   "busy_extension": "The extension is in use",
   "busy_assistant": "The assistant is working",
   "no_package": "No package for this Persona server ({platform})",

@@ -1183,7 +1183,9 @@ export interface TodoMergeTrainResponse {
 
 /** Fetch read-only same-repo merge-train queue positions; only call when todos_v2 === true (#16433). */
 export async function fetchTodoMergeTrain(signal?: AbortSignal): Promise<TodoMergeTrainResponse> {
-  const res = await api<TodoMergeTrainResponse>("/todos/mergetrain", {
+  // W2-S5c: the task-workspace module twin is byte-equal to the legacy projection (locked by
+  // modules_task_workspace_orchestration_test.go); strict pre-handler-only fallback for N-1 hubs.
+  const res = await apiTaskTwin<TodoMergeTrainResponse>("/modules/task-workspace/mergetrain", "/todos/mergetrain", {
     headers: currentHeaders(),
     signal,
   });
@@ -1229,7 +1231,10 @@ export async function confirmTodoCreate(result: TodoCreateResponse, images: Todo
     const matches = stored.length === images.length && images.every((wanted) => stored.some((image) => image.id === wanted.id && image.mime === wanted.mime));
     if (!matches) {
       try {
-        await api(`/todos/${enc(todo.id)}`, { ...request, method: "DELETE" });
+        // W2-S5c: the image-less row is rolled back through the canonical /tasks delete twin first. The request's
+        // manager/auth-context options are reused unchanged; only a pre-handler route absence replays at /todos.
+        const encoded = enc(todo.id);
+        await apiTaskTwin(`/tasks/${encoded}`, `/todos/${encoded}`, { ...request, method: "DELETE" });
       } catch {
         throw new Error(t("lib-todos.images_cleanup_failed"));
       }

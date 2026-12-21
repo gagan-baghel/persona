@@ -1,5 +1,6 @@
 {
   "bundle_confirmation": "依赖或合集成员有变化，需要一起确认",
+  "moved_to_official": "已改由官方扩展市场提供",
   "busy_extension": "扩展正在用",
   "busy_assistant": "助手正在工作",
   "no_package": "没有这台 Persona 服务器（{platform}）能用的包",

@@ -14,10 +14,10 @@ import (
 	"testing"
 )
 
-// The node root package's cursoracp, t3codebridge (W10-1e0 pilot), agy, claude, larkgate, host (W10-1e1) and
-// runtime, extgate (W10-1e2) test clusters carry opt-in shard tags while the package is being split (Refs #33387),
-// mirroring the assistant shards (#22546, #22704) and docs/operations/testing.md "Shard tags for the node root
-// package's tests": a test file of one cluster starts with
+// The node root package's cursoracp, t3codebridge (W10-1e0 pilot), agy, claude, larkgate, host (W10-1e1),
+// runtime, extgate (W10-1e2) and assistant (W10-1e3) test clusters carry opt-in shard tags while the package is
+// being split (Refs #33387), mirroring the assistant shards (#22546, #22704) and docs/operations/testing.md
+// "Shard tags for the node root package's tests": a test file of one cluster starts with
 // `//go:build !node_shard || node_<cluster>`, so a default build compiles every file and
 // `-tags node_shard,node_<cluster>` compiles the untagged files and that cluster's tests only. Helpers that tests
 // outside a cluster also use live in testkit_node_shard_test.go, which every shard compiles: it carries no shard tag
@@ -26,6 +26,9 @@ var nodeShardClusters = []string{
 	"cursoracp", "t3codebridge", // W10-1e0 pilot
 	"agy", "claude", "larkgate", "host", // W10-1e1 re-integrated C-class clusters
 	"runtime", "extgate", // W10-1e2 re-integrated C-class clusters
+	"assistant",           // W10-1e3 assistant*/guest* cluster
+	"session", "launcher", // W10-1e4 session*/sessions*/task*/inbox* and launcher*/launchers*/usagewindows*/engine* clusters
+	"codex", // W10-1e5 codex* cluster
 }
 
 var (

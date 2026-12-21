@@ -1002,6 +1002,8 @@ private fun GroupsTabBody(
     var newGroupName by remember(hubGen) { mutableStateOf("") }
     var pickedNewColor by remember(hubGen) { mutableStateOf<String?>(null) }
 
+    val displayGroups = if (threadsState.groupsEditable) threadsState.expectedGroups else threadsState.groups
+
     LaunchedEffect(threadsState.feedbackNonce, threadsState.feedbackKind) {
         if (threadsState.feedbackKind == SpatialAssistantThreadsNoticeKind.GroupCreated) {
             newGroupName = ""
@@ -1009,8 +1011,8 @@ private fun GroupsTabBody(
         }
     }
 
-    LaunchedEffect(threadsState.groups) {
-        val tags = threadsState.groups.mapTo(HashSet()) { it.tag }
+    LaunchedEffect(displayGroups) {
+        val tags = displayGroups.mapTo(HashSet()) { it.tag }
         if (renamingTag != null && renamingTag !in tags) {
             renamingTag = null
             renameDraft = ""
@@ -1019,7 +1021,7 @@ private fun GroupsTabBody(
         if (confirmingRemoveTag != null && confirmingRemoveTag !in tags) confirmingRemoveTag = null
     }
 
-    if (!threadsState.groupsSupported && threadsState.groups.isEmpty()) {
+    if (!threadsState.groupsSupported && displayGroups.isEmpty()) {
         Text(
             text = stringResource(R.string.spacepro_assistant_threads_groups_unsupported),
             style = spatialMetaStyle(),
@@ -1032,15 +1034,15 @@ private fun GroupsTabBody(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
     ) {
-        if (threadsState.groups.isEmpty()) {
+        if (displayGroups.isEmpty()) {
             Text(
                 text = stringResource(R.string.spacepro_assistant_threads_groups_empty),
                 style = spatialMetaStyle(),
                 color = PicoTheme.colorScheme.labelSecondary,
             )
         } else {
-            threadsState.groups.forEachIndexed { idx, group ->
-                val count = groupCounts[group.tag] ?: 0
+            displayGroups.forEachIndexed { idx, group ->
+                val count = groupCounts[group.tag.trim()] ?: groupCounts[group.tag] ?: 0
                 val isRenaming = renamingTag == group.tag
                 val isRecoloring = recoloringTag == group.tag
                 val isConfirmingRemove = confirmingRemoveTag == group.tag
@@ -1166,7 +1168,7 @@ private fun GroupsTabBody(
                                 }
                                 Button(
                                     onClick = { actions.onReorderGroup(group.tag, +1, hubGen) },
-                                    enabled = !controlsBusy && idx < threadsState.groups.lastIndex,
+                                    enabled = !controlsBusy && idx < displayGroups.lastIndex,
                                     size = ButtonDefaults.Regular,
                                     modifier = Modifier.spatialHitTarget(),
                                     colors = ButtonDefaults.buttonColors(
@@ -1259,8 +1261,8 @@ private fun GroupsTabBody(
         }
 
         if (threadsState.groupsEditable) {
-            val effectiveNewColor = pickedNewColor ?: nextConversationGroupColor(threadsState.groups)
-            val canAddMore = threadsState.groups.size < CONVERSATION_GROUPS_MAX
+            val effectiveNewColor = pickedNewColor ?: nextConversationGroupColor(displayGroups)
+            val canAddMore = displayGroups.size < CONVERSATION_GROUPS_MAX
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

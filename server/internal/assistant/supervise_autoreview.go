@@ -225,7 +225,7 @@ func (s *Service) autoReviewBegin(ctx context.Context, t Todo, work time.Time, r
 	}
 	s.holdDoneReportForAutoReview(t.ID, run.DeadlineAt)
 	s.logf("task %s: review %s begins on %s", t.ID, run.ID, run.MachineID)
-	go s.runAutoReview(context.WithoutCancel(ctx), t.ID, run)
+	s.tasks.turns.judging.Go(context.WithoutCancel(ctx), "", func(ctx context.Context) { s.runAutoReview(ctx, t.ID, run) }) // ended by the stop (stopTasks)
 	return true, ""
 }
 
@@ -609,7 +609,7 @@ func (s *Service) endAutoReview(ctx context.Context, todoID, id string, e review
 	}
 	actualModel, endWarn := codereview.CleanModelID(e.model), false
 	if ar := cur.Supervision.AutoReview; ar != nil && e.cancelled == "" {
-		sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		sctx, scancel := s.tasks.turns.judging.Detach(ctx, 3*time.Second)
 		if _, done := coord.FlightResult(id); actualModel == "" && ar.SessionID != "" && (!ar.DedupJoined || !done) {
 			if c, ok := s.session(sctx, ar.MachineID, ar.SessionID); ok {
 				actualModel = codereview.CleanModelID(c.Model)
@@ -736,7 +736,7 @@ func (s *Service) sendAutoReviewRework(ctx context.Context, t Todo, worker proto
 			v.AutoReview.ID == run.ID && v.AutoReview.State == autoBlocking
 	}
 	work, _ := time.Parse(time.RFC3339Nano, run.Work)
-	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
+	sctx, cancel := s.tasks.turns.judging.Detach(ctx, 90*time.Second)
 	defer cancel()
 	var skip string
 	_, err := s.sendTaskInputTo(sctx, t, worker, text, false, nil, func(ctx context.Context) error {

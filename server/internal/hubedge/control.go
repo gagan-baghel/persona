@@ -221,7 +221,7 @@ func Unhold(control string) (Msg, error) {
 
 // SwitchSlot activates the registered standby with the given name.
 func SwitchSlot(control, targetSlot string, within time.Duration, progress func(string)) (Msg, error) {
-	return command(control, Msg{T: MsgSwitch, TargetSlot: targetSlot, Kind: KindDeploy, Idle: true}, within, progress)
+	return command(control, Msg{T: MsgSwitch, TargetSlot: targetSlot, Kind: KindDeploy}, within, progress)
 }
 
 // Switch reports progress until completion or timeout. An admitted switch outlives its caller.
@@ -231,7 +231,7 @@ func Switch(control, binary, prev string, within time.Duration, progress func(ph
 
 // SwitchDeploy reports progress until completion or timeout, forwarding allowClientIncompat to Edge deploy admission.
 func SwitchDeploy(control, binary, prev string, allowClientIncompat bool, within time.Duration, progress func(phase string)) (Msg, error) {
-	return command(control, Msg{T: MsgSwitch, Binary: binary, Prev: prev, Kind: KindDeploy, Idle: true, AllowClientIncompat: allowClientIncompat}, within, progress)
+	return command(control, Msg{T: MsgSwitch, Binary: binary, Prev: prev, Kind: KindDeploy, AllowClientIncompat: allowClientIncompat}, within, progress)
 }
 
 func command(control string, m Msg, within time.Duration, progress func(string)) (Msg, error) {

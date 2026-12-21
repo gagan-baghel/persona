@@ -3274,7 +3274,8 @@ func (b *cursorACPBridge) checkIdle(ctx context.Context) bool {
 		list = append(list, s)
 	}
 	b.mu.Unlock()
-	own := map[string]bool{}
+	// Every disk-backed session must be accounted for by the fresh directory read.
+	known := map[string]bool{}
 	for _, s := range list {
 		if ctx.Err() != nil || !s.opMu.TryLock() {
 			return false
@@ -3282,8 +3283,8 @@ func (b *cursorACPBridge) checkIdle(ctx context.Context) bool {
 		s.mu.Lock()
 		ok := !s.loading && !s.stopping && !s.busy && s.turnDone == nil && s.activeAsks == 0 && len(s.pendingPerms) == 0 && len(s.queued) == 0 &&
 			!proto.BlocksPlannedSwitch(proto.Session{SessionID: s.id, Status: s.status})
-		if s.storeDB != "" && s.proc != nil && s.proc.Alive() {
-			own[filepath.Clean(s.storeDB)] = true
+		if s.storeDB != "" {
+			known[filepath.Clean(s.storeDB)] = s.proc != nil && s.proc.Alive()
 		}
 		if s.externalOpenPID != 0 {
 			ok = false
@@ -3297,7 +3298,7 @@ func (b *cursorACPBridge) checkIdle(ctx context.Context) bool {
 	root := cursorACPSessionsRoot(b.home)
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return os.IsNotExist(err) && len(own) == 0
+		return ctx.Err() == nil && os.IsNotExist(err) && len(known) == 0
 	}
 	var files []string
 	for _, e := range entries {
@@ -3311,9 +3312,10 @@ func (b *cursorACPBridge) checkIdle(ctx context.Context) bool {
 		if st, err := os.Stat(db); err != nil || !st.Mode().IsRegular() {
 			return false
 		}
-		if !own[db] {
+		if !known[db] {
 			files = append(files, db)
 		}
+		delete(known, db)
 	}
-	return len(files) == 0 || cursorStoresQuiet(ctx, files)
+	return ctx.Err() == nil && len(known) == 0 && (len(files) == 0 || cursorStoresQuiet(ctx, files))
 }

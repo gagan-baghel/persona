@@ -1,5 +1,6 @@
 {
   "bundle_confirmation": "依存関係またはパックのメンバーが変わったため、まとめて確認してください",
+  "moved_to_official": "公式の拡張機能マーケットから提供されるようになりました",
   "busy_extension": "拡張機能が使用中です",
   "busy_assistant": "アシスタントが作業中です",
   "no_package": "この Persona サーバー（{platform}）で使えるパッケージがありません",

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -935,6 +936,8 @@ type UpdatePorts interface {
 	TakeModesInput(id string) func()
 	DriveModes(id string) func()
 	TuiSetMode(ctx context.Context, id, pane, mode string) (changed bool, err error)
+	ModesOf(id string) (mode, effort string)
+	PreservePlanThen(id, prevMode, newMode string)
 	FollowResumeMode(id, mode string)
 	QueuedModelInputReady(ctx context.Context, id, pane string, queued any) error
 	OutsideStatus(id string) (status string, ok bool)
@@ -1024,7 +1027,12 @@ func UpdateModes(ctx context.Context, id, mode, effort string, pending, changed 
 			p.LockProcSettings(proc)
 			defer p.UnlockProcSettings(proc)
 			effortRestart := p.ProcEffortRestart(proc, effort) // an interactive process's effort (assistant_tui.go)
+			prevMode := ""
+			if mode == proto.ModePlan {
+				prevMode, _ = p.ModesOf(id)
+			}
 			if effortRestart && !p.ProcNeedsRestart(proc, mode) {
+				p.PreservePlanThen(id, prevMode, mode)
 				p.NoteModes(id, mode, effort)
 				p.PersistModesWithModelEffort(id, "", mode, effort, true)
 				p.StopIdleForModeRestart(id, proc)
@@ -1035,6 +1043,7 @@ func UpdateModes(ctx context.Context, id, mode, effort string, pending, changed 
 			if p.ProcNeedsRestart(proc, mode) {
 				// bypassPermissions requires a new process, as does any mode for interactive Claude Code. Record the
 				// choice while holding the same lock as ordinary changes, so an older ACK cannot overwrite it.
+				p.PreservePlanThen(id, prevMode, mode)
 				p.NoteModes(id, mode, "")
 				p.PersistModes(id, mode, "", true)
 				tui := p.ProcTuiOnly(proc)
@@ -1048,6 +1057,7 @@ func UpdateModes(ctx context.Context, id, mode, effort string, pending, changed 
 				}
 				mode = "" // Keep the active turn; the next idle message restarts it in bypass mode.
 			}
+			p.PreservePlanThen(id, prevMode, mode)
 			if err := p.ApplyAssistantModes(ctx, proc, mode, effort); err != nil {
 				return err
 			}
@@ -1055,6 +1065,10 @@ func UpdateModes(ctx context.Context, id, mode, effort string, pending, changed 
 			return nil
 		}
 		requestedMode := mode
+		prevMode := ""
+		if mode == proto.ModePlan {
+			prevMode, _ = p.ModesOf(id)
+		}
 		autoDegraded := false
 		if p.RuntimeAssistant(id) || (isGuest && (p.RuntimeSessionID(id) || p.OwnerOf(id) != nil)) {
 			h, label := p.Belongs(id)
@@ -1164,6 +1178,7 @@ func UpdateModes(ctx context.Context, id, mode, effort string, pending, changed 
 				}
 			}
 		}
+		p.PreservePlanThen(id, prevMode, mode)
 		p.NoteModes(id, mode, effort)
 		p.PersistModesWithModelEffort(id, "", mode, effort, true)
 		if autoDegraded {
@@ -1302,6 +1317,10 @@ func UpdateModes(ctx context.Context, id, mode, effort string, pending, changed 
 		}
 	}
 	if mode != "" {
+		prevMode := ""
+		if mode == proto.ModePlan {
+			prevMode, _ = p.ModesOf(id)
+		}
 		stopDriving := p.DriveModes(id)
 		modeChanged, err := p.TuiSetMode(ctx, id, pane, mode)
 		stopDriving()
@@ -1311,6 +1330,7 @@ func UpdateModes(ctx context.Context, id, mode, effort string, pending, changed 
 			}
 			return err
 		}
+		p.PreservePlanThen(id, prevMode, mode)
 		p.NoteModes(id, mode, "")
 		p.FollowResumeMode(id, mode) // a herdr restore resumes it in the owner's pick (#18250)
 		if modeChanged {
@@ -1348,4 +1368,65 @@ func UpdateModes(ctx context.Context, id, mode, effort string, pending, changed 
 		p.NotifySessions()
 	}
 	return nil
+}
+
+// PlanWatchPort supplies the node operations planAfterTerminal needs while watching a terminal plan dialog.
+type PlanWatchPort interface {
+	PaneFor(ctx context.Context, id string) (string, error)
+	ReadPane(ctx context.Context, pane string) (string, error)
+	TuiSetMode(ctx context.Context, id, pane, mode string) (bool, error)
+	NoteModes(id, mode, effort string)
+	NotifySessions()
+}
+
+// WatchPlanAfterTerminal polls the TUI footer while a plan card is open: when the terminal decides the plan
+// it calls decidedHere once and moves the session to want if the terminal picked another mode.
+func WatchPlanAfterTerminal(watchDur, every, setDur time.Duration, id, shortID, want string, decidedHere func(), p PlanWatchPort) (stop func()) {
+	ctx, cancel := context.WithTimeout(context.Background(), watchDur)
+	go func() {
+		defer cancel()
+		t := time.NewTicker(every)
+		defer t.Stop()
+		told := false
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+			pane, err := p.PaneFor(ctx, id)
+			if err != nil {
+				return
+			}
+			screenText, err := p.ReadPane(ctx, pane)
+			if err != nil {
+				return
+			}
+			cur := TuiMode(screenText)
+			if cur == "" {
+				continue
+			}
+			if !told && decidedHere != nil {
+				told = true
+				decidedHere()
+			}
+			switch {
+			case cur == proto.ModePlan, want == "", cur == want:
+				return
+			default:
+				sctx, done := context.WithTimeout(context.Background(), setDur)
+				_, err := p.TuiSetMode(sctx, id, pane, want)
+				done()
+				if err != nil {
+					log.Printf("plan %s: approved in the terminal in %s, could not move to %s: %v", shortID, cur, want, err)
+					return
+				}
+				p.NoteModes(id, want, "")
+				p.NotifySessions()
+				log.Printf("plan %s: approved in the terminal in %s, moved to %s as its start said", shortID, cur, want)
+				return
+			}
+		}
+	}()
+	return cancel
 }

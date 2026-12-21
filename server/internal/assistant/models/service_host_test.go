@@ -52,6 +52,9 @@ import (
 // needs panics instead of answering a guess, and whoever moves the next test adds it here the same way.
 type serviceHostStub struct{ Host }
 
+// PhysicalDeviceLayer is absent from this lightweight test host.
+func (serviceHostStub) PhysicalDeviceLayer() DeviceLayer { return nil }
+
 type serviceHost struct {
 	serviceHostStub
 	*platformtest.FakeBase
@@ -1210,11 +1213,12 @@ type viaDevs struct {
 	saw   proto.ModelHTTPParams
 }
 
-func (d *viaDevs) getErr() error                { d.viaMu.Lock(); defer d.viaMu.Unlock(); return d.err }
-func (d *viaDevs) Has(id string) bool           { return id == "server" }
-func (d *viaDevs) Canonical(id string) string   { return id }
-func (d *viaDevs) List() []devices.Summary      { return nil }
-func (d *viaDevs) ConnectedAt(string) time.Time { return time.Time{} }
+func (d *viaDevs) getErr() error                          { d.viaMu.Lock(); defer d.viaMu.Unlock(); return d.err }
+func (d *viaDevs) Has(id string) bool                     { return id == "server" }
+func (d *viaDevs) Canonical(id string) string             { return id }
+func (d *viaDevs) List() []devices.Summary                { return nil }
+func (d *viaDevs) Summary(string) (devices.Summary, bool) { return devices.Summary{}, false }
+func (d *viaDevs) ConnectedAt(string) time.Time           { return time.Time{} }
 func (d *viaDevs) CallNode(ctx context.Context, id, method string, params json.RawMessage) (json.RawMessage, error) {
 	d.calls.Add(1)
 	if method != proto.MethodModelHTTP || id != "server" {

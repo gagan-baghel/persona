@@ -18,6 +18,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/hooks/hookwire"
+	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -290,7 +291,7 @@ func (n *Node) askCCPluginPermission(ctx context.Context, claude claudeProc, in 
 			Plan string `json:"plan"`
 		}
 		_ = json.Unmarshal(in.ToolInput, &p)
-		ix.Kind, ix.Plan, ix.PlanThen = proto.IxPlan, p.Plan, n.planThen(sid)
+		ix.Kind, ix.Plan, ix.PlanThen = proto.IxPlan, p.Plan, n.exitPlanThen(sid)
 		ctx, answered, stop := n.decided.Watch(ctx, in)
 		defer stop()
 		if n.decided.Grace(ctx, answered) {
@@ -314,7 +315,7 @@ func (n *Node) askCCPluginPermission(ctx context.Context, claude claudeProc, in 
 			}
 			return map[string]any{"behavior": "deny", "message": msg}, false
 		}
-		mode := cmp.Or(proto.PlanAfterMode(ix.PlanThen), res.Mode, proto.ModeBypass)
+		mode := secgate.ResolvedPlanAfterMode(ix.PlanThen, res.Mode, proto.ModeBypass, n.isDispatchReadonly(sid))
 		if desktopEntrypoint(claude.Entrypoint) {
 			mode = desktopStartMode(mode) // Desktop drops bypassPermissions, including a saved plan_then choice.
 		}

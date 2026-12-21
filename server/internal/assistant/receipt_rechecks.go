@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
@@ -26,7 +27,7 @@ func (s *Service) scheduleReconnectEndRecheck(ctx context.Context, machine, todo
 	}
 	persisted := false
 	if w.Receipt.TodoID != "" && s.store() != nil {
-		pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		pctx, cancel := s.tasks.turns.judging.Detach(ctx, 5*time.Second) // a stopped service persists none (stopTasks)
 		selected, arm, err := s.schedule().PersistReceiptRecheck(pctx, w)
 		cancel()
 		if err != nil {
@@ -208,7 +209,7 @@ func (s *Service) afterReceiptRecheck(d time.Duration, fn func(context.Context))
 		if stopped {
 			return
 		}
-		ctx, cancel := context.WithCancel(s.runCtx())
+		ctx, cancel := s.tasks.turns.judging.Ctx(s.runCtx()) // ended at once by stopTasks: no write after it
 		defer cancel()
 		stop := context.AfterFunc(recheckCtx, cancel)
 		defer stop()
@@ -218,7 +219,30 @@ func (s *Service) afterReceiptRecheck(d time.Duration, fn func(context.Context))
 	s.tasks.mu.Unlock()
 }
 
+// stopReceiptRechecks stops the receipt rechecks and the settle timers for good (stopTaskTimers) and waits for those
+// under way.
 func (s *Service) stopReceiptRechecks() {
+	stopTaskTimers(s)
+	waitTaskTimers(s)
+	s.supervise.reportLines.Stop() // the paced summaries waiting for their window (report_line.go)
+}
+
+// waitTaskTimers waits for the receipt rechecks and settle timers under way once stopTaskTimers disarmed them: none
+// is armed after that, so no wait misses one. Before it (a Run's own end) it waits for none: the drain of Run and of
+// Close alike (drainInflight).
+func waitTaskTimers(s *Service) {
+	s.tasks.mu.Lock()
+	stopped := s.tasks.recheckStopped
+	s.tasks.mu.Unlock()
+	if stopped {
+		s.tasks.recheckWG.Wait()
+		s.tasks.settle.Wait() // none before stopTaskSettleTimers disarmed them (taskapp.SettleTimers.Wait)
+	}
+}
+
+// stopTaskTimers stops the receipt rechecks and the settle timers for good, waiting for none: none fires after it,
+// and those under way see their contexts end (stopTasks).
+func stopTaskTimers(s *Service) {
 	s.tasks.mu.Lock()
 	s.tasks.recheckStopped = true
 	cancel := s.tasks.recheckCancel
@@ -232,9 +256,7 @@ func (s *Service) stopReceiptRechecks() {
 	if cancel != nil {
 		cancel()
 	}
-	s.tasks.recheckWG.Wait()
 	s.stopTaskSettleTimers()
-	s.supervise.reportLines.Stop() // the paced summaries waiting for their window (report_line.go)
 }
 
 func (s *Service) runReceiptRecheck(ctx context.Context, w schedule.DelayedWait, persisted bool) {
@@ -269,7 +291,7 @@ func (s *Service) runReceiptRecheck(ctx context.Context, w schedule.DelayedWait,
 		return
 	}
 	if !current {
-		s.completeReceiptRecheck(claimed, token)
+		s.completeReceiptRecheck(ctx, claimed, token)
 		return
 	}
 	if claimed.Receipt.ReconnectConfirm {
@@ -282,7 +304,7 @@ func (s *Service) runReceiptRecheck(ctx context.Context, w schedule.DelayedWait,
 			s.retryClaimedReceiptRecheckAfter(ctx, claimed, token, delay)
 			return
 		}
-		s.completeReceiptRecheck(claimed, token)
+		s.completeReceiptRecheck(ctx, claimed, token)
 		return
 	}
 	outcome, unreachable := s.taskTurnEndedOutcome(ctx, claimed.Receipt.MachineID, claimed.Receipt.SessionID)
@@ -293,7 +315,7 @@ func (s *Service) runReceiptRecheck(ctx context.Context, w schedule.DelayedWait,
 		s.retryClaimedReceiptRecheck(ctx, claimed, token)
 		return
 	}
-	s.completeReceiptRecheck(claimed, token)
+	s.completeReceiptRecheck(ctx, claimed, token)
 }
 
 func (s *Service) receiptRecheckCurrent(ctx context.Context, w schedule.DelayedWait) (bool, error) {
@@ -369,8 +391,11 @@ func (s *Service) retryClaimedReceiptRecheckAfter(ctx context.Context, w schedul
 	}
 }
 
-func (s *Service) completeReceiptRecheck(w schedule.DelayedWait, token string) {
-	if err := s.schedule().CompleteDelayedWait(context.Background(), w.ID, token); err != nil {
+// completeReceiptRecheck writes through the gate of task supervision's writes, on the recheck's context: stopped for
+// good, the claim is left to the next service's recovery.
+func (s *Service) completeReceiptRecheck(ctx context.Context, w schedule.DelayedWait, token string) {
+	err := s.tasks.turns.judging.Write(ctx, func(ctx context.Context) error { return s.schedule().CompleteDelayedWait(ctx, w.ID, token) })
+	if err != nil && !errors.Is(err, roundbind.ErrStopped) {
 		s.logf("finish receipt recheck %s: %v", w.ID, err)
 	}
 }

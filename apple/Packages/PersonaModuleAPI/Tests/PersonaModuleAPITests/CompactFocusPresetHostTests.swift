@@ -113,6 +113,56 @@ import Testing
         #expect(reader.projection?.limit == 4)
     }
 
+    @Test(arguments: AppleUIPlacementScope.allCases)
+    func compactFocusClearsShadowingNarrowBackgroundOverrideAndUndoes(scope: AppleUIPlacementScope) async throws {
+        let clientScope = UIPlacementScope(scope.rawValue)
+        let recommendation = UIPlacementRecommendation(digest: "digest-p1", baseline: recommendationBaseline,
+                                                       presets: [compactFocus])
+        var initial = layout(backgroundVisibility: .hidden)
+        initial.overrides = [
+            UIPlacementBucket(scope: clientScope, regionId: process,
+                              entries: [UIPlacementEntry(id: background, visibility: .pinned)])
+        ]
+        var patches: [UIPlacementPatch] = []
+        let reader = AppleShellPlacements.makeReader(for: scope)
+        await reader.hello(hello, write: { patch in
+            patches.append(patch)
+            if patch.operations.first?.op == "undo_grouped_adoption" {
+                var restored = initial
+                restored.revision = UIPlacementRevision("rev-3")
+                return try JSON.encoder.encode(UIPlacementReceipt(layout: restored))
+            }
+            let applied = applying(patch, to: initial, revision: "rev-2")
+            let undo = UIPlacementProtectedUndo(revision: UIPlacementRevision("rev-2"),
+                                                scopes: [global, clientScope], presetId: .compactFocus)
+            return try JSON.encoder.encode(UIPlacementReceipt(layout: applied, protectedUndo: undo))
+        }) {
+            try JSON.encoder.encode(State(layout: initial, recommendation: recommendation))
+        }?.value
+
+        let processRegion = MessageProcessBlock.regionID
+        #expect(MessageProcessLayout(reader.projection(in: processRegion), on: scope).foldsBackgroundActivity == false)
+        let plan = reader.planPresetApply()
+        #expect(plan.available)
+        #expect(plan.operations.contains(.setVisibility(UIPlacementSetVisibility(
+            target: UIPlacementTarget(scope: global, regionId: process, id: background), visibility: .hidden))))
+        #expect(plan.operations.contains(.clearOverride(UIPlacementClearOverride(
+            target: UIPlacementTarget(scope: clientScope, regionId: process, id: background), leaf: .visibility))))
+
+        #expect(await reader.applyPreset() == .applied)
+        #expect(patches.count == 1)
+        #expect(patches.first?.presetId == .compactFocus)
+        #expect(patches.first?.operations == plan.operations)
+        #expect(reader.protectedUndo?.presetId == .compactFocus)
+        #expect(MessageProcessLayout(reader.projection(in: processRegion), on: scope).foldsBackgroundActivity == true)
+
+        #expect(await reader.undoProtectedChange() == .restored)
+        #expect(patches.count == 2)
+        #expect(patches.last?.presetId == nil)
+        #expect(reader.protectedUndo == nil)
+        #expect(MessageProcessLayout(reader.projection(in: processRegion), on: scope).foldsBackgroundActivity == false)
+    }
+
     private var hello: UIPlacementHello {
         UIPlacementHello(features: [UIPlacementHello.feature], owner: owner)
     }
@@ -229,6 +279,22 @@ import Testing
             case .setLimit(let change):
                 upsert(&result.overrides, scope: change.target.scope, regionId: change.target.regionId) { bucket in
                     bucket.limit = change.limit
+                }
+            case .clearOverride(let change):
+                guard let entryId = change.target.id, change.leaf == .visibility else {
+                    Issue.record("Unexpected clear_override target")
+                    continue
+                }
+                if let index = result.overrides.firstIndex(where: {
+                    $0.scope == change.target.scope && $0.regionId == change.target.regionId
+                }) {
+                    var bucket = result.overrides[index]
+                    var entries = bucket.entries ?? []
+                    if let entryIndex = entries.firstIndex(where: { $0.id == entryId }) {
+                        entries[entryIndex].visibility = nil
+                    }
+                    bucket.entries = entries
+                    result.overrides[index] = bucket
                 }
             default:
                 Issue.record("Unexpected preset operation: \(op.op)")

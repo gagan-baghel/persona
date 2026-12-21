@@ -20,9 +20,13 @@ func TestT3IdleChecksUnfilteredPagesAndHeldQueue(t *testing.T) {
 	for _, tc := range []struct {
 		status                string
 		queue, partial, quiet bool
+		background            string
 	}{
-		{"completed", false, false, true}, {"running", false, false, false}, {"future", false, false, false},
-		{"completed", true, false, false}, {"idle", false, true, false},
+		{status: "completed", quiet: true},
+		{status: "completed", background: "held"},
+		{status: "completed", background: "unknown"},
+		{status: "completed", background: "null"},
+		{status: "running"}, {status: "future"}, {status: "completed", queue: true}, {status: "idle", partial: true},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var req struct {
@@ -42,7 +46,17 @@ func TestT3IdleChecksUnfilteredPagesAndHeldQueue(t *testing.T) {
 				if req.Params.Args["includeSubagents"] != true {
 					t.Error("subagents excluded")
 				}
-				data["threads"] = []any{map[string]any{"threadId": "s", "status": tc.status}}
+				thread := map[string]any{"threadId": "s", "status": tc.status}
+				switch tc.background {
+				case "held":
+					thread["pendingBackgroundTasks"] = []any{map[string]any{"taskId": "held"}}
+				case "null":
+					thread["pendingBackgroundTasks"] = nil
+				case "unknown": // An older server supplied no task inventory.
+				default:
+					thread["pendingBackgroundTasks"] = []any{}
+				}
+				data["threads"] = []any{thread}
 				if tc.partial {
 					data["nextCursor"] = 0
 				}

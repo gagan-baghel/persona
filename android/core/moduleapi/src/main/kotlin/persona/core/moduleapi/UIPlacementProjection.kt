@@ -38,7 +38,8 @@ enum class UIPlacementFormFactor(form: String) {
     Compact("compact"),
     Regular("regular");
 
-    internal val clientScope = UIPlacementScope("$AndroidHost:$form")
+    /** The narrowest client scope this form factor writes to (`android:compact` / `android:regular`). */
+    val clientScope = UIPlacementScope("$AndroidHost:$form")
     internal val layers = listOf(UIPlacementScope("global"), UIPlacementScope(form), clientScope)
 }
 

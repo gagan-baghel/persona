@@ -3172,6 +3172,16 @@ func (c *Component) stateWithoutManagerCards(machine, id string) (state string, 
 	if n, only := c.host.ManagerCardsOf(machine, id); !only || n != d.PendingInteractions {
 		return "", false
 	}
+	if d.Status == proto.StatusInterrupted {
+		// A manager card may be the only source of needs_you. Check the
+		// underlying row before removing that projection on our copy.
+		raw, found := c.host.NodeSession(machine, id)
+		if d.State != proto.StateNeedsYou || !found || raw.Status != d.Status || raw.State != "" ||
+			proto.BlocksPlannedSwitch(raw) || logicalrow.HasPendingInput(&raw) {
+			return "", false
+		}
+		d.State = ""
+	}
 	d.PendingInteractions = 0
 	d.State, _ = c.host.StateWithBackground(c.host.AgentState(d, d.SeenAt), d)
 	return logicalrow.DeliveryState(&d), true

@@ -77,6 +77,8 @@ class ServerSettingsActions(
     val onUpdateQuietHoursDraft: (draft: QuietHoursDraft?, expectedHubGen: Long) -> Unit = { _, _ -> },
     val onUpdateNotificationPrefs: (input: Boolean?, done: DoneNotification?, expectedHubGen: Long) -> Unit,
     val assistantThreads: AssistantThreadsActions? = null,
+    val assistantRoutines: AssistantRoutinesActions? = null,
+    val assistantModels: AssistantModelsActions? = null,
 )
 
 /**
@@ -101,6 +103,12 @@ fun SpatialServerSettingsSection(
     ) {
         actions.assistantThreads?.let { threadsActions ->
             SpatialAssistantThreadsSection(state = state, actions = threadsActions)
+        }
+        actions.assistantRoutines?.let { routinesActions ->
+            SpatialAssistantRoutinesSection(state = state, actions = routinesActions)
+        }
+        actions.assistantModels?.let { modelsActions ->
+            SpatialAssistantModelsSection(state = state, actions = modelsActions)
         }
         ServerUpdatesCard(serverSettings = serverSettings, actions = actions)
         PairedDevicesCard(serverSettings = serverSettings, actions = actions)

@@ -441,11 +441,10 @@ func (s *Service) bindRoleStageSession(ctx context.Context, todoID string, sessi
 // Resolve once, before deciding whether the existing session can take this stage.
 func (s *Service) resolveRoleWorker(ctx context.Context, t Todo, d assistantwire.LaunchDraftInput) (assistantwire.ResolvedLaunchWire, *models.TierPick, error) {
 	ceiling, source := s.callerCapabilityCeiling(ctx, s.conversationMachine(ctx, t.Origin, ""), t.Origin, true)
-	resolved, pick, err := s.models().ResolveLaunch(ctx, models.LaunchResolveReq{Draft: d, DraftFn: launchadapt.DraftFromTaskPlan, TaskDispatch: true, FailClosedReadonly: true, Caller: assistantwire.LaunchCallerInput{Ceiling: ceiling, CeilingSource: source, Outbound: "allowed"}})
+	resolved, pick, err := s.models().ResolveTaskPlacement(ctx, models.LaunchResolveReq{Draft: d, DraftFn: launchadapt.DraftFromTaskPlan, TaskDispatch: true, FailClosedReadonly: true, Caller: assistantwire.LaunchCallerInput{Ceiling: ceiling, CeilingSource: source, Outbound: "allowed"}})
 	if err != nil {
 		return resolved, nil, err
 	}
-	pick = s.models().CheckResolvedTaskQuota(ctx, resolved, pick)
 	if pick != nil && pick.QuotaBlocked {
 		return resolved, nil, errors.New(pick.QuotaNote)
 	}

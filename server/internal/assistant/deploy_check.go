@@ -407,10 +407,8 @@ func (s *Service) watchDeploy(ctx context.Context, id string, w deployWatch) {
 }
 
 func (s *Service) saveStagesLocked(ctx context.Context, id string) {
-	if st := s.store(); st != nil {
-		if err := st.PutSetting(ctx, reportStagesKey, s.reports.stages); err != nil {
-			s.logf("task %s: stages: %v", id, err)
-		}
+	if err := s.putStages(ctx, s.reports.stages); err != nil {
+		s.logf("task %s: stages: %v", id, err)
 	}
 }
 
@@ -419,7 +417,7 @@ var prStatusPassMost = time.Minute
 
 // sweepPRStatusesBounded is sweepPRStatuses, then sweepParkIssues, with its own deadline (prStatusPassMost).
 func (s *Service) sweepPRStatusesBounded(now time.Time) {
-	ctx, cancel := context.WithTimeout(context.Background(), prStatusPassMost)
+	ctx, cancel := s.tasks.turns.judging.Detach(context.Background(), prStatusPassMost) // ended by the stop (stopTasks)
 	defer cancel()
 	s.refreshServingCriterionBuilds(ctx)
 	s.sweepPRStatuses(ctx, now)
@@ -431,7 +429,7 @@ func (s *Service) sweepPRStatusesBounded(now time.Time) {
 func (s *Service) sweepDeploys(now time.Time) {
 	defer s.sweepTopicFollowupsBounded(now)
 	defer s.sweepParkRepliesBounded(now)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := s.tasks.turns.judging.Detach(context.Background(), 2*time.Minute) // ended by the stop (stopTasks)
 	defer cancel()
 	b := &s.reports
 	watches := s.todoStages(ctx)
@@ -474,7 +472,7 @@ func (s *Service) sweepDeploys(now time.Time) {
 			if kept {
 				s.setTaskStageOn(ctx, id, "deploy", "", "", false, w.PR)
 				if w.Reply != "" {
-					s.askAcceptance(t, w.MachineID, w.SessionID, w.Reply)
+					s.askAcceptance(ctx, t, w.MachineID, w.SessionID, w.Reply)
 				}
 			}
 		case r.State == deployUnverified:

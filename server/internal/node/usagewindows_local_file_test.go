@@ -1,4 +1,4 @@
-//go:build darwin || linux
+//go:build (darwin || linux) && (!node_shard || node_launcher)
 
 package node
 

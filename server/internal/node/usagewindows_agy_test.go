@@ -1,3 +1,5 @@
+//go:build !node_shard || node_launcher
+
 package node
 
 import (
@@ -23,19 +25,6 @@ import (
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func cacheAgyUsageLaunchers(t *testing.T, launchers []proto.Launcher, scripts map[string]string, at time.Time) {
-	t.Helper()
-	launcherCache.Lock()
-	oldList, oldAt, oldScripts := launcherCache.list, launcherCache.at, launcherCache.scripts
-	launcherCache.list, launcherCache.at, launcherCache.scripts = launchers, at, scripts
-	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.list, launcherCache.at, launcherCache.scripts = oldList, oldAt, oldScripts
-		launcherCache.Unlock()
-	})
-}
 
 func stubAgyUsagePolling(t *testing.T) {
 	t.Helper()

@@ -7,6 +7,9 @@ import (
 	"sync"
 )
 
+// CodeOrchestratorOverrideUnsupported indicates that the session cannot apply the requested role models.
+const CodeOrchestratorOverrideUnsupported = "orchestrator_override_unsupported"
+
 // OrchestratorSpec describes default planner and executor model IDs for an Antigravity Orchestrator model.
 type OrchestratorSpec struct {
 	DefaultPlanner  string `json:"default_planner,omitempty"`

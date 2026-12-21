@@ -35,7 +35,7 @@ func ownTaskInput(t Todo, it proto.Item, source *proto.MessageSource) bool {
 	case id != "" && (id == t.Origin || t.Supervision != nil && id == t.Supervision.Supervisor):
 		return true
 	}
-	return t.Notes != "" && sameRequest(it.Text, t.Notes)
+	return t.Notes != "" && taskapp.SameTaskRequest(it.Text, t.Notes)
 }
 
 func freshTaskDoneReport(t Todo, items []proto.Item, since time.Time) (text string, evidence []string, ok bool) {

@@ -319,6 +319,47 @@ func reconcileGatewayCatalog(l StoredLauncher, bindings []string) ([]proto.Provi
 	return rows, unlisted
 }
 
+// UnlistedGatewayModel reports whether the last complete gateway catalog omits model. An empty model checks the
+// launcher's default. A missing or empty catalog is unknown, not proof that a configured model was withdrawn.
+// The returned string is the configured model checked, including a launcher default used for an empty input.
+func UnlistedGatewayModel(l StoredLauncher, model string) (string, bool) {
+	model = cmp.Or(strings.TrimSpace(model), strings.TrimSpace(l.Model))
+	if model == "" || l.GatewayCatalog == nil || len(l.GatewayCatalog.Models) == 0 {
+		return model, false
+	}
+	listed := func(id string) bool {
+		return slices.ContainsFunc(l.GatewayCatalog.Models, func(m proto.ProviderModel) bool { return m.ID == id })
+	}
+	resolved := model
+	if !listed(resolved) {
+		// Use the launcher's existing tier aliases; this check adds no alias vocabulary of its own.
+		if alias, err := resolveAPITierAlias(l, resolved); err == nil {
+			resolved = alias
+		}
+	}
+	if listed(resolved) || l.MessagesBase() && !l.DisableOneMillionSuffix && listed(proto.TrimModelWindow(resolved)) {
+		return model, false
+	}
+	return model, true
+}
+
+// unlistedFallbackTarget judges only an automatic target/default choice. A caller's explicit model remains forced.
+func unlistedFallbackTarget(stored []StoredLauncher, target proto.FallbackTarget, forcedModel string) (string, bool) {
+	if strings.TrimSpace(forcedModel) != "" {
+		return "", false
+	}
+	name, ok := strings.CutPrefix(target.Provider, "launcher.")
+	if !ok {
+		return "", false
+	}
+	for _, l := range stored {
+		if l.Name == name {
+			return UnlistedGatewayModel(l, target.Model)
+		}
+	}
+	return "", false
+}
+
 // A node's CLI cache can still contain rows from an older gateway report. Keep its default and typed choice and
 // the rows whose concrete model still belongs to this provider (including an actively bound one).
 func gatewayLauncherModelRows(res proto.LauncherModels, l StoredLauncher) proto.LauncherModels {

@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/limitwait"
 	"github.com/nwverse/persona/server/internal/assistant/mcpdedup"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/screencard"
 	"github.com/nwverse/persona/server/internal/assistant/sessionspatch"
 	"github.com/nwverse/persona/server/internal/assistant/sidebar"
 	"github.com/nwverse/persona/server/internal/assistant/spaceorder/spaceorderadapt"
@@ -81,6 +82,7 @@ type fleetBook struct {
 	codexAnswered map[string]time.Time
 	// screenAnswered: screen card id -> when it was answered (fleet_ix_screen.go screenJustAnsweredLocked)
 	screenAnswered map[string]answeredScreen
+	screenProbes   screencard.Probes
 	// screenDetached: screen card id -> the card its node's connection ended while it was open (fleet_ix_screen.go
 	// screenBackLocked): read again off the same dialog once the node is back, it is that card, not a new question.
 	screenDetached map[string]screenGone
@@ -105,12 +107,11 @@ type fleetBook struct {
 	completionStopped        bool // test teardown only: no new delayed completion after the drain starts
 	// hooked: Persona's hooks run in the session (a hook event came since the manager started).
 	hooked map[[2]string]bool
-	// stopSig: the signature of the reply each session's latest Stop ended its turn with; pushedSig: the one a
-	// "finished" push was already sent for, cleared when the next prompt comes (stopDuplicate).
-	stopSig, pushedSig map[[2]string]string
-	turns              *donealert.Turns // "machine/session" -> the turn in progress, for the finished push
-	clients            assistantwire.Clients
-	prev               map[string]map[string]turnPrev // each machine's list setSessions saw last, by session id
+	// stopSigs tracks Stop reply signatures and already-pushed completion signatures (donealert.StopSigs).
+	stopSigs donealert.StopSigs
+	turns    *donealert.Turns // "machine/session" -> the turn in progress, for the finished push
+	clients  assistantwire.Clients
+	prev     map[string]map[string]turnPrev // each machine's list setSessions saw last, by session id
 	// prevConn: the node connection (devices' ConnectedAt) each machine's prev list came on.
 	// heldRows: the last listed row of each Agent with a held message, by machine and session. These display-only
 	// copies recreate a missing row; the devices' inventory stays authoritative for delivery.
@@ -123,8 +124,6 @@ type fleetBook struct {
 	sentMu  sync.Mutex
 	sent    sessionspatch.History
 	sidebar sidebar.Publisher
-	// archived is what was told of each machine's archived rows (fleet.archived, tellArchived), under sentMu.
-	archived map[string]archivedSent
 	// views and archViews: the arrays the views of each list and of its archived rows told apart are decided in
 	// (fleet_views.go), under sentMu.
 	views, archViews fleetcountadapt.Views

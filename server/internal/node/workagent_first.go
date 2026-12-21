@@ -80,7 +80,7 @@ func (n *Node) workAgentFirst(ctx context.Context, pane, id, kind, prompt string
 	// A slow eligibility check can finish between the readiness poll and this write.
 	if kind == agyAgent && n.agyPaneIneligible(ctx, pane) {
 		// The tab is already registered. Keep that session as the retry target.
-		n.lostFirst.set(id, i18n.T(i18n.From(ctx), "rpc-errors.agy_eligibility"), time.Now())
+		n.lostFirst.set(id, i18n.T(i18n.Default, "rpc-errors.agy_eligibility"), time.Now())
 		unlock()
 		n.notifySessions()
 		return nil
@@ -94,14 +94,13 @@ func (n *Node) workAgentFirst(ctx context.Context, pane, id, kind, prompt string
 	if parent == nil {
 		parent = context.Background()
 	}
-	lang := i18n.From(ctx)
 	n.firstWait.Add(1)
 	go func() {
 		defer n.firstWait.Done()
 		defer unlock()
 		bctx, cancel := context.WithTimeout(parent, firstPromptTries*(workFirstWait+15*time.Second))
 		defer cancel()
-		if why := n.confirmWorkFirst(i18n.With(bctx, lang), pane, kind, prompt); why != "" {
+		if why := n.confirmWorkFirst(bctx, pane, kind, prompt); why != "" {
 			log.Printf("start %s: %s", id, why)
 			n.lostFirst.set(id, why, since)
 			n.notifySessions()
@@ -115,10 +114,10 @@ func (n *Node) agyPaneIneligible(ctx context.Context, pane string) bool {
 	return err == nil && panebind.EligibilityFailed(text)
 }
 
-// The terminal may have received a paste. Do not claim non-delivery or recommend
-// resending until the user checks whether the first turn started.
-func lostAgyEligibility(ctx context.Context) string {
-	return i18n.T(i18n.From(ctx), "hub-transcript_text.agy_first_eligibility")
+// The terminal may have received a paste. Keep session reasons in the
+// default language so fleetview can translate them for each reader.
+func lostAgyEligibility() string {
+	return i18n.T(i18n.Default, "hub-transcript_text.agy_first_eligibility")
 }
 
 // confirmWorkFirst waits for the agent in pane to take the first message, typing it again while it is provably gone:
@@ -136,7 +135,7 @@ func (n *Node) confirmWorkFirst(ctx context.Context, pane, kind, prompt string) 
 			log.Printf("start in pane %s: %s left the pane before taking its first message", pane, kind)
 			return ""
 		case workFirstIneligible:
-			return lostAgyEligibility(ctx)
+			return lostAgyEligibility()
 		case workFirstUnsure:
 			return lostTimeout
 		}
@@ -144,7 +143,7 @@ func (n *Node) confirmWorkFirst(ctx context.Context, pane, kind, prompt string) 
 		// one it took above the box: typing it again is safe only when none of that is on the screen.
 		s, err := n.readPane(ctx, pane, "visible", 80)
 		if err == nil && kind == agyAgent && panebind.EligibilityFailed(s) {
-			return lostAgyEligibility(ctx)
+			return lostAgyEligibility()
 		}
 		if err != nil || promptShown(s, prompt) {
 			return lostTimeout
@@ -155,7 +154,7 @@ func (n *Node) confirmWorkFirst(ctx context.Context, pane, kind, prompt string) 
 		if kind == agyAgent {
 			if err := n.agyClearOverlay(ctx, pane, s); err != nil {
 				if errors.Is(err, errAgyEligibility) {
-					return lostAgyEligibility(ctx)
+					return lostAgyEligibility()
 				}
 				log.Printf("start in pane %s: clear agy overlay before retry: %v", pane, err)
 				return lostTimeout

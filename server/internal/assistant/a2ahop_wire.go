@@ -766,15 +766,6 @@ func (s *Service) holdConversationInTurn(ctx context.Context, machine, to string
 	s.a2aHop.HoldConversationInTurn(ctx, machine, to, toHopConv(msg))
 }
 
-// deliverInTurn delivers a batch of root relay messages the engine claimed.
-func (s *Service) deliverInTurn(ctx context.Context, id string, msgs []relayMsg) {
-	convs := make([]a2ahop.Conv, len(msgs))
-	for i, m := range msgs {
-		convs[i] = toHopConv(m)
-	}
-	s.a2aHop.DeliverInTurn(ctx, id, convs)
-}
-
 // readyInTurn reports whether a queued conversation relay is eligible to be
 // claimed now. It remains a root method because root relay callers and tests
 // name it on the local relayMsg type.

@@ -71,7 +71,7 @@ func TestReadOnlyStartRefusalOffersRetryToSupervisor(t *testing.T) {
 	}
 	ctx := t.Context()
 	target, _ := json.Marshal(map[string]string{"id": todo.ID})
-	result, err := s.toolTaskGet(ctx, target)
+	result, err := s.toolTaskGet(ctx, "", target)
 	if err != nil || !strings.Contains(result, `"retry_with":["codex"]`) {
 		t.Fatalf("task_get = %s, %v", result, err)
 	}

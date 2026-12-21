@@ -68,6 +68,25 @@ func TestMain(m *testing.M) {
 		serveTranscriptionExtensionForTest()
 		return
 	}
+	// Wave C2c bridge fixtures: the real transcribeport client in a separate process, and scripted providers
+	// (transcription_bridge_test.go).
+	switch os.Getenv("PERSONA_TEST_PLUGIN") {
+	case "c2ctranscript":
+		serveC2CTranscriptForTest()
+		return
+	case "c2creplay":
+		serveC2CReplayProviderForTest()
+		return
+	case "c2cflood":
+		serveC2CFloodProviderForTest()
+		return
+	case "c2cclosewatch":
+		serveC2CCloseWatchProviderForTest()
+		return
+	case "audioclient":
+		serveAudioClientForTest()
+		return
+	}
 	if run, ok := builtinext.LookupProgram("voice"); ok && len(os.Args) > 1 && os.Args[1] == "voice" { // the built-in voice extension run by the hub (voice_extension_test.go)
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()

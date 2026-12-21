@@ -225,7 +225,7 @@ func newUpdater(h *Hub) *updater {
 	if h.slot != nil {
 		u.exec = u.slotExec
 		h.slot.SetIdle(u.canHandoverIdle)
-		h.slot.SetReleaseCheck(func() bool { return h.verifyIdleRoster(true) })
+		h.slot.SetReleaseCheck(func() error { return h.verifyIdleRoster(true) })
 		u.handover = func(ctx context.Context, target string, build int64) error {
 			if u.forceRequested() {
 				return h.slot.Switch(ctx, target, "", hubedge.KindUpdate, build)
@@ -245,8 +245,11 @@ func (u *updater) forceRequested() bool {
 }
 
 // canHandoverIdle answers the edge's last-moment idle recheck before releasing this slot for an update.
-func (u *updater) canHandoverIdle() bool {
-	return u.forceRequested() || len(u.h.updateBusy()) == 0
+func (u *updater) canHandoverIdle() error {
+	if u.forceRequested() {
+		return nil
+	}
+	return updateprogram.BusyRefusal(u.h.updateBusy())
 }
 
 // slotExec is how a slot (the edge started it, hub_edge.go) runs the binary at path instead of exec'ing it: once it

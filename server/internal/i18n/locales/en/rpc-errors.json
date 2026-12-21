@@ -41,6 +41,7 @@
   "agy_incompatible": "The installed Antigravity CLI version on this computer failed Persona’s compatibility check, so nothing was started. Update Persona or switch to a supported Antigravity version.",
   "agy_mcp_unavailable": "Antigravity on this computer couldn’t load Persona’s tools, so nothing was sent. Try again, or use another workspace or computer.",
   "agy_google_unreachable": "Antigravity can’t reach Google right now. Check the network connection, then try again.",
+  "orchestrator_override_unsupported": "This chat can’t apply the selected Orchestrator planning or execution model. Use the defaults in Persona’s model settings, or change the Antigravity defaults on the computer running this chat.",
   "workspace_start_in_flight": "Another task session is already starting in this workspace, so nothing was started. Wait for that start to finish.",
   "workspace_session_active": "A live session is already running in this workspace, so Persona won’t start a second one there. Continue or stop the existing session first.",
   "node_outdated": "The computer’s Persona service is too old for this operation. Update it first.",

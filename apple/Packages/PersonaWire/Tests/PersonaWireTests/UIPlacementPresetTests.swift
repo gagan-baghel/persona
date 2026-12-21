@@ -225,6 +225,218 @@ import Testing
         })
     }
 
+    @Test(arguments: AppleUIPlacementScope.allCases)
+    func globalProductSwitchClearsShadowingNarrowOverrideWhenGlobalIsHidden(scope: AppleUIPlacementScope) async throws {
+        let narrow = UIPlacementScope(scope.rawValue)
+        let fixture = makeFixture(overrides: [
+            UIPlacementBucket(scope: narrow, regionId: process,
+                              entries: [UIPlacementEntry(id: background, visibility: .pinned)])
+        ], backgroundLayoutVisibility: .hidden)
+        let plan = UIPlacementProjection.planPresetApply(layout: fixture.layout,
+                                                          recommendation: fixture.recommendation, scope: scope)
+        #expect(plan.available)
+        #expect(!plan.operations.isEmpty)
+        let change = try #require(plan.changes.first { $0.entryId == background })
+        #expect(change.isGlobalProductSwitch)
+        #expect(change.targetScope == global)
+        #expect(change.currentVisibility == .pinned)
+        #expect(change.targetVisibility == .hidden)
+        #expect(change.overwritesUserOverride)
+        #expect(!change.requiresBindingAdoption)
+        #expect(plan.globalChangeCount == 1)
+        #expect(plan.operations.contains(.setVisibility(UIPlacementSetVisibility(
+            target: UIPlacementTarget(scope: global, regionId: process, id: background), visibility: .hidden))))
+        #expect(plan.operations.contains(.clearOverride(UIPlacementClearOverride(
+            target: UIPlacementTarget(scope: narrow, regionId: process, id: background), leaf: .visibility))))
+
+        let undo = UIPlacementProtectedUndo(revision: UIPlacementRevision("rev-p2"),
+                                            scopes: [global, narrow], presetId: .compactFocus)
+        var patches: [UIPlacementPatch] = []
+        let reader = makeReader(scope: scope)
+        await reader.hello(hello, write: { patch in
+            patches.append(patch)
+            if patch.operations.first?.op == "undo_grouped_adoption" {
+                var restored = fixture.layout
+                restored.revision = UIPlacementRevision("rev-p3")
+                return try JSON.encoder.encode(UIPlacementReceipt(layout: restored))
+            }
+            return try JSON.encoder.encode(applying(patch, to: fixture.layout, revision: "rev-p2",
+                                                    protectedUndo: undo))
+        }) {
+            try JSON.encoder.encode(State(layout: fixture.layout, recommendation: fixture.recommendation))
+        }?.value
+        #expect(reader.projection(in: process)?.visibility(of: background) == .pinned)
+
+        #expect(await reader.applyPreset() == .applied)
+        #expect(patches.count == 1)
+        let patch = try #require(patches.first)
+        #expect(patch.presetId == .compactFocus)
+        #expect(patch.revision == UIPlacementRevision("rev-p1"))
+        #expect(patch.operations == plan.operations)
+        #expect(reader.protectedUndo == undo)
+        #expect(reader.projection(in: process)?.visibility(of: background) == .hidden)
+        #expect(await reader.applyPreset() == .noChange)
+        #expect(patches.count == 1)
+
+        #expect(await reader.undoProtectedChange() == .restored)
+        #expect(patches.count == 2)
+        #expect(patches.last?.presetId == nil)
+        #expect(patches.last?.operations == [.undoGroupedAdoption(
+            UIPlacementUndoGroupedAdoption(revision: UIPlacementRevision("rev-p2")))])
+        #expect(reader.protectedUndo == nil)
+        #expect(reader.projection(in: process)?.visibility(of: background) == .pinned)
+    }
+
+    @Test func globalProductSwitchWritesGlobalAndClearsAllNarrowOverridesWhenPinned() async throws {
+        let compact = UIPlacementScope("compact")
+        let client = UIPlacementScope(AppleUIPlacementScope.iPhone.rawValue)
+        let fixture = makeFixture(overrides: [
+            UIPlacementBucket(scope: compact, regionId: process,
+                              entries: [UIPlacementEntry(id: background, visibility: .pinned)]),
+            UIPlacementBucket(scope: client, regionId: process,
+                              entries: [UIPlacementEntry(id: background, visibility: .pinned)])
+        ], backgroundLayoutVisibility: .pinned)
+        let plan = UIPlacementProjection.planPresetApply(layout: fixture.layout,
+                                                          recommendation: fixture.recommendation, scope: .iPhone)
+        let change = try #require(plan.changes.first { $0.entryId == background })
+        #expect(change.currentVisibility == .pinned)
+        #expect(change.targetVisibility == .hidden)
+        #expect(change.overwritesUserOverride)
+        #expect(!change.requiresBindingAdoption)
+
+        let globalSet = try #require(plan.operations.firstIndex(of: .setVisibility(UIPlacementSetVisibility(
+            target: UIPlacementTarget(scope: global, regionId: process, id: background), visibility: .hidden))))
+        let compactClear = try #require(plan.operations.firstIndex(of: .clearOverride(UIPlacementClearOverride(
+            target: UIPlacementTarget(scope: compact, regionId: process, id: background), leaf: .visibility))))
+        let clientClear = try #require(plan.operations.firstIndex(of: .clearOverride(UIPlacementClearOverride(
+            target: UIPlacementTarget(scope: client, regionId: process, id: background), leaf: .visibility))))
+        #expect(globalSet < compactClear && compactClear < clientClear)
+        #expect(!plan.operations.contains { op in
+            if case .adoptRecommendation = op { return true }
+            return false
+        })
+
+        let undo = UIPlacementProtectedUndo(revision: UIPlacementRevision("rev-p2"),
+                                            scopes: [global, compact, client], presetId: .compactFocus)
+        var patches: [UIPlacementPatch] = []
+        let reader = makeReader(scope: .iPhone)
+        await reader.hello(hello, write: { patch in
+            patches.append(patch)
+            if patch.operations.first?.op == "undo_grouped_adoption" {
+                var restored = fixture.layout
+                restored.revision = UIPlacementRevision("rev-p3")
+                return try JSON.encoder.encode(UIPlacementReceipt(layout: restored))
+            }
+            return try JSON.encoder.encode(applying(patch, to: fixture.layout, revision: "rev-p2",
+                                                    protectedUndo: undo))
+        }) {
+            try JSON.encoder.encode(State(layout: fixture.layout, recommendation: fixture.recommendation))
+        }?.value
+        #expect(reader.projection(in: process)?.visibility(of: background) == .pinned)
+        #expect(await reader.applyPreset() == .applied)
+        #expect(patches.count == 1)
+        #expect(patches.first?.presetId == .compactFocus)
+        #expect(patches.first?.operations == plan.operations)
+        #expect(reader.protectedUndo == undo)
+        #expect(reader.projection(in: process)?.visibility(of: background) == .hidden)
+        #expect(await reader.undoProtectedChange() == .restored)
+        #expect(patches.count == 2)
+        #expect(patches.last?.presetId == nil)
+        #expect(reader.projection(in: process)?.visibility(of: background) == .pinned)
+    }
+
+    @Test func globalProductSwitchAlreadyHiddenWithNarrowHiddenOverrideIsANoOp() async throws {
+        let client = UIPlacementScope(AppleUIPlacementScope.iPhone.rawValue)
+        let matchedOverrides = compactFocus.overrides.map { bucket -> UIPlacementBucket in
+            var copy = bucket
+            copy.scope = bucket.regionId == process ? global : client
+            return copy
+        } + [
+            UIPlacementBucket(scope: client, regionId: process,
+                              entries: [UIPlacementEntry(id: background, visibility: .hidden)])
+        ]
+        let matched = makeFixture(overrides: matchedOverrides, backgroundLayoutVisibility: .hidden)
+        let plan = UIPlacementProjection.planPresetApply(layout: matched.layout,
+                                                          recommendation: matched.recommendation, scope: .iPhone)
+        #expect(plan.available)
+        #expect(plan.changes.isEmpty)
+        #expect(plan.operations.isEmpty)
+
+        var writes = 0
+        let reader = makeReader(scope: .iPhone)
+        await reader.hello(hello, write: { _ in
+            writes += 1
+            return Data()
+        }) {
+            try JSON.encoder.encode(State(layout: matched.layout, recommendation: matched.recommendation))
+        }?.value
+        #expect(await reader.applyPreset() == .noChange)
+        #expect(writes == 0)
+    }
+
+    @Test func unadoptedGlobalProductSwitchAdoptsAtGlobalScope() throws {
+        let fixture = makeFixture(omitFromLayout: [background], backgroundLayoutVisibility: .hidden)
+        let plan = UIPlacementProjection.planPresetApply(layout: fixture.layout,
+                                                          recommendation: fixture.recommendation, scope: .iPhone)
+        let adoption = try #require(plan.operations.first)
+        #expect(adoption == .adoptRecommendation(UIPlacementAdoptRecommendation(
+            revision: UIPlacementRevision("rev-p1"), recommendationDigest: "digest-p1",
+            confirmed: [UIPlacementConfirmation(
+                target: UIPlacementTarget(scope: global, regionId: process, id: background), leaf: .binding)])))
+        let change = try #require(plan.changes.first { $0.entryId == background })
+        #expect(change.requiresBindingAdoption)
+        #expect(change.currentVisibility == nil)
+        #expect(change.targetVisibility == .hidden)
+        #expect(plan.operations.contains(.setVisibility(UIPlacementSetVisibility(
+            target: UIPlacementTarget(scope: global, regionId: process, id: background), visibility: .hidden))))
+    }
+
+    @Test(arguments: ["compact", "ios:compact"])
+    func globalProductSwitchRequiresAdoptionWhenBindingExistsOnlyInNarrowerScope(bindingScope: String) throws {
+        let fixture = narrowerOnlyBackgroundFixture(bindingScope: UIPlacementScope(bindingScope))
+        let plan = UIPlacementProjection.planPresetApply(layout: fixture.layout,
+                                                          recommendation: fixture.recommendation, scope: .iPhone)
+        #expect(plan.available)
+        let adoption = try #require(plan.operations.first)
+        #expect(adoption == .adoptRecommendation(UIPlacementAdoptRecommendation(
+            revision: UIPlacementRevision("rev-p1"), recommendationDigest: "digest-p1",
+            confirmed: [UIPlacementConfirmation(
+                target: UIPlacementTarget(scope: global, regionId: process, id: background), leaf: .binding)])))
+        let change = try #require(plan.changes.first { $0.entryId == background })
+        #expect(change.requiresBindingAdoption)
+        #expect(change.currentVisibility == .pinned)
+        #expect(change.targetVisibility == .hidden)
+        #expect(change.overwritesUserOverride)
+        let setVisibility = UIPlacementOp.setVisibility(UIPlacementSetVisibility(
+            target: UIPlacementTarget(scope: global, regionId: process, id: background), visibility: .hidden))
+        let clearOverride = UIPlacementOp.clearOverride(UIPlacementClearOverride(
+            target: UIPlacementTarget(scope: clientScope, regionId: process, id: background), leaf: .visibility))
+        let setIndex = try #require(plan.operations.firstIndex(of: setVisibility))
+        let clearIndex = try #require(plan.operations.firstIndex(of: clearOverride))
+        #expect(plan.operations.firstIndex(of: adoption) == 0)
+        #expect(0 < setIndex && setIndex < clearIndex)
+    }
+
+    @Test func globalProductSwitchRequiresAdoptionWhenGlobalBindingIsIncompatibleWithTargetScope() throws {
+        let fixture = narrowerOnlyBackgroundFixture(bindingScope: clientScope, globalBindingHosts: ["web"])
+        let plan = UIPlacementProjection.planPresetApply(layout: fixture.layout,
+                                                          recommendation: fixture.recommendation, scope: .iPhone)
+        #expect(plan.available)
+        let adoption = try #require(plan.operations.first)
+        #expect(adoption == .adoptRecommendation(UIPlacementAdoptRecommendation(
+            revision: UIPlacementRevision("rev-p1"), recommendationDigest: "digest-p1",
+            confirmed: [UIPlacementConfirmation(
+                target: UIPlacementTarget(scope: global, regionId: process, id: background), leaf: .binding)])))
+        let change = try #require(plan.changes.first { $0.entryId == background })
+        #expect(change.requiresBindingAdoption)
+        #expect(change.currentVisibility == .pinned)
+        #expect(change.targetVisibility == .hidden)
+        #expect(plan.operations.contains(.setVisibility(UIPlacementSetVisibility(
+            target: UIPlacementTarget(scope: global, regionId: process, id: background), visibility: .hidden))))
+        #expect(plan.operations.contains(.clearOverride(UIPlacementClearOverride(
+            target: UIPlacementTarget(scope: clientScope, regionId: process, id: background), leaf: .visibility))))
+    }
+
     @Test func entryChoicesFilterPresetVisibilityLeaves() throws {
         var fixture = makeFixture()
         let choices = UIPlacementEntryChoices(scope: clientScope, regionId: header, id: newChat,
@@ -494,10 +706,91 @@ import Testing
         UIPlacementHello(features: [UIPlacementHello.feature], owner: owner)
     }
 
-    private func makeReader() -> UIPlacementReader {
+    private func makeReader(scope: AppleUIPlacementScope = .iPhone) -> UIPlacementReader {
         let headerRegion = UIPlacementRegion(id: header, entries: [files, newChat])
         let processRegion = UIPlacementRegion(id: process, entries: [background])
-        return UIPlacementReader(scope: .iPhone, region: headerRegion, additionalRegions: [processRegion])
+        return UIPlacementReader(scope: scope, region: headerRegion, additionalRegions: [processRegion])
+    }
+
+    private func narrowerOnlyBackgroundFixture(bindingScope: UIPlacementScope,
+                                               globalBindingHosts: [String]? = nil) -> Fixture {
+        var fixture = makeFixture(overrides: [
+            UIPlacementBucket(scope: clientScope, regionId: process,
+                              entries: [UIPlacementEntry(id: background, visibility: .pinned)])
+        ], backgroundLayoutVisibility: .hidden)
+        fixture.layout.baseline = fixture.layout.baseline.map { bucket in
+            var copy = bucket
+            if copy.scope == global && copy.regionId == process {
+                if let globalBindingHosts {
+                    copy.entries = copy.entries?.map { entry in
+                        guard entry.id == background else { return entry }
+                        var entry = entry
+                        entry.binding = UIPlacementBinding(hosts: globalBindingHosts)
+                        return entry
+                    }
+                } else {
+                    copy.entries = copy.entries?.filter { $0.id != background }
+                }
+            }
+            return copy
+        }
+        fixture.layout.baseline.append(UIPlacementBucket(
+            scope: bindingScope, regionId: process,
+            entries: [UIPlacementEntry(id: background, binding: UIPlacementBinding(hosts: ["ios"]),
+                                       visibility: .pinned)]))
+        return fixture
+    }
+
+    private func applying(_ patch: UIPlacementPatch, to layout: UIPlacementLayout, revision: String,
+                          protectedUndo: UIPlacementProtectedUndo? = nil) -> UIPlacementReceipt {
+        var result = layout
+        result.revision = UIPlacementRevision(revision)
+        for op in patch.operations {
+            switch op {
+            case .setVisibility(let change):
+                guard let id = change.target.id else { continue }
+                upsert(&result.overrides, scope: change.target.scope, regionId: change.target.regionId) { bucket in
+                    var entries = bucket.entries ?? []
+                    if let index = entries.firstIndex(where: { $0.id == id }) {
+                        entries[index].visibility = change.visibility
+                    } else {
+                        entries.append(UIPlacementEntry(id: id, visibility: change.visibility))
+                    }
+                    bucket.entries = entries
+                }
+            case .setLimit(let change):
+                upsert(&result.overrides, scope: change.target.scope, regionId: change.target.regionId) { bucket in
+                    bucket.limit = change.limit
+                }
+            case .clearOverride(let change):
+                guard let id = change.target.id, change.leaf == .visibility else { continue }
+                if let index = result.overrides.firstIndex(where: {
+                    $0.scope == change.target.scope && $0.regionId == change.target.regionId
+                }) {
+                    var bucket = result.overrides[index]
+                    var entries = bucket.entries ?? []
+                    if let entryIndex = entries.firstIndex(where: { $0.id == id }) {
+                        entries[entryIndex].visibility = nil
+                    }
+                    bucket.entries = entries
+                    result.overrides[index] = bucket
+                }
+            default:
+                Issue.record("Unexpected preset operation \(op.op)")
+            }
+        }
+        return UIPlacementReceipt(layout: result, protectedUndo: protectedUndo)
+    }
+
+    private func upsert(_ buckets: inout [UIPlacementBucket], scope: UIPlacementScope,
+                        regionId: UIPlacementRegionID, update: (inout UIPlacementBucket) -> Void) {
+        if let index = buckets.firstIndex(where: { $0.scope == scope && $0.regionId == regionId }) {
+            update(&buckets[index])
+        } else {
+            var bucket = UIPlacementBucket(scope: scope, regionId: regionId)
+            update(&bucket)
+            buckets.append(bucket)
+        }
     }
 
     private struct Fixture {

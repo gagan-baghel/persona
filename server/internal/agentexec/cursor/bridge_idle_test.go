@@ -41,3 +41,19 @@ func TestCursorIdleRejectsIncompleteDiskSession(t *testing.T) {
 		t.Fatal("incomplete disk record ignored")
 	}
 }
+
+func TestCursorIdleRequiresKnownStoreCoverage(t *testing.T) {
+	b := &cursorACPBridge{home: t.TempDir()}
+	root := cursorACPSessionsRoot(b.home)
+	db := filepath.Join(root, "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb", "store.db")
+	b.sessions = map[string]*cursorACPSession{"s": {id: "s", status: "idle", storeDB: db}}
+	if b.checkIdle(t.Context()) {
+		t.Error("missing root with a known disk store authorized release")
+	}
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if b.checkIdle(t.Context()) {
+		t.Error("a partial directory listing authorized release")
+	}
+}

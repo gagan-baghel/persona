@@ -57,7 +57,7 @@ func (c *Component) describeModelPurpose(ctx context.Context, p ModelPurpose, pr
 		p.Disabled = c.PurposeDisabled(ctx, id)
 	}
 	p.InheritedFrom = inheritedLabel(c.RequestCtxLang(ctx), p, resolution, providers)
-	if isExtensionPurpose(p.ID) && !readOnly {
+	if modelCandidatePurpose(p) && !readOnly {
 		p.Candidates = c.purposeCandidates(ctx, p.ID, r.Candidates, p.Effective)
 	}
 	if p.Kind == "api" && p.ID != PurposeReviewPlan {
@@ -626,6 +626,10 @@ func (c *Component) refuseModelEdit(ctx context.Context, w http.ResponseWriter, 
 		}
 	case b != (assistantwire.ModelBinding{}):
 		if err = c.ValidateModel(ctx, p, effective, providers); err != nil {
+			if errors.Is(err, errOrchestratorOverride) {
+				apierr.WriteCode(w, http.StatusBadRequest, proto.CodeOrchestratorOverrideUnsupported, err)
+				return true
+			}
 			apierr.Write(w, 400, err)
 			return true
 		}

@@ -5,13 +5,19 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts" / "test"))  # for fake_exe
+import fake_exe  # noqa: E402
 SCRIPT = ROOT / "native" / "persona-screen" / "release.sh"
-BASH = shutil.which("bash") or "/bin/bash"
+BASH = host_bash.bash_path() or "/bin/bash"
 TARGET = "x86_64-pc-windows-gnu"
 LINKER = "x86_64-w64-mingw32-gcc"
 # The outside commands the script runs. A test PATH carries these and nothing else, so no real cargo,
@@ -38,8 +44,7 @@ class PersonaScreenReleaseScript(unittest.TestCase):
         self.home = self.tmp / "home"
 
     def write_stub(self, path, body):
-        path.write_text("#!/bin/sh\n" + body + "\n")
-        path.chmod(0o755)
+        return fake_exe.write(path, "#!/bin/sh\n" + body + "\n")
 
     def make_sysroot(self, installed, complete=True):
         """<tmp>/sysroot. installed=False has no target directory at all; complete=False leaves the target
@@ -685,7 +690,7 @@ class PersonaScreenReleaseScript(unittest.TestCase):
         wrapper = self.tmp / "plant-and-run"
         pidfile = self.tmp / "wrapper-pid"
         name = "persona-screen-windows-amd64-$$.log"
-        self.write_stub(wrapper, "\n".join([
+        wrapper = self.write_stub(wrapper, "\n".join([
             f'echo "$$" > "{pidfile}"',
             "plant() {",
             f"  {plant}",

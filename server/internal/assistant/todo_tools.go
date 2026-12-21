@@ -461,7 +461,7 @@ func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args
 	if err := s.resolveCreateBindings(ctx, bindings); err != nil { // before the store, outside todos.writing
 		return "", s.taskRepositoryToolError(ctx, err)
 	}
-	kind, err := todoKind(a.Kind)
+	kind, err := tododir.Kind(a.Kind)
 	if err != nil {
 		return "", err
 	}

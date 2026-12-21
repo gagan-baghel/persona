@@ -263,6 +263,10 @@ func (n *Node) writeModes(id, cwd, mode, effort string, explicit, modelEffort bo
 	if n.state == nil || id == "" || (mode == "" && effort == "") {
 		return
 	}
+	var prevMode string
+	if mode == proto.ModePlan {
+		prevMode, _ = n.modesOf(id)
+	}
 	if cwd == "" {
 		if _, ok := n.state.get(id); !ok {
 			cwd = n.sessionCwd(id)
@@ -270,8 +274,12 @@ func (n *Node) writeModes(id, cwd, mode, effort string, explicit, modelEffort bo
 	}
 	n.state.updateOrCreate(id, sessionState{Cwd: cwd}, func(st *sessionState) bool {
 		patch := modelpool.PlanModesWrite(st.Cwd, st.AppMode, st.AppModeExplicit, st.AppEffort, st.ModelEffort, cwd, mode, effort, explicit, modelEffort)
+		changed := patch.Changed()
 		if patch.SetCwd() {
 			st.Cwd = patch.Cwd()
+		}
+		if preserveOrClearPlanThen(st, prevMode, mode) {
+			changed = true
 		}
 		if patch.SetAppMode() {
 			st.AppMode = patch.AppMode()
@@ -285,7 +293,7 @@ func (n *Node) writeModes(id, cwd, mode, effort string, explicit, modelEffort bo
 		if patch.SetModelEffort() {
 			st.ModelEffort = patch.ModelEffort()
 		}
-		return patch.Changed()
+		return changed
 	})
 }
 func claudeResumeRecord(st sessionState) bool {
@@ -495,6 +503,10 @@ func (d updateDeps) DriveModes(id string) func()     { return d.n.driveModes(id)
 func (d updateDeps) TuiSetMode(ctx context.Context, id, pane, mode string) (bool, error) {
 	return d.n.tuiSetMode(ctx, id, pane, mode)
 }
+func (d updateDeps) ModesOf(id string) (string, string) { return d.n.modesOf(id) }
+func (d updateDeps) PreservePlanThen(id, prevMode, newMode string) {
+	d.n.preserveSessionPlanThen(id, prevMode, newMode)
+}
 func (d updateDeps) FollowResumeMode(id, mode string) { d.n.followClaudeResumeMode(id, mode, true) }
 func (d updateDeps) QueuedModelInputReady(ctx context.Context, id, pane string, queued any) error {
 	_, err := d.n.queuedModelInputReady(ctx, id, pane, queued.(*queuedModel))
@@ -632,6 +644,7 @@ func (n *Node) saveStoppedClaudeSettings(ctx context.Context, id, model, mode, e
 }
 func applyStoppedSettingsPatch(v *sessionState, patch modelpool.StoppedSettingsPatch) {
 	if patch.SetMode() {
+		preserveOrClearPlanThen(v, patch.PrevMode(), patch.Mode())
 		v.AppMode, v.AppModeExplicit, v.AppModeAt = patch.Mode(), true, patch.ModeAt()
 	}
 	if patch.SetEffort() {

@@ -266,7 +266,7 @@ func (s *Service) advanceTaskReplyAt(ctx context.Context, t Todo, machine, sessi
 					return
 				}
 				if s.applyTaskReplyStage(ctx, current, machine, session, text, stage, link, len(accepted) > 0, legacy) {
-					go s.askAcceptance(current, machine, session, text)
+					s.tasks.turns.judging.Go(ctx, t.ID, func(ctx context.Context) { s.askAcceptance(ctx, current, machine, session, text) })
 				}
 			})
 		if err != nil {
@@ -425,6 +425,16 @@ func (st todoStage) otherPRFacts() []TodoPRStatus {
 }
 
 const reportStagesKey = db.TodoStagesKey
+
+// putStages keeps the tasks' stages through the gate of task supervision's writes (roundbind.Judging.Write): none
+// once stopped for good, whatever context the caller has (stopTasks).
+func (s *Service) putStages(ctx context.Context, stages map[string]todoStage) error {
+	st := s.store()
+	if st == nil {
+		return nil
+	}
+	return s.tasks.turns.judging.Write(ctx, func(ctx context.Context) error { return st.PutSetting(ctx, reportStagesKey, stages) })
+}
 
 // empty: st keeps nothing (its row can go).
 func (st todoStage) empty() bool {
@@ -814,7 +824,7 @@ func (s *Service) sendReports() {
 	if len(items) == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := s.tasks.turns.judging.Detach(context.Background(), 60*time.Second) // none sent once stopped for good
 	defer cancel()
 	f, ready := s.chat().Features(ctx)
 	if !ready || !f.Reports {

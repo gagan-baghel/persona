@@ -60,6 +60,8 @@ internal class SpatialAssistantThreadsCoordinator(
     private var refreshJob: Job? = null
     private var mutationJob: Job? = null
     private var mutationActive: Boolean = false
+    private var pendingRefreshAfterMutation: Boolean = false
+    private var pendingRefreshIncludeArchived: Boolean = false
     private var refreshSeq: Long = 0L
     private var mutationSeq: Long = 0L
     private var feedbackCounter: Long = 0L
@@ -69,6 +71,8 @@ internal class SpatialAssistantThreadsCoordinator(
         refreshSeq += 1L
         mutationSeq += 1L
         mutationActive = false
+        pendingRefreshAfterMutation = false
+        pendingRefreshIncludeArchived = false
         refreshJob?.cancel()
         refreshJob = null
         mutationJob?.cancel()
@@ -94,109 +98,130 @@ internal class SpatialAssistantThreadsCoordinator(
         includeArchived: Boolean = true,
         expectedHubGen: Long? = null,
     ) {
-        val hubGen: Long
-        val seq: Long
-        val capturedMutationSeq: Long
-        val manager: String?
-        val api: AssistantManagement?
-        val runScope: CoroutineScope
         synchronized(hubStorageLock) {
-            hubGen = currentGenLocked()
-            if (expectedHubGen != null && hubGen != expectedHubGen) return
-            // Mutual exclusion with in-flight mutations: avoid applying a pre-mutation snapshot over a write.
-            if (mutationActive) return
-            if (assistantManagementOverride == null && isDemoModeLocked()) {
-                state.update { cur ->
-                    cur.copy(
-                        assistantThreads = cur.assistantThreads.copy(
-                            hubGeneration = hubGen,
-                            loaded = true,
-                            loading = false,
-                            archivedLoading = false,
-                            archivedLoaded = true,
-                        ),
-                    )
-                }
-                return
-            }
-            manager = resolveManagerLocked()
-            api = resolveApiLocked(hubGen, manager)
-            if (api == null) {
-                state.update { cur ->
-                    cur.copy(
-                        assistantThreads = cur.assistantThreads.copy(
-                            hubGeneration = hubGen,
-                            loading = false,
-                            archivedLoading = false,
-                        ),
-                    )
-                }
-                return
-            }
-            refreshSeq += 1L
-            seq = refreshSeq
-            capturedMutationSeq = mutationSeq
-            refreshJob?.cancel()
-            runScope = activeScopeLocked() ?: defaultScope
+            launchRefreshLocked(
+                includeArchived = includeArchived,
+                expectedHubGen = expectedHubGen,
+                preserveErrorFeedback = false,
+            )
+        }
+    }
+
+    private fun launchRefreshLocked(
+        includeArchived: Boolean,
+        expectedHubGen: Long?,
+        preserveErrorFeedback: Boolean,
+    ) {
+        val hubGen = currentGenLocked()
+        if (expectedHubGen != null && hubGen != expectedHubGen) return
+        // Mutual exclusion with in-flight mutations: defer refresh until the mutation finishes.
+        if (mutationActive) {
+            pendingRefreshAfterMutation = true
+            pendingRefreshIncludeArchived = pendingRefreshIncludeArchived || includeArchived
+            return
+        }
+        if (assistantManagementOverride == null && isDemoModeLocked()) {
             state.update { cur ->
                 cur.copy(
                     assistantThreads = cur.assistantThreads.copy(
                         hubGeneration = hubGen,
-                        loading = true,
-                        archivedLoading = includeArchived || cur.assistantThreads.archivedLoading,
+                        loaded = true,
+                        loading = false,
+                        archivedLoading = false,
+                        archivedLoaded = true,
                     ),
                 )
             }
-            val job = runScope.launch(ioDispatcher) {
-                try {
-                    val (config, archivedResult) = fetchSnapshot(api, includeArchived)
-                    synchronized(hubStorageLock) {
-                        if (currentGenLocked() != hubGen || refreshSeq != seq || mutationSeq != capturedMutationSeq) {
-                            return@launch
-                        }
-                        state.update { cur ->
-                            var nextThreads = SpatialAssistantThreadsModel.applyConfig(
-                                prev = cur.assistantThreads,
-                                config = config,
-                                manager = manager,
-                                hubGen = hubGen,
-                            )
-                            if (archivedResult != null) {
-                                nextThreads = when (archivedResult) {
-                                    is ArchivedFetchResult.Loaded -> nextThreads.copy(
-                                        archivedLoading = false,
-                                        archivedLoaded = true,
-                                        archivedSupported = true,
-                                        archivedSessions = archivedResult.sessions,
-                                    )
-                                    ArchivedFetchResult.Unsupported -> nextThreads.copy(
-                                        archivedLoading = false,
-                                        archivedLoaded = true,
-                                        archivedSupported = false,
-                                        archivedSessions = emptyList(),
-                                    )
-                                    ArchivedFetchResult.Failed -> nextThreads.copy(
-                                        archivedLoading = false,
-                                    )
-                                }
-                            } else {
-                                nextThreads = nextThreads.copy(archivedLoading = false)
-                            }
-                            cur.copy(
-                                mainAssistantSessionId = nextThreads.mainSessionId,
-                                assistantThreads = nextThreads,
-                            )
-                        }
+            return
+        }
+        val manager = resolveManagerLocked()
+        val api = resolveApiLocked(hubGen, manager)
+        if (api == null) {
+            state.update { cur ->
+                cur.copy(
+                    assistantThreads = cur.assistantThreads.copy(
+                        hubGeneration = hubGen,
+                        loading = false,
+                        archivedLoading = false,
+                    ),
+                )
+            }
+            return
+        }
+        refreshSeq += 1L
+        val seq = refreshSeq
+        val capturedMutationSeq = mutationSeq
+        refreshJob?.cancel()
+        val runScope = activeScopeLocked() ?: defaultScope
+        state.update { cur ->
+            cur.copy(
+                assistantThreads = cur.assistantThreads.copy(
+                    hubGeneration = hubGen,
+                    loading = true,
+                    archivedLoading = includeArchived || cur.assistantThreads.archivedLoading,
+                ),
+            )
+        }
+        val job = runScope.launch(ioDispatcher) {
+            try {
+                val (config, archivedResult) = fetchSnapshot(api, includeArchived)
+                synchronized(hubStorageLock) {
+                    if (currentGenLocked() != hubGen || refreshSeq != seq || mutationSeq != capturedMutationSeq) {
+                        return@launch
                     }
-                } catch (ce: CancellationException) {
-                    clearLoadingIfCurrent(hubGen, seq)
-                    throw ce
-                } catch (error: Throwable) {
-                    val (errKind, detail) = SpatialAssistantThreadsModel.classifyFailure(error)
-                    synchronized(hubStorageLock) {
-                        if (currentGenLocked() != hubGen || refreshSeq != seq || mutationSeq != capturedMutationSeq) {
-                            return@launch
+                    state.update { cur ->
+                        var nextThreads = SpatialAssistantThreadsModel.applyConfig(
+                            prev = cur.assistantThreads,
+                            config = config,
+                            manager = manager,
+                            hubGen = hubGen,
+                        )
+                        if (archivedResult != null) {
+                            nextThreads = when (archivedResult) {
+                                is ArchivedFetchResult.Loaded -> nextThreads.copy(
+                                    archivedLoading = false,
+                                    archivedLoaded = true,
+                                    archivedSupported = true,
+                                    archivedSessions = archivedResult.sessions,
+                                )
+                                ArchivedFetchResult.Unsupported -> nextThreads.copy(
+                                    archivedLoading = false,
+                                    archivedLoaded = true,
+                                    archivedSupported = false,
+                                    archivedSessions = emptyList(),
+                                )
+                                ArchivedFetchResult.Failed -> nextThreads.copy(
+                                    archivedLoading = false,
+                                )
+                            }
+                        } else {
+                            nextThreads = nextThreads.copy(archivedLoading = false)
                         }
+                        cur.copy(
+                            mainAssistantSessionId = nextThreads.mainSessionId,
+                            assistantThreads = nextThreads,
+                        )
+                    }
+                }
+            } catch (ce: CancellationException) {
+                clearLoadingIfCurrent(hubGen, seq)
+                throw ce
+            } catch (error: Throwable) {
+                val (errKind, detail) = SpatialAssistantThreadsModel.classifyFailure(error)
+                synchronized(hubStorageLock) {
+                    if (currentGenLocked() != hubGen || refreshSeq != seq || mutationSeq != capturedMutationSeq) {
+                        return@launch
+                    }
+                    if (preserveErrorFeedback) {
+                        state.update { cur ->
+                            cur.copy(
+                                assistantThreads = cur.assistantThreads.copy(
+                                    loading = false,
+                                    archivedLoading = false,
+                                ),
+                            )
+                        }
+                    } else {
                         val nonce = ++feedbackCounter
                         state.update { cur ->
                             cur.copy(
@@ -213,12 +238,29 @@ internal class SpatialAssistantThreadsCoordinator(
                     }
                 }
             }
-            refreshJob = job
-            job.invokeOnCompletion {
-                synchronized(hubStorageLock) {
-                    if (refreshJob === job) refreshJob = null
-                }
+        }
+        refreshJob = job
+        job.invokeOnCompletion {
+            synchronized(hubStorageLock) {
+                if (refreshJob === job) refreshJob = null
             }
+        }
+    }
+
+    private fun drainPendingRefreshLocked(
+        hubGen: Long,
+        preserveErrorFeedback: Boolean,
+    ) {
+        if (!pendingRefreshAfterMutation) return
+        val includeArchived = pendingRefreshIncludeArchived
+        pendingRefreshAfterMutation = false
+        pendingRefreshIncludeArchived = false
+        if (currentGenLocked() == hubGen && !mutationActive) {
+            launchRefreshLocked(
+                includeArchived = includeArchived,
+                expectedHubGen = hubGen,
+                preserveErrorFeedback = preserveErrorFeedback,
+            )
         }
     }
 
@@ -1057,6 +1099,7 @@ internal class SpatialAssistantThreadsCoordinator(
                     if (mutationJob === job) {
                         mutationJob = null
                         mutationActive = false
+                        drainPendingRefreshLocked(hubGen = hubGen, preserveErrorFeedback = false)
                     }
                 }
             }
@@ -1068,10 +1111,37 @@ internal class SpatialAssistantThreadsCoordinator(
         errKind: SpatialAssistantThreadsErrorKind,
         detail: String?,
     ) {
-        finishError(ctx, errKind, detail)
-        if (errKind in AUTO_REFRESH_ON_ERROR_KINDS && !ctx.demoMode) {
+        val triggerLiveRefresh: Boolean
+        synchronized(hubStorageLock) {
+            if (currentGenLocked() != ctx.hubGen || mutationSeq != ctx.seq) return
+            mutationActive = false
+            val nonce = ++feedbackCounter
+            state.update { cur ->
+                cur.copy(
+                    assistantThreads = cur.assistantThreads.copy(
+                        busy = false,
+                        feedbackKind = null,
+                        feedbackErrorKind = errKind,
+                        feedbackDetail = detail,
+                        feedbackNonce = nonce,
+                    ),
+                )
+            }
+            triggerLiveRefresh = errKind in AUTO_REFRESH_ON_ERROR_KINDS && !ctx.demoMode
+            if (triggerLiveRefresh) {
+                pendingRefreshAfterMutation = false
+                pendingRefreshIncludeArchived = false
+                launchRefreshLocked(
+                    includeArchived = true,
+                    expectedHubGen = ctx.hubGen,
+                    preserveErrorFeedback = true,
+                )
+            } else {
+                drainPendingRefreshLocked(hubGen = ctx.hubGen, preserveErrorFeedback = true)
+            }
+        }
+        if (triggerLiveRefresh) {
             onRefreshLiveSnapshot(ctx.hubGen)
-            refresh(includeArchived = true, expectedHubGen = ctx.hubGen)
         }
     }
 
@@ -1128,6 +1198,7 @@ internal class SpatialAssistantThreadsCoordinator(
                     assistantThreads = nextThreads,
                 )
             }
+            drainPendingRefreshLocked(hubGen = ctx.hubGen, preserveErrorFeedback = false)
         }
         onRefreshLiveSnapshot(ctx.hubGen)
     }
@@ -1151,6 +1222,7 @@ internal class SpatialAssistantThreadsCoordinator(
                     ),
                 )
             }
+            drainPendingRefreshLocked(hubGen = ctx.hubGen, preserveErrorFeedback = false)
         }
     }
 
@@ -1174,6 +1246,7 @@ internal class SpatialAssistantThreadsCoordinator(
                     ),
                 )
             }
+            drainPendingRefreshLocked(hubGen = ctx.hubGen, preserveErrorFeedback = true)
         }
     }
 
@@ -1184,6 +1257,7 @@ internal class SpatialAssistantThreadsCoordinator(
             state.update { cur ->
                 cur.copy(assistantThreads = cur.assistantThreads.copy(busy = false))
             }
+            drainPendingRefreshLocked(hubGen = ctx.hubGen, preserveErrorFeedback = false)
         }
     }
 

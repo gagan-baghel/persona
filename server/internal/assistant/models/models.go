@@ -41,7 +41,7 @@ var assistantConfigDirs = []string{assistantConfigDirPrivate, AssistantConfigDir
 type ModelRecord struct {
 	Revision int64                      `json:"revision"`
 	Binding  assistantwire.ModelBinding `json:"binding"`
-	// Candidates: an extension's purpose only, what the user decided about its candidate models (model_candidates.go).
+	// Candidates is the purpose's optional ordered model fallback setting (model_candidates.go).
 	Candidates *CandidateSetting `json:"candidates,omitempty"`
 	// Role holds the supplementary fields of assistant.supervise. Its launch binding is Binding above.
 	Role *supervisionRole `json:"role,omitempty"`
@@ -116,8 +116,8 @@ type ModelPurpose struct {
 	Fields               []string                               `json:"fields"`
 	ProviderIDs          []string                               `json:"provider_ids"`
 	ConfigDirs           []string                               `json:"config_dirs,omitempty"` // assistant only: the profiles its new conversations can start in
-	// Candidates (an extension's purpose only, #10398): its candidate models as the extension sends them, and as the
-	// user keeps, switches off or replaces them (model_candidates.go).
+	// Candidates is an API purpose's ordered fallback editor (model_candidates.go). An extension also sees its
+	// recently requested lists; a built-in purpose starts with only its binding.
 	Candidates *modelCandidates `json:"candidates,omitempty"`
 	// Usage is what the purpose's calls of the last 7 days added up to (model_usage.go); the list only, none without calls.
 	Usage *db.ModelUsage `json:"usage,omitempty"`
@@ -506,8 +506,8 @@ func (c *Component) SaveModelRecord(ctx context.Context, id string, revision int
 	return c.WriteModelRecord(ctx, id, revision, b, nil, false)
 }
 
-// WriteModelRecord is saveModelRecord that also sets an extension purpose's candidate setting when setCandidates
-// (nil: the extension's own list); otherwise the stored setting is kept.
+// WriteModelRecord is saveModelRecord that also sets a purpose's candidate setting when setCandidates (nil: no
+// fallback list, or the extension's own list); otherwise the stored setting is kept.
 func (c *Component) WriteModelRecord(ctx context.Context, id string, revision int64, b assistantwire.ModelBinding, candidates *CandidateSetting, setCandidates bool, pool ...*proto.ExecutionPoolID) error {
 	var poolPatch *proto.ExecutionPoolID
 	if len(pool) > 0 {
@@ -530,7 +530,7 @@ func (c *Component) writeModelRecordSwitch(ctx context.Context, id string, revis
 	if poolPatch != nil {
 		r.Pool = *poolPatch
 	}
-	if id == PurposeSupervise || (!setCandidates && isExtensionPurpose(id)) || (poolPatch == nil && poolPurpose(id)) {
+	if id == PurposeSupervise || !setCandidates || (poolPatch == nil && poolPurpose(id)) {
 		var old ModelRecord
 		if _, err := st.Setting(ctx, ModelRecordKey(id), &old); err != nil {
 			return err

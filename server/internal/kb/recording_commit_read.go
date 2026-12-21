@@ -47,6 +47,14 @@ func (s *Store) recordingRead(id, name string) ([]byte, error) {
 	}
 	s.recFilesMu.RLock()
 	defer s.recFilesMu.RUnlock()
+	return s.recordingReadLocked(id, name)
+}
+
+// recordingReadLocked is recordingRead with the recFilesMu lock already held
+// (read or write). Aggregations that must be one point-in-time snapshot take
+// the lock once and call this for every file, so a meta read and a later
+// parts/books/assets read cannot straddle a writer's rename.
+func (s *Store) recordingReadLocked(id, name string) ([]byte, error) {
 	undo, err := s.readRecordingUndo(id)
 	if err != nil {
 		return nil, err

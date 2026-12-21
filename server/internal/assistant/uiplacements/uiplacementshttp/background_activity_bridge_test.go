@@ -169,6 +169,63 @@ func TestReconcileDefaultHiddenLeavesLayoutUntouched(t *testing.T) {
 	}
 }
 
+// A legacy row can carry the leaf only in a narrower scope (e.g. ios:compact=pinned) with no global override. When
+// the canonical fold is expanded, the narrower leaf must be rewritten to pinned AND a global pinned override must be
+// synthesized; treating the narrow bucket as the global carrier left the global sheet at baseline hidden and broke the
+// single global product switch.
+func TestReconcileNarrowOnlyOverrideSynthesizesGlobal(t *testing.T) {
+	narrow := func() *assistantwire.UIPlacementState {
+		return &assistantwire.UIPlacementState{
+			Layout: assistantwire.UIPlacementLayout{Overrides: []assistantwire.UIPlacementBucket{
+				{Scope: "ios:compact", RegionID: messageProcessBlocks, Entries: []assistantwire.UIPlacementEntry{
+					{ID: messageBackgroundActivity, Visibility: pinned},
+				}},
+			}},
+		}
+	}
+
+	t.Run("expanded rewrites narrow and synthesizes global pinned", func(t *testing.T) {
+		state := narrow()
+		ReconcileBackgroundActivityState(state, false)
+
+		var narrowVis, globalVis string
+		var globalBuckets int
+		for _, bucket := range state.Layout.Overrides {
+			if bucket.RegionID != messageProcessBlocks {
+				continue
+			}
+			if bucket.Scope == "global" {
+				globalBuckets++
+				globalVis = string(composerEntry(bucket, messageBackgroundActivity).Visibility)
+			}
+			if bucket.Scope == "ios:compact" {
+				narrowVis = string(composerEntry(bucket, messageBackgroundActivity).Visibility)
+			}
+		}
+		if globalBuckets != 1 {
+			t.Fatalf("global buckets = %d, want exactly one synthesized global", globalBuckets)
+		}
+		if globalVis != string(pinned) {
+			t.Fatalf("synthesized global visibility = %q, want pinned", globalVis)
+		}
+		if narrowVis != string(pinned) {
+			t.Fatalf("narrow override visibility = %q, want pinned", narrowVis)
+		}
+	})
+
+	t.Run("folded rewrites narrow to hidden but synthesizes nothing", func(t *testing.T) {
+		state := narrow()
+		ReconcileBackgroundActivityState(state, true)
+		if len(state.Layout.Overrides) != 1 {
+			t.Fatalf("folded narrow-only read must keep only the narrow bucket, got %+v", state.Layout.Overrides)
+		}
+		bucket := state.Layout.Overrides[0]
+		if bucket.Scope != "ios:compact" || composerEntry(bucket, messageBackgroundActivity).Visibility != hidden {
+			t.Fatalf("narrow bucket = %+v, want ios:compact hidden", bucket)
+		}
+	})
+}
+
 func TestBackgroundActivityVisibilityBatch(t *testing.T) {
 	op := func(vis assistantwire.UIPlacementVisibility) assistantwire.UIPlacementOp {
 		return assistantwire.UIPlacementOp{

@@ -638,6 +638,11 @@ func (b *t3codeBridge) checkIdle(ctx context.Context) bool {
 		if th.ThreadID == "" || seen[th.ThreadID] || ctx.Err() != nil {
 			return false
 		}
+		// A completed foreground run may still own background tasks. An
+		// older server that omits this field has not proved that they stopped.
+		if th.PendingBackgroundTasks == nil || len(*th.PendingBackgroundTasks) != 0 {
+			return false
+		}
 		seen[th.ThreadID] = true
 		switch th.Status {
 		case "idle", "completed", "interrupted", "cancelled", "failed", "rolled_back":

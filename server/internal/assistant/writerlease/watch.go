@@ -18,7 +18,11 @@ type Watch struct {
 	onLost     atomic.Pointer[func()]
 	lostOnce   sync.Once
 	reclaiming atomic.Bool
+	handover   HandoverRegistry
 }
+
+// Handover returns the service's Class-C handover snapshot participant registry.
+func (w *Watch) Handover() *HandoverRegistry { return &w.handover }
 
 // SetOnLost sets the handler a confirmed lease loss calls; nil removes it.
 func (w *Watch) SetOnLost(fn func()) {

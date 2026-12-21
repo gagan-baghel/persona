@@ -542,6 +542,16 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 	svc.running.Store(&ctx)
 	svc.setWriterLeaseLostHandler(leaseSession.TriggerLost)
 	svc.writerLease.SetFence(leaseSession.Fence()) // its sends stop when the lease is no longer certainly its own
+	if gen, rerr := RestoreHandoverSnapshot(ctx, svc); rerr != nil {
+		logf("handover snapshot restore skipped: %v", rerr)
+	} else if gen > 0 {
+		logf("handover snapshot restored (generation %d)", gen)
+		if l := database.WriterLease(); l == nil || !l.Probation {
+			if cerr := ConfirmHandoverSnapshot(ctx, svc, gen); cerr != nil {
+				logf("handover snapshot confirm (generation %d): %v", gen, cerr)
+			}
+		}
+	}
 	// When the north star's recording began (northstar/north_star.go).
 	go svc.northStar().RecordingStarted(ctx)
 	if o.Ready != nil {
@@ -574,6 +584,11 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		}()
 	}
 	err = peers.Run(ctx, stop, func(ctx context.Context) error { return bh.Run(ctx, svc) })
+	snapCtx, snapCancel := context.WithTimeout(db.Control(context.Background()), defaultWriterLeaseReleaseTimeout)
+	if _, serr := CaptureHandoverSnapshot(snapCtx, svc); serr != nil {
+		logf("handover snapshot capture on stop: %v", serr)
+	}
+	snapCancel()
 	if developmentDone != nil {
 		if image := <-developmentDone; image != nil {
 			return image

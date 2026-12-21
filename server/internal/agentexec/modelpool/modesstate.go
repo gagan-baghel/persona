@@ -96,6 +96,7 @@ func EffortConfirmKey(picker string, refresh bool, refreshedScreen string) (key 
 // record should take and whether anything the caller asked for actually differs from the previous values.
 type StoppedSettingsPatch struct {
 	mode       string
+	prevMode   string
 	modeAt     int64
 	setMode    bool
 	effort     string
@@ -110,6 +111,7 @@ type StoppedSettingsPatch struct {
 func NewStoppedSettingsPatch(mode, effort, requestedModel, storedModel string, nowNano int64, prevMode, prevEffort, prevModel string) StoppedSettingsPatch {
 	p := StoppedSettingsPatch{
 		mode:      mode,
+		prevMode:  prevMode,
 		modeAt:    nowNano,
 		setMode:   mode != "",
 		effort:    effort,
@@ -128,6 +130,9 @@ func (p StoppedSettingsPatch) SetMode() bool { return p.setMode }
 
 // Mode is the requested mode.
 func (p StoppedSettingsPatch) Mode() string { return p.mode }
+
+// PrevMode is the session's previous mode before applying the patch.
+func (p StoppedSettingsPatch) PrevMode() string { return p.prevMode }
 
 // ModeAt is the Unix-nano stamp for the explicit mode pick.
 func (p StoppedSettingsPatch) ModeAt() int64 { return p.modeAt }

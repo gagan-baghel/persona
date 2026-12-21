@@ -859,9 +859,12 @@ func (s *Component) resolvePurposeClientMode(ctx context.Context, id, operation 
 		// Switched off by the owner (triage_operations.go): nothing is sent, counted or fed to the circuit.
 		return nil, ai.Config{}, purposeDisabledError{}
 	}
-	b, err := s.ResolveModel(ctx, id)
+	b, record, err := s.resolveModelRecord(ctx, id, nil)
 	if err != nil {
 		return nil, ai.Config{}, err
+	}
+	if !isExtensionPurpose(id) && record.Candidates != nil && record.Candidates.Mode == CandidatesCustom && len(record.Candidates.Custom) > 0 {
+		return s.resolvePurposeCandidateClient(ctx, id, operation, b, record.Candidates.Custom, directOnly, failFastOnOpen, requireImages)
 	}
 	if name, ok := strings.CutPrefix(b.Provider, "launcher."); ok {
 		stored := s.StoredLaunchers(ctx)
@@ -1029,7 +1032,8 @@ func (c *Component) resolveHealthyPurposeFallback(ctx context.Context, purpose s
 	}
 
 	hidden := c.HiddenLaunchers(ctx)
-	candidates = fallback.ExpandBindings(managedLaunchersOf(c.StoredLaunchers(ctx)), candidates)
+	stored := c.StoredLaunchers(ctx)
+	candidates = fallback.ExpandBindings(managedLaunchersOf(stored), candidates)
 	primaryModel := cmp.Or(primaryCfg.Model, primary.Model)
 	seen := map[PurposeHealthKey]bool{}
 
@@ -1041,6 +1045,9 @@ func (c *Component) resolveHealthyPurposeFallback(ctx context.Context, purpose s
 		}
 		launcherName, isLauncher := strings.CutPrefix(cand.Provider, "launcher.")
 		if isLauncher && (proto.IsExternalLauncher(launcherName) || slices.Contains(hidden, launcherName)) {
+			continue
+		}
+		if _, unlisted := unlistedFallbackTarget(stored, proto.FallbackTarget{Provider: cand.Provider, Model: cand.Model}, ""); unlisted {
 			continue
 		}
 		cfg, err := c.ApiConfig(ctx, cand)
@@ -1087,22 +1094,67 @@ func (c *Component) resolveHealthyPurposeFallback(ctx context.Context, purpose s
 	return "", ai.Config{}, false, 0, false
 }
 
-func (s *Component) resolveFallbackProviderClient(ctx context.Context, id, operation string, b assistantwire.ModelBinding, stored []StoredLauncher, name string, directOnly, failFastOnOpen, requireImages bool) (*ai.Client, ai.Config, error) {
+func (s *Component) purposeFallbackBindings(ctx context.Context, id string) []assistantwire.ModelBinding {
 	pf := s.purposeFallbacks(ctx)
-	var extras []assistantwire.ModelBinding
+	var out []assistantwire.ModelBinding
 	for _, key := range []string{id, ModelCategoryID(id), "*"} {
-		extras = append(extras, toModelBindings(pf[key])...)
+		out = append(out, toModelBindings(pf[key])...)
 	}
-	rawTargets := fallback.ExpandWithExtras(managedLaunchersOf(stored), name, b.Model, b.Effort, extras)
+	return out
+}
+
+// fallbackChainTarget keeps the configured binding that produced a concrete target. Sorting's shared-circuit check
+// needs that pre-expansion identity, while independent custom and purpose fallbacks keep their own binding.
+type fallbackChainTarget struct {
+	target proto.FallbackTarget
+	source assistantwire.ModelBinding
+}
+
+func expandFallbackChainTargets(stored []StoredLauncher, bindings []assistantwire.ModelBinding) []fallbackChainTarget {
+	providers := managedLaunchersOf(stored)
+	var out []fallbackChainTarget
+	for _, source := range bindings {
+		targets := fallback.ExpandWithExtras(providers, "", "", "", []assistantwire.ModelBinding{source})
+		for _, target := range targets {
+			out = append(out, fallbackChainTarget{target: target, source: source})
+		}
+	}
+	return out
+}
+
+func (s *Component) resolveFallbackProviderClient(ctx context.Context, id, operation string, b assistantwire.ModelBinding, stored []StoredLauncher, name string, directOnly, failFastOnOpen, requireImages bool) (*ai.Client, ai.Config, error) {
+	bindings := append([]assistantwire.ModelBinding{b}, s.purposeFallbackBindings(ctx, id)...)
+	rawTargets := expandFallbackChainTargets(stored, bindings)
+	primaryKey := PurposeHealthKey{Purpose: id, Provider: b.Provider, Model: cmp.Or(b.Model, name)}
+	return s.resolveFallbackChainClient(ctx, id, operation, name, primaryKey, rawTargets, stored, b.Model, directOnly, failFastOnOpen, requireImages)
+}
+
+// resolvePurposeCandidateClient puts the evaluated binding first and its custom fallbacks after it. Shared purposes
+// inherit the owner record through resolveModelRecord; the separately configured purpose fallbacks remain last.
+func (s *Component) resolvePurposeCandidateClient(ctx context.Context, id, operation string, primary assistantwire.ModelBinding, custom []assistantwire.ModelBinding, directOnly, failFastOnOpen, requireImages bool) (*ai.Client, ai.Config, error) {
+	stored := s.StoredLaunchers(ctx)
+	bindings := append([]assistantwire.ModelBinding{primary}, custom...)
+	bindings = append(bindings, s.purposeFallbackBindings(ctx, id)...)
+	rawTargets := expandFallbackChainTargets(stored, bindings)
+	primaryKey := PurposeHealthKey{Purpose: id, Provider: primary.Provider, Model: primary.Model}
+	return s.resolveFallbackChainClient(ctx, id, operation, ModelRecordKey(id), primaryKey, rawTargets, stored, primary.Model, directOnly, failFastOnOpen, requireImages)
+}
+
+func (s *Component) resolveFallbackChainClient(ctx context.Context, id, operation, name string, primaryKey PurposeHealthKey, rawTargets []fallbackChainTarget, stored []StoredLauncher, forcedModel string, directOnly, failFastOnOpen, requireImages bool) (*ai.Client, ai.Config, error) {
 	hidden := s.HiddenLaunchers(ctx)
 	type resolvedTarget struct {
 		target proto.FallbackTarget
+		source assistantwire.ModelBinding
 		cfg    ai.Config
 	}
 	seen := map[PurposeHealthKey]bool{}
 	var ready []resolvedTarget
-	for _, t := range rawTargets {
+	for _, raw := range rawTargets {
+		t := raw.target
 		if t.Provider == "" {
+			continue
+		}
+		if _, unlisted := unlistedFallbackTarget(stored, t, forcedModel); unlisted {
 			continue
 		}
 		if ln, ok := strings.CutPrefix(t.Provider, "launcher."); ok && (proto.IsExternalLauncher(ln) || slices.Contains(hidden, ln)) {
@@ -1119,7 +1171,7 @@ func (s *Component) resolveFallbackProviderClient(ctx context.Context, id, opera
 		}
 		seen[k] = true
 		t.Model = model
-		ready = append(ready, resolvedTarget{target: t, cfg: cfg})
+		ready = append(ready, resolvedTarget{target: t, source: raw.source, cfg: cfg})
 	}
 	if len(ready) == 0 {
 		if directOnly {
@@ -1142,7 +1194,7 @@ func (s *Component) resolveFallbackProviderClient(ctx context.Context, id, opera
 			s.purposeHealth.isCoolingDown(key) {
 			continue
 		}
-		if sortingKey, shares := s.sortingCircuitKey(ctx, id, b, key); shares && s.purposeHealth.isCoolingDown(sortingKey) {
+		if sortingKey, shares := s.sortingCircuitKey(ctx, id, rt.source, key); shares && s.purposeHealth.isCoolingDown(sortingKey) {
 			continue
 		}
 		firstCfg = rt.cfg
@@ -1152,7 +1204,14 @@ func (s *Component) resolveFallbackProviderClient(ctx context.Context, id, opera
 	if failFastOnOpen && !anyEligible {
 		return nil, ai.Config{}, ErrPurposeCircuitOpen
 	}
-	primaryKey := PurposeHealthKey{Purpose: id, Provider: b.Provider, Model: cmp.Or(b.Model, name)}
+	if primaryKey.Model == "" {
+		for _, rt := range ready {
+			if rt.target.Provider == primaryKey.Provider {
+				primaryKey.Model = rt.target.Model
+				break
+			}
+		}
+	}
 	client := ai.NewDelegate(firstCfg, func(callCtx context.Context, req ai.Request) (ai.Reply, error) {
 		return fallback.RunChain(callCtx, req, targets, func(callCtx context.Context, idx int, target proto.FallbackTarget, callReq ai.Request) (ai.Reply, error) {
 			cfg := ready[idx].cfg
@@ -1177,7 +1236,7 @@ func (s *Component) resolveFallbackProviderClient(ctx context.Context, id, opera
 					s.terminalCooldown.DeferProbeUntil(termKey, termToken, until)
 				}
 			}
-			sorting, through, sharesSorting := s.acquireSorting(callCtx, id, b, cfg, key)
+			sorting, through, sharesSorting := s.acquireSorting(callCtx, id, ready[idx].source, cfg, key)
 			if sharesSorting && !through {
 				releaseTerm(time.Time{})
 				return ai.Reply{}, fallback.WrapSkip(ErrPurposeCircuitOpen)
@@ -1216,7 +1275,7 @@ func (s *Component) resolveFallbackProviderClient(ctx context.Context, id, opera
 			}
 			return reply, err
 		}, func(from, to proto.FallbackTarget, err error) {
-			s.host.Logf("fallback provider %s (%s): %s/%s failed (%s); degrading to %s/%s",
+			s.host.Logf("model fallback %s (%s): %s/%s failed (%s); degrading to %s/%s",
 				name, id, from.Provider, from.Model, ai.LogReason(err), to.Provider, to.Model)
 		})
 	})

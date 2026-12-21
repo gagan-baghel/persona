@@ -64,8 +64,9 @@ type DB struct {
 	// pids are the server processes of this pool's connections (OtherManagers tells them from another process's).
 	pids *pidSet
 	// writerLease, when set on a manager pool, fences all setting writes against the active epoch (writer_lease.go).
-	writerLease atomic.Pointer[ManagerWriterLease]
-	writerFence writerFenceState
+	writerLease      atomic.Pointer[ManagerWriterLease]
+	writerFence      writerFenceState
+	probationOverlay settingsOverlay
 	// Throttled timestamps (unix nanos) for piggybacked bounded expiry cleanup on write paths.
 	spoolDedupePruneAt atomic.Int64
 	poolResPruneAt     atomic.Int64

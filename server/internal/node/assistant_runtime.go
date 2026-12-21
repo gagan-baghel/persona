@@ -417,13 +417,13 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	}
 	if isGuest {
 		if !orch.Empty() {
-			return "", errors.New("guest sessions do not support orchestrator settings")
+			return "", refusal("unsupported", "guest sessions do not support orchestrator settings", nil)
 		}
 		orch = nil
 	}
 	if !orch.Empty() {
 		if !isAgy {
-			return "", errors.New("orchestrator settings require an Antigravity runtime")
+			return "", refusal("unsupported", "orchestrator settings require an Antigravity runtime", nil)
 		}
 		if pickedModel != "" && !proto.IsOrchestratorModelID(pickedModel) {
 			return "", refusal("orchestrator_requires_orchestrator_model", "Orchestrator planner and executor settings require an Orchestrator model", nil)
@@ -579,7 +579,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 					n.closeUnattestedRuntimeSession(ctx, h, attestedID)
 				}
 			}
-			return "", n.localizeSupervisionRefusal(ctx, runtimeextras.NormalizeAgyAuthError(isAgy, err, cmp.Or(launcher, agyAgent)))
+			return "", n.localizeSupervisionRefusal(ctx, runtimeextras.NormalizeAgyPreExecError(isAgy, err, cmp.Or(launcher, agyAgent)))
 		}
 		if origin == originInbox && !isGuest {
 			attestedID, attested := n.runtimes.attestedSessionOf(pendingOrigin)
@@ -996,7 +996,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			return "", errors.New("antigravity inbox session failed origin re-attestation")
 		}
 	}
-	if err = runtimeextras.NormalizeAgyAuthError(isAgy, err, cmp.Or(launcher, agyAgent)); err != nil {
+	if err = runtimeextras.NormalizeAgyPreExecError(isAgy, err, cmp.Or(launcher, agyAgent)); err != nil {
 		n.logRuntimeSendErr(h, "session.send", id, err)
 		if origin == originInbox && !startedNew && originChanged && resumePendingOrigin != nil {
 			if attestedID, attested := n.runtimes.abortOriginStartIfUnattested(resumePendingOrigin); attested && attestedID == id {

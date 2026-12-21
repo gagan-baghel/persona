@@ -128,8 +128,11 @@ func ReconcileBackgroundActivityState(state *assistantwire.UIPlacementState, fol
 		setExistingWireEntryVisibility(&state.Effective[i], messageProcessBlocks, messageBackgroundActivity, visibility)
 	}
 	// The fold toggle is one global product decision, so every scope sheet carrying a stored leaf must agree with
-	// the canonical value.
-	carried := false
+	// the canonical value. Track whether the global sheet itself carries the leaf: a legacy narrower-only override
+	// (e.g. ios:compact=pinned with no global leaf) must not count as carrying the global decision, otherwise an
+	// expanded canonical value would leave the global override absent and the global projection stuck at baseline
+	// hidden while the narrower sheet reads pinned.
+	globalCarried := false
 	for i := range state.Layout.Overrides {
 		bucket := &state.Layout.Overrides[i]
 		if bucket.RegionID != messageProcessBlocks {
@@ -138,13 +141,15 @@ func ReconcileBackgroundActivityState(state *assistantwire.UIPlacementState, fol
 		for j := range bucket.Entries {
 			if bucket.Entries[j].ID == messageBackgroundActivity {
 				bucket.Entries[j].Visibility = visibility
-				carried = true
+				if bucket.Scope == "global" {
+					globalCarried = true
+				}
 			}
 		}
 	}
-	// No stored leaf means the baseline default (hidden = folded) already matches canonical. Only synthesize a global
+	// No global leaf means the baseline default (hidden = folded) already matches canonical. Only synthesize a global
 	// override when canonical expands (pinned), so default reads stay byte-identical to the stored projection.
-	if !carried && visibility == pinned {
+	if !globalCarried && visibility == pinned {
 		state.Layout.Overrides = upsertGlobalOverride(state.Layout.Overrides, messageProcessBlocks, messageBackgroundActivity, visibility)
 	}
 }

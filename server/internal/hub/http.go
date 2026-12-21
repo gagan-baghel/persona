@@ -1040,7 +1040,7 @@ func (h *Hub) listSessions(w http.ResponseWriter, r *http.Request) {
 		}
 		lists = append(lists, stampedList{h.withoutSpaceSessions(r, h.shown(m.cfg.ID, m.keptSessions())), owner})
 	}
-	writeSessionLists(w, lists)
+	writeSessionLists(w, lists, h.requestLang(r))
 }
 
 // stampedList is a machine's list as kept, and the manager its sessions go out with.
@@ -1052,7 +1052,7 @@ type stampedList struct {
 const sessionsFlushAt = 32 << 10
 
 // writeSessionLists streams bounded, manager-stamped rows without cloning the retained lists.
-func writeSessionLists(w http.ResponseWriter, lists []stampedList) {
+func writeSessionLists(w http.ResponseWriter, lists []stampedList, lang i18n.Lang) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	var buf bytes.Buffer
 	buf.Grow(sessionsFlushAt + 8<<10)
@@ -1064,6 +1064,7 @@ func writeSessionLists(w http.ResponseWriter, lists []stampedList) {
 		for i := range l.list {
 			scratch = l.list[i] // a plain struct copy: the slices point into the kept list, only nilled here
 			scratch.Manager = l.manager
+			scratch.AttentionReason = sessioncache.AttentionReason(lang, scratch.AttentionReason)
 			scratch.CutLegacyList()
 			mark := buf.Len()
 			if n > 0 {

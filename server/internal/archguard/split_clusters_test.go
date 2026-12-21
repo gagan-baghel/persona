@@ -37,8 +37,10 @@ var movedClusters = []struct {
 	// The AdapterKey-indexed driver bridge registry (W5-7, #34702): the per-driver bridge fields RuntimeHost used to
 	// carry converged into bridgehub.Registry, Entry and the Key/StateAs helpers. runtimehost.go stays as the root side
 	// (the RuntimeHost struct, the bridges field, registerBridges and the typed paseo/orca/cindy/t3code/agy accessors)
-	// and runtimehost_hubwait.go keeps the hub-wait wiring; neither declares a bridgehub export again.
-	{"node", "node/bridgehub", nil, nil},
+	// and runtimehost_hubwait.go keeps the hub-wait wiring; neither declares a bridgehub export again. W8-2c (#33387)
+	// folded the flat node/bridgehub micro-package into the agentexec domain as agentexec/bridgehub; the cluster stays
+	// out of the node root and the guard now pins its coarse-domain home.
+	{"node", "agentexec/bridgehub", nil, nil},
 	// The secure per-plugin runtime relay socket, short-lived tickets and namespace/pool (W7-2b #34718, review fixes
 	// #34738), with the flat remote-driver wire in agentexec/remotedriver. The root keeps the wiring: plugins.go holds
 	// the runtimeRelay field, plugins_run.go leases and starts a plugin relay, and runtimehost.go resolves the hello.
@@ -178,10 +180,11 @@ var movedClusters = []struct {
 	// locks every netdiag export out of the root.
 	{"node", "node/netdiag", nil, nil},
 	// The display inventory moved whole as displays.go into displays (#32156); browser.go, computer.go and
-	// lcu_status.go stay as root callers.
-	{"node", "node/displays", []string{"displays"}, nil},
+	// lcu_status.go stay as root callers. W8-2c (#33387) folded node/displays into machineops/displays.
+	{"node", "machineops/displays", []string{"displays"}, nil},
 	// The background match helper moved whole from bgmatch.go (#32970); bgscan.go stays as the root scanner caller.
-	{"node", "node/bgmatch", []string{"bgmatch"}, nil},
+	// W8-2c (#33387) folded node/bgmatch into the transcript leaf domain as transcript/bgmatch.
+	{"node", "transcript/bgmatch", []string{"bgmatch"}, nil},
 	// The "answer again" turn restart moved whole from assistant_answer_again.go (#29817); assistant.go,
 	// assistant_start.go, hooks.go and node.go keep the turn wiring.
 	{"node", "node/turnresume", []string{"assistant_answer_again"}, nil},
@@ -196,8 +199,9 @@ var movedClusters = []struct {
 	{"node", "node/compactbeforeinput", nil, nil},
 	// Compaction liveness (#33733) extracted from the retained compact_before_send.go.
 	{"node", "node/compactliveness", nil, nil},
-	// Goal-pause coordination (#33849/#33940) extracted from the retained codex_goal_sync.go.
-	{"node", "node/goalpause", nil, nil},
+	// Goal-pause coordination (#33849/#33940) extracted from the retained codex_goal_sync.go. W8-2c (#33387) folded
+	// node/goalpause into sessionexec/goalpause.
+	{"node", "sessionexec/goalpause", nil, nil},
 	// Hub watch stdio-silence / transcript rendering (#30709); stdio_stop.go and node.go stay root.
 	{"node", "node/hubwatch", nil, nil},
 	// Checkpoint rewind (#32176) extracted from the retained checkpoint.go and its platform process files.
@@ -257,7 +261,8 @@ var movedClusters = []struct {
 	{"node", "node/workspace", nil, nil},
 	// Transcript index store (#33309) and tail reader (#8026) extracted while the root transcript files remain callers.
 	{"node", "node/transcriptindex", nil, nil},
-	{"node", "node/transcripttail", nil, nil},
+	// W8-2c (#33387) folded the flat node/transcripttail reader into sessionexec/transcripttail.
+	{"node", "sessionexec/transcripttail", nil, nil},
 	// Assistant TUI submit (#33116) extracted from the retained assistant_tui_*.go family.
 	{"node", "node/tuisubmit", nil, nil},
 	// Scoped memory selection (#29628) moved into the coarse node/localext domain by W8-1b (#33387); the localext row
@@ -265,12 +270,14 @@ var movedClusters = []struct {
 	// by W8-1d #33387 (see the node/secgate row above).
 	{"node", "node/localext", nil, nil},
 	// Terminal /model pick (#34244) and Claude session discovery (#32762) extracted from the retained claude root files.
-	// The discovery helpers now share node/mcpcatalog with the startup Persona-MCP recovery state (#35329).
-	{"node", "node/claudemodelpick", nil, nil},
+	// The discovery helpers now share node/mcpcatalog with the startup Persona-MCP recovery state (#35329). W8-2c
+	// (#33387) folded node/claudemodelpick into agentexec/modelswitch/claudemodelpick.
+	{"node", "agentexec/modelswitch/claudemodelpick", nil, nil},
 	{"node", "node/mcpcatalog", nil, nil},
 	// Codex Desktop queue/Windows pipe (#32992), in-place rewrite (#32987) and recycled spare (#32756) extracted while the
-	// many retained codex_desktop*.go / codex root files and assistant.go stay as wiring.
-	{"node", "node/codexdesktop", nil, nil},
+	// many retained codex_desktop*.go / codex root files and assistant.go stay as wiring. W8-2c (#33387) deleted the
+	// node/codexdesktop compatibility shell: callers now import the implementation directly at agentexec/codex/codexdesktop.
+	{"node", "agentexec/codex/codexdesktop", nil, nil},
 	{"node", "node/codexrewrite", nil, nil},
 	{"node", "node/codexspare", nil, nil},
 	// Echo matching (#34102), git hunk staging (#33223), exact batch-approval gate (#33796), optional launch hook
@@ -1432,8 +1439,12 @@ var nodeDeviceDomainRoots = []string{
 // unit changed from raw node children to canonical plane groups, so the baseline is
 // re-measured honestly in this coordinated guard change; the merge-base net-zero gate
 // still forbids any actual growth. It is a ceiling, not a target, and may only fall as
-// domains converge.
-const nodeDomainGroupCeiling = 55
+// domains converge. W8-2c (#33387) folded ten historical flat micro-packages
+// (codexdesktop, claudemodelpick, agygeminidir, opencodeusage, transcripttail,
+// goalpause, displays, machinesexec, bridgehub, bgmatch) into existing coarse domains
+// as nested subpackages or deleted the codexdesktop shell, taking the measured count
+// from 55 to 45; the ceiling is re-locked to that honest measurement.
+const nodeDomainGroupCeiling = 45
 
 // nodeChildPackages returns the scanned admission packages that are direct children of internal/node:
 // exactly one path segment below the root (internal/node/<domain>). The root package internal/node
@@ -1645,14 +1656,14 @@ func TestNodeDomainGroupCountingPlanted(t *testing.T) {
 		t.Fatalf("new flat group must raise ceiling + net-zero findings, got %q", findings)
 	}
 	joined := strings.Join(findings, "\n")
-	for _, want := range []string{"above the Wave 10 ceiling 55", "more than the 55 at the merge base"} {
+	for _, want := range []string{"above the Wave 10 ceiling 45", "more than the 45 at the merge base"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("findings %q miss %q", joined, want)
 		}
 	}
 	// A ceiling-only breach is still reported without a merge base.
 	if f := nodeDomainGroupFindings(ceiling+1, ceiling, 0, false); len(f) != 1 ||
-		!strings.Contains(f[0], "above the Wave 10 ceiling 55") {
+		!strings.Contains(f[0], "above the Wave 10 ceiling 45") {
 		t.Fatalf("expected one ceiling finding without a base, got %q", f)
 	}
 }

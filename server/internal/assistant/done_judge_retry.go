@@ -14,7 +14,7 @@ import (
 )
 
 // taskDoneDeferredRetries is how many judgment passes the supervision sweep makes after the initial pass (which already
-// has one inline retry). With the 30-second sweep and turnRetryIn's 1m/2m backoff, exhaustion takes about four minutes.
+// has one inline retry). With the 30-second sweep and taskapp.TurnRetryBackoff's 1m/2m backoff, exhaustion takes about four minutes.
 // Four retries absorb short provider and parse failures without leaving a stopped task pending indefinitely or letting
 // one turn generate unbounded model calls during a longer outage.
 const taskDoneDeferredRetries = 4
@@ -110,13 +110,14 @@ func (s *Service) completionFallbackReport(ctx context.Context, t Todo, work tim
 	return "", nil
 }
 
-// A failed probe keeps the original fallback and moves only the next attempt.
+// A failed probe keeps the original fallback and moves only the next attempt. Stopped for good (stopTasks), nothing is
+// moved: the next service probes it.
 func (s *Service) deferFailedJudgmentProbe(ctx context.Context, id string, expected *turnJudged) {
 	b := &s.tasks.turns
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	e, ok := b.doc.Turns[id]
-	if !ok || e.Judged != expected {
+	if !ok || e.Judged != expected || b.judging.Stopped() {
 		return
 	}
 	j := *expected
@@ -128,6 +129,7 @@ func (s *Service) deferFailedJudgmentProbe(ctx context.Context, id string, expec
 
 // deferTaskDoneJudgment records a failed supervised judgment on its durable turn and keeps the turn unjudged while a
 // deferred retry remains. A successful later pass overwrites this state with its verdict. A new turn starts at zero.
+// Stopped for good (stopTasks), no failure is counted and the judgment is left to the next service (deferred).
 func (s *Service) deferTaskDoneJudgment(ctx context.Context, t Todo, work time.Time, judgeErr error) (deferred bool, err error) {
 	if t.Supervision == nil || judgeErr == nil || ai.IsPaused(judgeErr) || ai.IsNotConfigured(judgeErr) {
 		return false, judgeErr
@@ -135,7 +137,9 @@ func (s *Service) deferTaskDoneJudgment(ctx context.Context, t Todo, work time.T
 	b := &s.tasks.turns
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !s.turnsLocked(ctx) {
+	if b.judging.Stopped() {
+		return true, nil
+	} else if !s.turnsLocked(ctx) {
 		return false, judgeErr
 	}
 	e, ok := b.doc.Turns[t.ID]

@@ -280,6 +280,8 @@ public extension UIPlacementProjection {
     ///
     /// Mirrors server `presets.go` and Web `planPresetApply`:
     /// - `core/message.background-activity` always writes to `global`; every other leaf writes to the client scope.
+    ///   The product switch is judged by the client's full effective state; narrower visibility overrides that shadow
+    ///   the global value are cleared in the same protected batch.
     /// - Entries not yet adopted in the target scope prepend one `adopt_recommendation` binding confirmation.
     /// - The plan is unavailable on older Hubs without `presets` or when the requested preset ID is absent.
     /// - Leaves that already match the current effective layout are omitted; an already matching layout is a no-op.
@@ -328,8 +330,57 @@ public extension UIPlacementProjection {
                 guard rec.defined,
                       let recEntry = rec.entries[presetEntry.id],
                       let binding = recEntry.binding,
-                      presetHostsMatchScope(leafScope, hosts: binding.hosts) else { continue }
+                      presetHostsMatchScope(targetScope, hosts: binding.hosts) else { continue }
                 if let allowed = rec.choices[presetEntry.id]?.visibilities, !allowed.contains(visibility) { continue }
+
+                if isGlobalProductSwitch {
+                    // The global product switch can be shadowed by narrower scope overrides in the client's
+                    // inheritance chain. Judge the change by the client's full effective state and clear every
+                    // narrower visibility override in the same protected batch.
+                    let targetCurrent = presetEffective(layout: layout, recommendation: recommendation,
+                                                        scope: targetScope, regionId: regionId)
+                    let curEntry = targetCurrent.entries.first { entry in
+                        entry.id == presetEntry.id
+                            && entry.binding.map { presetHostsMatchScope(targetScope, hosts: $0.hosts) } == true
+                    }
+                    let globalCurrent = presetEffective(layout: layout, recommendation: recommendation,
+                                                        scope: global, regionId: regionId)
+                    let globalVisibility = globalCurrent.entries.first { $0.id == presetEntry.id }?.visibility
+                    // The global leaf write requires an accepted binding at the global scope itself; a binding
+                    // that exists only in a narrower layer cannot authorize set_visibility on global.
+                    let globalEntry = globalCurrent.entries.first { entry in
+                        entry.id == presetEntry.id
+                            && entry.binding.map { presetHostsMatchScope(targetScope, hosts: $0.hosts) } == true
+                    }
+                    let narrowOverrides = presetVisibilityOverrideScopes(
+                        layout, scope: targetScope, regionId: regionId, entryId: presetEntry.id)
+                    let currentVisibility = curEntry?.visibility
+                    guard currentVisibility != visibility
+                        || (globalVisibility != visibility && !narrowOverrides.isEmpty) else { continue }
+
+                    let requiresBindingAdoption = globalEntry == nil
+                    if requiresBindingAdoption {
+                        adoptionConfirmations.append(UIPlacementConfirmation(
+                            target: UIPlacementTarget(scope: leafScope, regionId: regionId, id: presetEntry.id),
+                            leaf: .binding))
+                    }
+                    changes.append(UIPlacementPresetChange(
+                        regionId: regionId, entryId: presetEntry.id, leaf: .visibility, targetScope: leafScope,
+                        isGlobalProductSwitch: true,
+                        currentVisibility: currentVisibility, targetVisibility: visibility,
+                        overwritesUserOverride: presetHasVisibilityOverride(
+                            layout, scope: targetScope, regionId: regionId, entryId: presetEntry.id),
+                        requiresBindingAdoption: requiresBindingAdoption))
+                    leafOps.append(.setVisibility(UIPlacementSetVisibility(
+                        target: UIPlacementTarget(scope: global, regionId: regionId, id: presetEntry.id),
+                        visibility: visibility)))
+                    for narrow in narrowOverrides {
+                        leafOps.append(.clearOverride(UIPlacementClearOverride(
+                            target: UIPlacementTarget(scope: narrow, regionId: regionId, id: presetEntry.id),
+                            leaf: .visibility)))
+                    }
+                    continue
+                }
 
                 let current = presetEffective(layout: layout, recommendation: recommendation,
                                               scope: leafScope, regionId: regionId)
@@ -346,7 +397,7 @@ public extension UIPlacementProjection {
                 }
                 changes.append(UIPlacementPresetChange(
                     regionId: regionId, entryId: presetEntry.id, leaf: .visibility, targetScope: leafScope,
-                    isGlobalProductSwitch: isGlobalProductSwitch,
+                    isGlobalProductSwitch: false,
                     currentVisibility: curEntry?.visibility, targetVisibility: visibility,
                     overwritesUserOverride: presetHasVisibilityOverride(
                         layout, scope: leafScope, regionId: regionId, entryId: presetEntry.id),
@@ -449,6 +500,22 @@ public extension UIPlacementProjection {
                 && (bucket.entries ?? []).contains { entry in
                     entry.id == entryId && entry.visibility.map { UIPlacementVisibility.all.contains($0) } == true
                 }
+        }
+    }
+
+    /// Scopes narrower than `global` in `scope`'s inheritance chain that hold an explicit visibility override for
+    /// this entry; their `clear_override` leaves are returned in layer order.
+    private static func presetVisibilityOverrideScopes(_ layout: UIPlacementLayout, scope: UIPlacementScope,
+                                                       regionId: UIPlacementRegionID,
+                                                       entryId: UIPlacementID) -> [UIPlacementScope] {
+        let global = UIPlacementScope("global")
+        return presetScopeLayers(scope).filter { $0 != global }.filter { layer in
+            layout.overrides.contains { bucket in
+                bucket.scope == layer && bucket.regionId == regionId
+                    && (bucket.entries ?? []).contains { entry in
+                        entry.id == entryId && entry.visibility.map { UIPlacementVisibility.all.contains($0) } == true
+                    }
+            }
         }
     }
 }

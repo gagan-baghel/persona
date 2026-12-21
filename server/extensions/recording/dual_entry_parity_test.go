@@ -255,7 +255,14 @@ func c1bRunManifest(t *testing.T, bin string, form c1bForm) []byte {
 
 func c1bStartServe(t *testing.T, bin string, form c1bForm) *c1bProc {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "recording.sock")
+	// A unix socket path holds at most 108 bytes: t.TempDir() adds the full subtest name and the runner's temp
+	// number, which overflows with a longer TMPDIR (the test sandbox). Keep this path short.
+	dir, err := os.MkdirTemp("", "c1b-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "r.sock")
 	return c1bStartRaw(t, form.name, bin, form.serveArgv, sock)
 }
 

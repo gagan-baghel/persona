@@ -324,3 +324,248 @@ func TestBackgroundActivityUnrelatedOpDoesNotSyncCanonical(t *testing.T) {
 		t.Fatalf("unrelated op clobbered canonical fold to %v, want false", f.folded)
 	}
 }
+
+// seedLegacyBackgroundRow writes a historical placement row carrying the supplied process-blocks buckets, replacing
+// the freshly initialized row's overrides. It mirrors rows older clients produced (narrower-scope leaves with no
+// matching global leaf).
+func (f *backgroundRouteFixture) seedLegacyBackgroundRow(t *testing.T, overrides ...assistantwire.UIPlacementBucket) assistantwire.UIPlacementRevision {
+	t.Helper()
+	state := f.get(t, legacyPath)
+	layout := state.Layout
+	layout.Overrides = overrides
+	f.store.SetRaw(settingKey(f.owner), encode(t, layout))
+	return layout.Revision
+}
+
+func narrowBackgroundBucket(scope assistantwire.UIPlacementScope, visibility assistantwire.UIPlacementVisibility) assistantwire.UIPlacementBucket {
+	return assistantwire.UIPlacementBucket{
+		Scope: scope, RegionID: messageProcessBlocks,
+		Entries: []assistantwire.UIPlacementEntry{{ID: messageBackgroundActivity, Visibility: visibility}},
+	}
+}
+
+func effectiveBackgroundVisibility(state assistantwire.UIPlacementState, scope assistantwire.UIPlacementScope) assistantwire.UIPlacementVisibility {
+	return composerEntry(composerBucket(state.Effective, scope, messageProcessBlocks), messageBackgroundActivity).Visibility
+}
+
+func overrideBackgroundVisibility(state assistantwire.UIPlacementState, scope assistantwire.UIPlacementScope) assistantwire.UIPlacementVisibility {
+	for _, bucket := range state.Layout.Overrides {
+		if bucket.Scope == scope && bucket.RegionID == messageProcessBlocks {
+			return composerEntry(bucket, messageBackgroundActivity).Visibility
+		}
+	}
+	return ""
+}
+
+func clearNarrowBackgroundOp(scope assistantwire.UIPlacementScope) assistantwire.UIPlacementOp {
+	return assistantwire.UIPlacementOp{
+		Op:     assistantwire.UIPlacementOpClearOverride,
+		Target: &assistantwire.UIPlacementTarget{Scope: scope, RegionID: messageProcessBlocks, ID: messageBackgroundActivity},
+		Leaf:   assistantwire.UIPlacementLeafVisibility,
+	}
+}
+
+// TestBackgroundActivityLegacyNarrowOverridePresetUndoRestoresCanonical is the blueprint's end-to-end regression: a
+// legacy row with the fold leaf only at ios:compact=pinned while canonical is expanded must read pinned on both the
+// global and narrow sheets, compact_focus must fold canonical to hidden and bind a preset undo, and undo must restore
+// the narrow pre-image AND sync canonical back to expanded so a later GET stays pinned.
+func TestBackgroundActivityLegacyNarrowOverridePresetUndoRestoresCanonical(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		overrides []assistantwire.UIPlacementBucket
+	}{
+		{name: "narrow only global at baseline", overrides: []assistantwire.UIPlacementBucket{
+			narrowBackgroundBucket("ios:compact", pinned),
+		}},
+		{name: "explicit global hidden plus narrow pinned", overrides: []assistantwire.UIPlacementBucket{
+			narrowBackgroundBucket("global", hidden),
+			narrowBackgroundBucket("ios:compact", pinned),
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newBackgroundRouteFixture(t)
+			f.seedLegacyBackgroundRow(t, tc.overrides...)
+			f.folded = false // canonical main_background_folded=false (expanded)
+
+			before := f.get(t, legacyPath)
+			if got := effectiveBackgroundVisibility(before, "global"); got != pinned {
+				t.Fatalf("GET global effective = %q, want pinned", got)
+			}
+			if got := effectiveBackgroundVisibility(before, "ios:compact"); got != pinned {
+				t.Fatalf("GET ios:compact effective = %q, want pinned", got)
+			}
+			if got := overrideBackgroundVisibility(before, "global"); got != pinned {
+				t.Fatalf("GET global override = %q, want synthesized/rewritten pinned", got)
+			}
+			if got := overrideBackgroundVisibility(before, "ios:compact"); got != pinned {
+				t.Fatalf("GET ios:compact override = %q, want pinned", got)
+			}
+
+			// compact_focus: fold the global switch and clear the legacy narrow override, tagged with the preset id.
+			applyOps := []assistantwire.UIPlacementOp{backgroundOp(hidden), clearNarrowBackgroundOp("ios:compact")}
+			body := presetPatchBody(t, f.owner, before.Layout.Revision, CompactFocusPresetID, applyOps)
+			applied := response[assistantwire.UIPlacementReceipt](t,
+				uiPlacementRequest(f.mux, http.MethodPatch, legacyPath, f.owner.HubScope, "full", body), http.StatusOK)
+			if applied.ProtectedUndo == nil || applied.ProtectedUndo.PresetID != CompactFocusPresetID {
+				t.Fatalf("compact_focus must bind a protected preset undo: %+v", applied.ProtectedUndo)
+			}
+			if f.folded != true {
+				t.Fatalf("compact_focus must fold canonical to true, folded=%v", f.folded)
+			}
+
+			// Undo restores the pre-image and must sync canonical back to expanded.
+			undoBody := puUndoBody(t, f.owner, applied.Layout.Revision)
+			response[assistantwire.UIPlacementReceipt](t,
+				uiPlacementRequest(f.mux, http.MethodPatch, legacyPath, f.owner.HubScope, "full", undoBody), http.StatusOK)
+			if f.folded != false {
+				t.Fatalf("undo must restore canonical folded=false, got folded=%v", f.folded)
+			}
+
+			after := f.get(t, legacyPath)
+			if got := effectiveBackgroundVisibility(after, "global"); got != pinned {
+				t.Fatalf("post-undo GET global = %q, want pinned", got)
+			}
+			if got := effectiveBackgroundVisibility(after, "ios:compact"); got != pinned {
+				t.Fatalf("post-undo GET ios:compact = %q, want pinned", got)
+			}
+			if got := overrideBackgroundVisibility(after, "global"); got != pinned {
+				t.Fatalf("post-undo global override = %q, want pinned", got)
+			}
+			if got := overrideBackgroundVisibility(after, "ios:compact"); got != pinned {
+				t.Fatalf("post-undo ios:compact override = %q, want pinned", got)
+			}
+		})
+	}
+}
+
+// A narrow-only clear (the sole narrow override removed) followed by the protected undo must restore the canonical
+// expanded value even though the narrow sheet is the only scope that moved.
+func TestBackgroundActivityNarrowOnlyClearThenUndoRestoresCanonical(t *testing.T) {
+	f := newBackgroundRouteFixture(t)
+	f.seedLegacyBackgroundRow(t, narrowBackgroundBucket("ios:compact", pinned))
+	f.folded = false
+
+	state := f.get(t, legacyPath)
+	clearBody := presetPatchBody(t, f.owner, state.Layout.Revision, CompactFocusPresetID,
+		[]assistantwire.UIPlacementOp{clearNarrowBackgroundOp("ios:compact")})
+	applied := response[assistantwire.UIPlacementReceipt](t,
+		uiPlacementRequest(f.mux, http.MethodPatch, legacyPath, f.owner.HubScope, "full", clearBody), http.StatusOK)
+	if applied.ProtectedUndo == nil {
+		t.Fatalf("tagged narrow clear must capture a protected undo: %+v", applied.ProtectedUndo)
+	}
+	if f.folded != true {
+		t.Fatalf("narrow clear must sync canonical to folded=true, got %v", f.folded)
+	}
+
+	undoBody := puUndoBody(t, f.owner, applied.Layout.Revision)
+	response[assistantwire.UIPlacementReceipt](t,
+		uiPlacementRequest(f.mux, http.MethodPatch, legacyPath, f.owner.HubScope, "full", undoBody), http.StatusOK)
+	if f.folded != false {
+		t.Fatalf("undo after narrow clear must restore folded=false, got %v", f.folded)
+	}
+	after := f.get(t, legacyPath)
+	if got := effectiveBackgroundVisibility(after, "ios:compact"); got != pinned {
+		t.Fatalf("post-undo ios:compact = %q, want pinned", got)
+	}
+}
+
+// An unrelated move edit on a row that carries an untouched narrow override must not sync the canonical fold value
+// changed out of band.
+func TestBackgroundActivityNarrowOverrideReorderDoesNotClobberOutOfBand(t *testing.T) {
+	f := newBackgroundRouteFixture(t)
+	f.seedLegacyBackgroundRow(t,
+		narrowBackgroundBucket("global", pinned),
+		narrowBackgroundBucket("ios:compact", pinned),
+	)
+	f.folded = false
+	state := f.get(t, legacyPath)
+
+	// Another surface folds canonical to hidden while every stored leaf stays pinned.
+	f.folded = true
+	writes := f.writes
+	reorder := assistantwire.UIPlacementOp{
+		Op:       assistantwire.UIPlacementOpMoveBefore,
+		Target:   backgroundTarget(),
+		BeforeID: "core/message.thinking-block",
+	}
+	f.patch(t, legacyPath, state.Layout.Revision, http.StatusOK, reorder)
+	if f.writes != writes {
+		t.Fatalf("reorder triggered %d bridge writes, want 0", f.writes-writes)
+	}
+	if f.folded != true {
+		t.Fatalf("reorder clobbered out-of-band canonical to %v, want true", f.folded)
+	}
+}
+
+// An older client toggling the leaf in a legacy narrow scope (harmony:compact=pinned) while global is hidden must
+// sync the canonical fold bool to expanded, not the stale global hidden value.
+func TestBackgroundActivityLegacyNarrowSetVisibilitySyncsCanonical(t *testing.T) {
+	f := newBackgroundRouteFixture(t)
+	state := f.get(t, legacyPath) // canonical folded=true, global baseline hidden
+	writes := f.writes
+
+	target := &assistantwire.UIPlacementTarget{Scope: "harmony:compact", RegionID: messageProcessBlocks, ID: messageBackgroundActivity}
+	narrowSet := assistantwire.UIPlacementOp{
+		Op:         assistantwire.UIPlacementOpSetVisibility,
+		Target:     target,
+		Visibility: pinned,
+	}
+	f.patch(t, legacyPath, state.Layout.Revision, http.StatusOK, narrowSet)
+	if f.writes != writes+1 {
+		t.Fatalf("narrow set triggered %d writes, want %d", f.writes-writes, 1)
+	}
+	if f.folded != false {
+		t.Fatalf("legacy narrow set must sync canonical to expanded (folded=false), got folded=%v", f.folded)
+	}
+}
+
+// The pure decision must resolve a scope that is absent from one projection through its ancestor chain, and must
+// fall back to afterGlobal when moved narrow scopes disagree.
+func TestBackgroundSyncDecisionScopeFallbacks(t *testing.T) {
+	t.Run("absent restored narrow scope resolves via form factor then global", func(t *testing.T) {
+		before := map[assistantwire.UIPlacementScope]assistantwire.UIPlacementVisibility{
+			"global": hidden, "compact": hidden,
+		}
+		after := map[assistantwire.UIPlacementScope]assistantwire.UIPlacementVisibility{
+			"global": hidden, "compact": hidden, "ios:compact": pinned,
+		}
+		target := backgroundSyncDecision(before, true, after, true, nil)
+		if target != pinned {
+			t.Fatalf("decision = %q, want pinned from restored ios:compact", target)
+		}
+	})
+
+	t.Run("absent cleared narrow scope resolves via ancestor hidden", func(t *testing.T) {
+		before := map[assistantwire.UIPlacementScope]assistantwire.UIPlacementVisibility{
+			"global": hidden, "compact": hidden, "ios:compact": pinned,
+		}
+		after := map[assistantwire.UIPlacementScope]assistantwire.UIPlacementVisibility{
+			"global": hidden, "compact": hidden,
+		}
+		target := backgroundSyncDecision(before, true, after, true, nil)
+		if target != hidden {
+			t.Fatalf("decision = %q, want hidden inherited after clearing ios:compact", target)
+		}
+	})
+
+	t.Run("disagreeing moved narrow scopes fall back to after global", func(t *testing.T) {
+		before := map[assistantwire.UIPlacementScope]assistantwire.UIPlacementVisibility{
+			"global": hidden, "ios:compact": pinned, "android:compact": pinned,
+		}
+		after := map[assistantwire.UIPlacementScope]assistantwire.UIPlacementVisibility{
+			"global": hidden, "ios:compact": hidden, "android:compact": pinned,
+		}
+		target := backgroundSyncDecision(before, true, after, true, nil)
+		if target != hidden {
+			t.Fatalf("disagreeing narrow moves decision = %q, want afterGlobal hidden", target)
+		}
+	})
+
+	t.Run("unrelated no-move untouched batch does not sync", func(t *testing.T) {
+		before := map[assistantwire.UIPlacementScope]assistantwire.UIPlacementVisibility{"global": pinned, "ios:compact": pinned}
+		after := map[assistantwire.UIPlacementScope]assistantwire.UIPlacementVisibility{"global": pinned, "ios:compact": pinned}
+		if target := backgroundSyncDecision(before, true, after, true, nil); target != "" {
+			t.Fatalf("no-move target = %q, want empty (no sync)", target)
+		}
+	})
+}

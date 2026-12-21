@@ -25,6 +25,7 @@ import wave56VisualAcceptanceTests from '../test/Wave56VisualAcceptance.test';
 import { wave79CoreTests, wave79VisualTests } from '../test/Wave79Acceptance.test';
 import nativeScreenVideoTests from '../test/NativeScreenVideo.test';
 import { bindNativeTestContext } from '../test/NativeContext';
+import { registerMockHubSmoke } from '../testrunner/OpenHarmonyTestRunner';
 
 function rewriteClassFilter(parameters: Record<string, string>, targetSuite: string): void {
   if (parameters['-s class']) parameters['-s class'] = targetSuite;
@@ -92,6 +93,7 @@ export default class TestAbility extends UIAbility {
       );
     }
     Hypium.hypiumTest(abilityDelegatorRegistry.getAbilityDelegator(), testArguments, (): void => {
+      if (registerMockHubSmoke(classArg)) return;
       if (fixtureArgument('coreReplay') || classArg === 'NativePersonaCore' || classArg === 'NativeCoreTest') nativeCoreTests();
       else if (fixtureArgument('ipv6FixturePort')) nativeIPv6TransportTests();
       else if (fixtureArgument('fontScale')) nativeFontTests();
