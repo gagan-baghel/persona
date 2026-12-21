@@ -349,3 +349,92 @@ func TestLiveCallsD3AdmissionClosedDuringHandover(t *testing.T) {
 		t.Fatalf("ActiveCount after reopen = %d, want 2", got)
 	}
 }
+
+func TestPutLiveCallBroadcastsDroppedExpiredCallOn503(t *testing.T) {
+	ct, h := newLiveTest(t)
+	now := time.Now()
+
+	// Seed an already-expired voice call (e.g. reporter disconnected without DELETE).
+	expired := assistantwire.LiveCall{
+		ID:        "voice-expired",
+		Kind:      assistantwire.LiveCallKindVoice,
+		Device:    assistantwire.OwnerDevice{ID: "dev_phone", Name: "iPhone", Kind: assistantwire.OwnerDeviceKindPhone},
+		MachineID: "mac",
+		SessionID: "conv",
+		StartedAt: now.Add(-2 * time.Minute),
+	}
+	ct.calls.put(expired, now.Add(-time.Second), now.Add(-2*time.Minute))
+
+	// Close D3 admission (manager handover freeze) so a new call report receives 503.
+	ct.calls.SetD3Admit(func() bool { return false })
+
+	body := `{"device_id":"dev_phone","machine_id":"mac","session_id":"conv","started_at":"2026-12-03T09:00:00Z"}`
+	w := liveRequest(ct.s, "PUT", "/api/v1/assistant/live-calls/voice-new", body, voiceExtension)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d %s, want 503", w.Code, w.Body)
+	}
+	if ra := w.Header().Get("Retry-After"); ra != "5" {
+		t.Fatalf("Retry-After = %q, want \"5\"", ra)
+	}
+	if got := ct.calls.ActiveCount(time.Now()); got != 0 {
+		t.Fatalf("ActiveCount = %d, want 0 (expired call dropped)", got)
+	}
+	if got := len(h.told()); got != 1 {
+		t.Fatalf("live_calls broadcasts = %d, want 1 so apps clear the dropped expired call", got)
+	}
+}
+
+func TestArmLiveSweepConcurrentUpdatesKeepTimerArmed(t *testing.T) {
+	h := &fakeHost{FakeBase: platformtest.NewBase(t)}
+	calls := &Calls{}
+	comp := New(h, calls)
+	t.Cleanup(func() {
+		calls.mu.Lock()
+		if calls.sweep != nil {
+			calls.sweep.Stop()
+		}
+		calls.mu.Unlock()
+	})
+
+	callA := assistantwire.LiveCall{
+		ID: "voice-a", Kind: assistantwire.LiveCallKindVoice,
+		Device: assistantwire.OwnerDevice{ID: "dev_phone"}, MachineID: "mac", SessionID: "conv",
+	}
+	callB := assistantwire.LiveCall{
+		ID: "voice-b", Kind: assistantwire.LiveCallKindVoice,
+		Device: assistantwire.OwnerDevice{ID: "dev_phone"}, MachineID: "mac", SessionID: "conv",
+	}
+
+	for i := range 200 {
+		now := time.Now()
+		calls.remove(callB.ID)
+		calls.put(callA, now.Add(time.Hour), now)
+		comp.armLiveSweep()
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			calls.remove(callA.ID)
+			comp.armLiveSweep()
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			calls.put(callB, now.Add(time.Hour), now)
+			comp.armLiveSweep()
+		}()
+		close(start)
+		wg.Wait()
+
+		calls.mu.Lock()
+		active := len(calls.calls)
+		armed := calls.sweep != nil
+		calls.mu.Unlock()
+		if active != 1 || !armed {
+			t.Fatalf("round %d: active=%d armed=%v, want active=1 with sweep timer armed", i, active, armed)
+		}
+	}
+}

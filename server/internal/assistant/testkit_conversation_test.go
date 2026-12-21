@@ -2041,8 +2041,8 @@ func triesOf(f *fakeHub, ids *[]string) []string {
 }
 
 func (s *Service) deliverRelay(ctx context.Context, machine, to string, msg relayMsg) error {
-	if s.holdMainBackground(ctx, to, msg) {
-		return nil
+	if held, err := s.holdMainBackground(ctx, to, msg); held {
+		return err
 	}
 	res, round, err := s.sendRelay(ctx, machine, to, msg)
 	if err != nil || res.Queued {

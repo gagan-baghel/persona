@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/directionwake"
 	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
 	"github.com/nwverse/persona/server/internal/assistant/matter/gate"
+	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/parkconsent"
 	"github.com/nwverse/persona/server/internal/assistant/parkwatch"
@@ -175,7 +176,10 @@ func (s *Service) checkTaskReviewParkAdmission(ctx context.Context, t Todo, p Pa
 		if listErr != nil {
 			return fmt.Errorf("parked is refused: cannot confirm that Agent %s is not executing (%v); retry when its computer is reachable", short(a.SessionID), listErr)
 		}
-		listed, executing := taskapp.ParkPresence(s.deletionRows(ctx, a.MachineID, list, false), a.SessionID)
+		listed, executing := taskapp.ParkPresence(s.deletionRows(ctx, a.MachineID, list, false), a.SessionID, func(c proto.Session) (time.Time, bool) {
+			c.MachineID = cmp.Or(c.MachineID, s.canonical(a.MachineID))
+			return taskReportedDone(t, c)
+		})
 		if executing || s.queuedFor(a.SessionID) > 0 {
 			return fmt.Errorf("parked is refused: Agent %s on %s is still executing a turn or background work; wait for it to stop and submit task_review again", short(a.SessionID), a.MachineID)
 		}
@@ -1399,6 +1403,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		if !ledgerChanged {
 			return "", errors.New("task changed before parking was recorded; review it again")
 		}
+		s.dropPendingSignals(t.ID, truth.Unattended)
 		if p := v.parking(); p != nil && p.Evidence != nil && p.Evidence.Kind == "watch" {
 			s.logf("task %s: watch parked at %s until %s", t.ID, p.At.Format(time.RFC3339Nano), p.Until.Format(time.RFC3339Nano))
 			s.startParkWatchSweep(context.WithoutCancel(ctx), time.Now().UTC())

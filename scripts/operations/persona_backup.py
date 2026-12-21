@@ -739,8 +739,8 @@ def recorded(name: str):
                     print(f"{name}: failed: {exc}", file=sys.stderr, flush=True)
                     record(cfg, name, started, str(exc))
                     return 1
-            skipped = isinstance(details, dict) and details.pop("_skipped", False)
-            record(cfg, name, started, None, details if isinstance(details, dict) else None, skipped=bool(skipped))
+                skipped = isinstance(details, dict) and details.pop("_skipped", False)
+                record(cfg, name, started, None, details if isinstance(details, dict) else None, skipped=bool(skipped))
             print(f"{name}: {'skipped' if skipped else 'ok'} in {time.monotonic() - started:.0f}s", flush=True)
             return 0
 

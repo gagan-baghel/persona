@@ -26,6 +26,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistant/task/planproposal"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/traytell"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -639,6 +640,7 @@ func (s *Service) savePlan(ctx context.Context, p *TaskPlan) error {
 		s.tasks.mu.Lock()
 		s.tasks.plans[p.ID] = clonePlan(p)
 		s.tasks.mu.Unlock()
+		traytell.Invalidate()
 		s.snapshotStale()
 		return nil
 	}
@@ -646,6 +648,7 @@ func (s *Service) savePlan(ctx context.Context, p *TaskPlan) error {
 	err := st.CreateTaskPlan(ctx, db.TaskPlanRow{ID: p.ID, Conversation: p.Conversation, Tasks: raw, State: p.State,
 		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt})
 	if err == nil {
+		traytell.Invalidate()
 		s.snapshotStale()
 	}
 	return err
@@ -746,6 +749,11 @@ func (s *Service) movePlan(ctx context.Context, p *TaskPlan, from string) (bool,
 // A retry can replace the contents of a settled plan without changing its state. In that case, fence the write on
 // the version read before checking admission, even across manager processes.
 func (s *Service) movePlanVersion(ctx context.Context, p *TaskPlan, from string, previous *time.Time) (moved bool, err error) {
+	defer func() {
+		if moved && err == nil {
+			traytell.Invalidate()
+		}
+	}()
 	if from != p.State {
 		// The card transitioned state (e.g. open -> started/dismissed): clear any open-plan phone push and
 		// invalidate the cached live snapshot so the next assistant turn sees the updated plan state immediately.
@@ -793,6 +801,7 @@ func (s *Service) movePlanWithStandingRevision(ctx context.Context, p *TaskPlan,
 		p.UpdatedAt = time.Now().UTC()
 		moved, err := writer.UpdateTaskPlanWithSettingRevision(ctx, p.ID, from, p.State, marshalPlanTasks(p.Tasks), p.UpdatedAt, previous, standingAuthorizationsKey, expectedRev)
 		if moved && err == nil {
+			traytell.Invalidate()
 			if from == planOpen && p.State != planOpen {
 				s.planPushOver(p.ID)
 			}
@@ -815,6 +824,7 @@ func (s *Service) movePlanWithStandingRevision(ctx context.Context, p *TaskPlan,
 }
 
 func (s *Service) publishTaskPlan(ctx context.Context, p *TaskPlan) {
+	traytell.Invalidate()
 	s.broadcastEvent(ctx, assistantwire.TaskPlanEvent[*TaskPlan]{Type: assistantwire.TaskPlanChanged, Plan: s.planWithSpace(ctx, p)})
 }
 

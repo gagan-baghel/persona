@@ -3552,6 +3552,91 @@ test('sessions.history falls back to cached rows with complete:false when the ca
   assert.equal(row.updated_at, '2026-01-10T08:00:00.000Z')
 })
 
+test('sessions.history omits undated snapshots instead of fabricating now() and excludes launcher check probes', async (t) => {
+  const valid1 = agentSnapshot({ id: 'hist-valid-1', provider: 'grok', cwd: TMP, title: 'Valid 1', status: 'idle',
+    createdAt: '2026-01-10T11:00:00Z', updatedAt: '2026-01-10T12:00:00Z' })
+  const valid2 = agentSnapshot({ id: 'hist-valid-2', provider: 'grok', cwd: TMP, title: 'Valid 2', status: 'idle',
+    createdAt: '2026-01-08T11:00:00Z', updatedAt: '2026-01-08T12:00:00Z' })
+  const undated = agentSnapshot({ id: 'hist-undated', provider: 'grok', cwd: TMP, title: 'Undated', status: 'idle',
+    createdAt: '', updatedAt: '' })
+  const createdOnly = agentSnapshot({ id: 'hist-created-only', provider: 'grok', cwd: TMP, title: 'Created only', status: 'idle',
+    createdAt: '2026-01-05T08:00:00Z', updatedAt: 'not-a-date' })
+  const probe = agentSnapshot({ id: 'hist-probe', provider: 'grok', cwd: TMP, title: 'Probe', status: 'closed',
+    createdAt: '2026-01-12T11:00:00Z', updatedAt: '2026-01-12T12:00:00Z', labels: { 'persona.check': '1' } })
+
+  const { node } = await setup(t, {
+    agents: [valid1, valid2, undated, createdOnly, probe].map((agent) => ({ agent, project: HIST_PROJECT })),
+  })
+  const res = await call(node, 'sessions.history', { since: HIST_SINCE, until: '2030-01-01T00:00:00Z', limit: 200 })
+  assert.equal(res.complete, true)
+  const ids = res.rows.map((r) => r.session_id)
+  assert.deepEqual(ids, ['paseo-hist-valid-1', 'paseo-hist-valid-2', 'paseo-hist-created-only'])
+  const createdRow = res.rows[2]
+  assert.equal(createdRow.active_at, undefined)
+  assert.equal(createdRow.updated_at, '2026-01-05T08:00:00.000Z')
+  assert.equal(createdRow.started_at, '2026-01-05T08:00:00.000Z')
+})
+
+test('sessions.history reports complete:false when catalog pagination stops with hasMore:true', async (t) => {
+  const node = await startFakeNode(t, { features: FEATURES })
+  const one = agentSnapshot({ id: 'hist-trunc-1', provider: 'grok', cwd: TMP, title: 'Page one', status: 'idle',
+    createdAt: '2026-01-10T11:00:00Z', updatedAt: '2026-01-10T12:00:00Z' })
+  const stubPaseo = {
+    connected: true,
+    on() {}, off() {}, start() {}, stop() {},
+    async request(type) {
+      if (type === 'fetch_agents_request') {
+        return { entries: [{ agent: one, project: HIST_PROJECT }], pageInfo: { hasMore: true, nextCursor: '' } }
+      }
+      throw new Error(`unexpected ${type}`)
+    },
+  }
+  const bridge = createPaseoBridge({ paseo: stubPaseo, log: () => {} },
+    { socketPath: node.path, retryMs: 30, pushDelayMs: 5, refreshMs: 0, sweepMs: 0 })
+  t.after(() => bridge.stop())
+  bridge.start()
+  bridge.runtime.start()
+  await node.ready
+  const res = await call(node, 'sessions.history', { since: HIST_SINCE, until: HIST_UNTIL, limit: 200 })
+  assert.equal(res.complete, false, 'truncated catalog with hasMore:true must not claim complete:true')
+  assert.deepEqual(res.rows.map((r) => r.session_id), ['paseo-hist-trunc-1'])
+})
+
+test('sessions.history degraded fallback sets real active_at, falls back updated_at to started_at, and omits undated live rows', async (t) => {
+  const node = await startFakeNode(t, { features: FEATURES })
+  const dated = agentSnapshot({ id: 'hist-deg-dated', provider: 'grok', cwd: TMP, title: 'Dated live', status: 'idle',
+    createdAt: '2026-01-10T11:00:00Z', updatedAt: '2026-01-10T08:00:00Z' })
+  const createdOnly = agentSnapshot({ id: 'hist-deg-created-only', provider: 'grok', cwd: TMP, title: 'Created-only live', status: 'idle',
+    createdAt: '2026-01-06T09:00:00Z', updatedAt: 'not-a-date' })
+  const undated = agentSnapshot({ id: 'hist-deg-undated', provider: 'grok', cwd: TMP, title: 'Undated live', status: 'idle',
+    createdAt: '', updatedAt: '' })
+  const stubPaseo = {
+    connected: true,
+    on() {}, off() {}, start() {}, stop() {},
+    async request() { throw new Error('synthetic Paseo outage') },
+  }
+  const bridge = createPaseoBridge({ paseo: stubPaseo, log: () => {} },
+    { socketPath: node.path, retryMs: 30, pushDelayMs: 5, refreshMs: 0, sweepMs: 0 })
+  t.after(() => bridge.stop())
+  bridge.state.agents.set(dated.id, { agent: dated, project: HIST_PROJECT })
+  bridge.state.bySession.set(`paseo-${dated.id}`, dated.id)
+  bridge.state.agents.set(createdOnly.id, { agent: createdOnly, project: HIST_PROJECT })
+  bridge.state.bySession.set(`paseo-${createdOnly.id}`, createdOnly.id)
+  bridge.state.agents.set(undated.id, { agent: undated, project: HIST_PROJECT })
+  bridge.state.bySession.set(`paseo-${undated.id}`, undated.id)
+  bridge.start()
+  bridge.runtime.start()
+  await node.ready
+  const res = await call(node, 'sessions.history', { since: HIST_SINCE, until: '2030-01-01T00:00:00Z', limit: 200 })
+  assert.equal(res.complete, false)
+  assert.deepEqual(res.rows.map((r) => r.session_id), ['paseo-hist-deg-dated', 'paseo-hist-deg-created-only'])
+  assert.equal(res.rows[0].active_at, '2026-01-10T08:00:00.000Z')
+  assert.equal(res.rows[0].updated_at, '2026-01-10T08:00:00.000Z')
+  assert.equal(res.rows[1].active_at, undefined)
+  assert.equal(res.rows[1].updated_at, '2026-01-06T09:00:00.000Z')
+  assert.equal(res.rows[1].started_at, '2026-01-06T09:00:00.000Z')
+})
+
 test('stop during onPaseo setup does not restart the runtime or leak settleProviders and watch timers', async (t) => {
   const node = await startFakeNode(t, { features: FEATURES })
   const settleTimers = []
@@ -3848,4 +3933,70 @@ test('an entry Paseo cannot send even alone stops the read there with an error, 
   assert.equal(rest.find((i) => i.seq === 25)?.kind, 'tool_result')
   const all = pushes().slice(before).flatMap((p) => p.items)
   assert.equal(new Set(all.map((i) => i.id)).size, all.length, 'each item once')
+})
+
+test('a plan request resolved while withPlan is still fetching does not emit a spurious interaction.cancel', async (t) => {
+  const { fake, node, bridge, a } = await setup(t)
+  fake.setTimeline(a.claude.id, [entry(7, { type: 'tool_call', callId: 'toolu_p', name: 'ExitPlanMode', status: 'running', error: null, detail: { type: 'plan', text: '## Plan' } })])
+  let releaseTimeline
+  fake.handlers.fetch_agent_timeline_request = (msg, c) => {
+    releaseTimeline = () => fake.answer(c, msg)
+    return null
+  }
+  fake.permission(a.claude.id, {
+    id: 'plan-resolved-early', provider: 'claude', name: 'ExitPlanMode', kind: 'plan',
+    input: {}, metadata: { toolUseId: 'toolu_p' },
+    actions: [{ id: 'reject', behavior: 'deny' }, { id: 'implement', behavior: 'allow' }],
+  })
+  try {
+    await until('withPlan timeline fetch started', () => typeof releaseTimeline === 'function')
+    fake.resolvePermission(a.claude.id, 'plan-resolved-early', { behavior: 'allow' })
+    await until('ask entry cleared after resolution', () => !bridge.state.asks.has('plan-resolved-early'))
+  } finally {
+    releaseTimeline?.()
+  }
+  // Drain the websocket and event loop via an observable agent update.
+  fake.update(a.claude.id, { title: 'After early plan resolution' })
+  await until('post-resolution update observed', () =>
+    node.last('runtime.sessions')?.sessions.some((s) => s.title === 'After early plan resolution'))
+  assert.equal(node.asked.length, 0)
+  assert.deepEqual(node.all('interaction.cancel'), [])
+})
+
+test('a stale aborted withPlan does not cancel a re-asked live plan card sharing the same interaction id', async (t) => {
+  const { fake, node, bridge, a } = await setup(t)
+  fake.setTimeline(a.claude.id, [entry(7, { type: 'tool_call', callId: 'toolu_p', name: 'ExitPlanMode', status: 'running', error: null, detail: { type: 'plan', text: '## Plan' } })])
+  let releaseFirst
+  let calls = 0
+  fake.handlers.fetch_agent_timeline_request = (msg, c) => {
+    if (++calls === 1) {
+      releaseFirst = () => fake.answer(c, msg)
+      return null
+    }
+    return undefined
+  }
+  let answerLive
+  node.resolve = () => new Promise((r) => { answerLive = r })
+  t.after(() => answerLive?.({ dismiss: true }))
+  const req = {
+    id: 'plan-reasked', provider: 'claude', name: 'ExitPlanMode', kind: 'plan',
+    input: {}, metadata: { toolUseId: 'toolu_p' },
+    actions: [{ id: 'reject', behavior: 'deny' }, { id: 'implement', behavior: 'allow' }],
+  }
+  fake.permission(a.claude.id, req)
+  try {
+    await until('first withPlan fetch started', () => typeof releaseFirst === 'function')
+    // Snapshot momentarily omits the permission (aborting entry 1), then the same request re-arrives and goes live.
+    fake.update(a.claude.id, { pendingPermissions: [] })
+    await until('first ask aborted', () => !bridge.state.asks.has('plan-reasked'))
+    fake.permission(a.claude.id, req)
+    await until('second plan card live on phone', () => node.asked.length === 1 && typeof answerLive === 'function')
+    assert.equal(node.asked[0].plan, '## Plan')
+  } finally {
+    releaseFirst?.()
+  }
+  fake.update(a.claude.id, { title: 'After stale withPlan reply' })
+  await until('post-stale-reply update observed', () =>
+    node.last('runtime.sessions')?.sessions.some((s) => s.title === 'After stale withPlan reply'))
+  assert.deepEqual(node.all('interaction.cancel'), [], 'stale aborted withPlan must not cancel the live card')
 })

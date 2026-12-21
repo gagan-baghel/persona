@@ -172,18 +172,17 @@ type updater struct {
 	nowBy       upgradeRequester
 	confirmed   bool // no update to confirm, or this process confirmed it
 
-	developmentProgress    *update.DevelopmentProgress // protected by mu, like the phase
-	developmentStarted     time.Time
-	upgradeStatus          *proto.HubUpgradeStatus // immutable snapshot, protected by mu
-	upgradeFor             *update.Published       // the selection the checks belong to
-	upgradeBridge          *string                 // nil for ordinary checks, empty for a bridge without a verified version
-	upgradeProblem         string                  // localized key for a declared check that could not run
-	clientConfirmation     *clientConfirmation
-	lastClientNotice       map[clientImpact]struct{}
-	controlledBoot         *update.Pending // set by boot before loading config or opening the database
-	cutoverShutdown        atomic.Pointer[update.Pending]
-	childHandoverConfirmed atomic.Bool
-	requestCutoverStop     context.CancelFunc
+	developmentProgress *update.DevelopmentProgress // protected by mu, like the phase
+	developmentStarted  time.Time
+	upgradeStatus       *proto.HubUpgradeStatus // immutable snapshot, protected by mu
+	upgradeFor          *update.Published       // the selection the checks belong to
+	upgradeBridge       *string                 // nil for ordinary checks, empty for a bridge without a verified version
+	upgradeProblem      string                  // localized key for a declared check that could not run
+	clientConfirmation  *clientConfirmation
+	lastClientNotice    map[clientImpact]struct{}
+	controlledBoot      *update.Pending // set by boot before loading config or opening the database
+	cutoverShutdown     atomic.Pointer[update.Pending]
+	requestCutoverStop  context.CancelFunc
 
 	// refreshing is held by the one request reading latest.json for an install script (freshRelease); refreshTried
 	// is when one last did. releaseRead is when release was read: a read that worked (lastCheck is when the hub last
@@ -266,7 +265,7 @@ func (u *updater) slotExec(path string) error {
 		u.h.logf("update: starting again on %s", path)
 		os.Exit(hubedge.RespawnCode)
 	}
-	if !u.childHandoverConfirmed.Load() {
+	if !u.h.bus.childProbation.Confirmed() {
 		if gen, takeback, ok := hubedge.InheritedChildHandoverSpec(); ok && !takeback {
 			return u.h.slot.SwitchRollbackHandover(context.Background(), path, "", 0, gen)
 		}
@@ -655,11 +654,7 @@ func (u *updater) confirm(ctx context.Context, p update.Pending) {
 	u.set("confirming", "", "")
 	controlled := p.ControlledAttempt != ""
 	deadline := time.Now().Add(u.confirmIn)
-	childGen, childTakeBack, childHandover := hubedge.InheritedChildHandoverSpec()
-	childDeadline := time.Time{}
-	if childHandover && !childTakeBack && !controlled && u.h.slot != nil && u.h.cfg != nil && u.h.cfg.Assistant.StartsBuiltin() {
-		childDeadline = time.Now().Add(hubedge.DefaultChildHandoverConfirmWait)
-	}
+	childGen, childDeadline := hubedge.ChildConfirmDeadline(controlled, u.h.slot != nil, u.h.cfg != nil && u.h.cfg.Assistant.StartsBuiltin(), time.Now())
 	childConfirmed := childDeadline.IsZero()
 	for ctx.Err() == nil {
 		dbOK := u.h.store == nil
@@ -668,10 +663,14 @@ func (u *updater) confirm(ctx context.Context, p update.Pending) {
 			_, err := u.h.store.Setting(ctx, updateSettingsKey, &x)
 			dbOK = err == nil
 		}
-		if !childConfirmed && dbOK && u.h.busConnOf(busAssistant) != nil && !u.h.bus.handover.IsHolding(busAssistant) {
-			childConfirmed = true
-			u.childHandoverConfirmed.Store(true)
-			childDeadline = time.Time{}
+		if !childConfirmed {
+			var why string
+			if childConfirmed, why = u.h.bus.childProbation.EvaluateConfirmStep(time.Now(), childGen, childDeadline, dbOK, u.h.busConnOf(busAssistant) != nil, u.h.bus.handover.IsHolding(busAssistant)); why != "" {
+				if err := u.rollback(p, why); err != nil {
+					u.settleFailedRollback(ctx, p, why, err)
+				}
+				return
+			}
 		}
 		var missing []string
 		var ready bool
@@ -683,13 +682,6 @@ func (u *updater) confirm(ctx context.Context, p update.Pending) {
 		}
 		if dbOK && ready {
 			break
-		}
-		if !childConfirmed && !childDeadline.IsZero() && !time.Now().Before(childDeadline) {
-			why := fmt.Sprintf("child manager handover generation %d did not confirm within %s", childGen, hubedge.DefaultChildHandoverConfirmWait)
-			if err := u.rollback(p, why); err != nil {
-				u.settleFailedRollback(ctx, p, why, err)
-			}
-			return
 		}
 		if !deadline.IsZero() && !time.Now().Before(deadline) {
 			if controlled {
@@ -710,6 +702,7 @@ func (u *updater) confirm(ctx context.Context, p update.Pending) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-u.h.bus.childProbation.WakeIf(!childConfirmed):
 		case <-time.After(2 * time.Second):
 		}
 	}

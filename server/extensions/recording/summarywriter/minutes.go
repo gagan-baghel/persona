@@ -55,7 +55,7 @@ func (s *Service) WriteMinutes(ctx context.Context, max int) (int, error) {
 	for _, id := range ids {
 		m, _, exists, err := s.loadMeta(ctx, id)
 		if err != nil {
-			return len(todo), err
+			return 0, err
 		}
 		if !exists || !minutesDue(m, now) {
 			continue
@@ -133,7 +133,13 @@ func (s *Service) AskMinutesSilent(ctx context.Context, id string, silent bool) 
 	if !exists {
 		return nil, ErrNotFound
 	}
-	if m.Trimmed() || !m.Complete || m.Chars == 0 {
+	if m.Trimmed() {
+		return nil, ErrTranscriptExpired
+	}
+	if m.Kind == KindDay {
+		return nil, errors.New("day recordings use WriteDayRecaps/AskDayRecap")
+	}
+	if !m.Complete || m.Chars == 0 {
 		return nil, ErrRecordingIncomplete
 	}
 	if err := s.armMinutesQuiet(ctx, did); err != nil {
@@ -155,13 +161,17 @@ func (s *Service) armMinutesAsk(ctx context.Context, did kbdoc.DomainID) error {
 	return err
 }
 
-// armMinutesQuiet arms a photo/material-triggered quiet regeneration.
+// armMinutesQuiet arms a photo/material-triggered quiet regeneration without
+// downgrading an already-pending non-silent request.
 func (s *Service) armMinutesQuiet(ctx context.Context, did kbdoc.DomainID) error {
 	_, err := s.commitMeta(ctx, did, func(m *Meta) {
+		pendingNonSilent := m.MinutesState == statePending && m.MinutesQuiet != m.MinutesAsks
 		m.MinutesRev = 0
 		clearMinutesFailures(m)
 		m.MinutesAsks++
-		m.MinutesQuiet = m.MinutesAsks
+		if !pendingNonSilent {
+			m.MinutesQuiet = m.MinutesAsks
+		}
 		planMinutes(m)
 	})
 	return err
@@ -354,6 +364,7 @@ func (s *Service) runMinutes(ctx context.Context, did kbdoc.DomainID, quiet bool
 	doc.Markdown = built.Markdown
 
 	modelTitle := built.ModelTitle
+	effectiveQuiet := quiet
 	_, err = s.commit(ctx, "", func(attempt int) (kbdoc.Commit, error) {
 		cur, curRev, exists, rerr := s.loadMeta(ctx, did)
 		if rerr != nil {
@@ -362,6 +373,10 @@ func (s *Service) runMinutes(ctx context.Context, did kbdoc.DomainID, quiet bool
 		if !exists {
 			return kbdoc.Commit{}, ErrNotFound
 		}
+		if cur.Trimmed() {
+			return kbdoc.Commit{}, ErrTranscriptExpired
+		}
+		effectiveQuiet = quiet && cur.MinutesQuiet > 0 && cur.MinutesQuiet == cur.MinutesAsks
 		// A CAS retry may follow a concurrent minutes write: never reuse a
 		// version that already exists.
 		nextVersion := max(version, cur.MinutesVersion+1)
@@ -398,9 +413,9 @@ func (s *Service) runMinutes(ctx context.Context, did kbdoc.DomainID, quiet bool
 		return nil, err
 	}
 
-	result := &minutesResult{ID: did, Version: doc.Version, Revision: m.Revision, Quiet: quiet, Minutes: doc}
-	if !quiet && s.notify.OnMinutesWritten != nil {
-		s.notify.OnMinutesWritten(ctx, MinutesWrittenEvent{ID: did, Revision: m.Revision, Version: doc.Version})
+	result := &minutesResult{ID: did, Version: doc.Version, Revision: doc.Revision, Quiet: effectiveQuiet, Minutes: doc}
+	if !effectiveQuiet && s.notify.OnMinutesWritten != nil {
+		s.notify.OnMinutesWritten(ctx, MinutesWrittenEvent{ID: did, Revision: doc.Revision, Version: doc.Version})
 	}
 	return result, nil
 }
@@ -426,6 +441,9 @@ func (s *Service) completeJSON(ctx context.Context, purpose, system, user string
 
 // recordMinutesFailure applies the legacy failure counters and state plan.
 func (s *Service) recordMinutesFailure(ctx context.Context, did kbdoc.DomainID, err error) (*minutesResult, error) {
+	if isModelOutage(err) || errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+		return nil, err
+	}
 	now := s.clock()
 	reason, timeout := classifyMinutesError(err)
 	becameFailed := false

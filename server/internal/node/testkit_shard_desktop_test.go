@@ -1,6 +1,7 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -109,17 +110,6 @@ func (a *fakeDesktopApp) importedMode(id string) string {
 	return a.modes[id]
 }
 
-func (a *fakeDesktopApp) dirOf(id string) string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for _, s := range a.seeds {
-		if s.id == id {
-			return s.dir
-		}
-	}
-	return ""
-}
-
 func newFakeDesktopApp(t *testing.T, home string) *fakeDesktopApp {
 	t.Helper()
 	_, third := useDesktopDirs(t)
@@ -140,19 +130,28 @@ func newFakeDesktopApp(t *testing.T, home string) *fakeDesktopApp {
 	openDesktopLink = func(_ context.Context, link string) error {
 		a.mu.Lock()
 		a.links = append(a.links, link)
-		noImport := a.noImport
+		noImport, spare := a.noImport, a.spareOnImport
 		a.mu.Unlock()
 		switch {
 		case strings.HasPrefix(link, "claude://resume?session="):
 			id := strings.TrimPrefix(link, "claude://resume?session=")
-			mode := importedDesktopMode(t, findTranscript(t, home, id))
+			mode, inbox, dir := importedDesktopMode(t, findTranscript(t, home, id)), (*fakeInbox)(nil), ""
+			if spare { // spareOnImport: the app starts the session's claude as it imports it, a spare until a turn (#37657)
+				inbox = newFakeInbox(t, findTranscript(t, home, id))
+				writeOutsideClaude(t, home, id, "claude-desktop-3p", "idle", inbox, map[string]any{"spare": true})
+			}
 			a.mu.Lock()
-			a.modes[id] = mode
+			a.modes[id], a.inboxes[id] = mode, cmp.Or(inbox, a.inboxes[id])
+			for _, s := range a.seeds {
+				if s.id == id {
+					dir = s.dir
+				}
+			}
 			a.mu.Unlock()
 			if !noImport {
-				writeDesktopEntry(t, a.index, id, id, false, nil, fmt.Sprintf(`,"cwd":%q`, a.dirOf(id)))
+				writeDesktopEntry(t, a.index, id, id, false, nil, fmt.Sprintf(`,"cwd":%q`, dir))
 			}
-		case strings.HasPrefix(link, "claude://claude.ai/epitaxy/local_"):
+		case strings.HasPrefix(link, "claude://claude.ai/epitaxy/local_") && !spare: // a spare already runs its claude
 			id := strings.TrimPrefix(link, "claude://claude.ai/epitaxy/local_")
 			inbox := newFakeInbox(t, findTranscript(t, home, id))
 			a.mu.Lock()
@@ -177,12 +176,13 @@ type fakeDesktopApp struct {
 	home  string
 	index string // the app data directory its entries go in
 
-	mu       sync.Mutex
-	seeds    []fakeSeed
-	links    []string
-	modes    map[string]string // the mode each session was imported in, read as the app reads it
-	inboxes  map[string]*fakeInbox
-	noImport bool
+	mu            sync.Mutex
+	seeds         []fakeSeed
+	links         []string
+	modes         map[string]string // the mode each session was imported in, read as the app reads it
+	inboxes       map[string]*fakeInbox
+	noImport      bool
+	spareOnImport bool
 }
 
 // footerScreens are the empty-box fixture with its footer showing each permission mode.

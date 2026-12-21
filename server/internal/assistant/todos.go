@@ -1378,7 +1378,7 @@ func (s *Service) todoRoutes() {
 	// (todo_pagination.go). With ?limit or ?cursor it answers one page of the whole list and how to read the next.
 	s.handle("GET /api/v1/todos", func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
-		limit, after, paged, err := todoListPageQuery(query)
+		limit, after, paged, err := todolist.ListPageQuery(query)
 		if err != nil {
 			code := "invalid_todo_limit"
 			if errors.Is(err, errTodoPageCursor) {
@@ -1387,14 +1387,18 @@ func (s *Service) todoRoutes() {
 			apierr.WriteCode(w, http.StatusBadRequest, code, err)
 			return
 		}
-		closedLimit := 0
-		boundedClosed := false
+		closedLimit, boundedClosed := 0, false
 		if !paged {
-			closedLimit, boundedClosed, err = todoClosedLimitQuery(query)
+			closedLimit, boundedClosed, err = todolist.ClosedLimitQuery(query)
 			if err != nil {
 				apierr.WriteCode(w, http.StatusBadRequest, "invalid_todo_closed_limit", err)
 				return
 			}
+		}
+		hot, err := todolist.ParseQuery(query.Get("closed_window"), paged || boundedClosed)
+		if err != nil {
+			apierr.WriteCode(w, http.StatusBadRequest, "invalid_closed_window", err)
+			return
 		}
 		filterConvID := strings.TrimSpace(query.Get("conversation_id"))
 		filterRelatedConvID := strings.TrimSpace(query.Get("related_conversation_id"))
@@ -1420,6 +1424,9 @@ func (s *Service) todoRoutes() {
 		}
 		if after != nil {
 			key.after = *after
+		}
+		if hot {
+			key.closedWindow = todolist.Cutoff(s.todoViewNow()).Unix()
 		}
 		s.serveCachedTodoList(w, r, key, func(w http.ResponseWriter, ctx context.Context) {
 			revision := s.trevision.listRevision()
@@ -1501,6 +1508,13 @@ func (s *Service) todoRoutes() {
 			var closedHasMore bool
 			if boundedClosed {
 				list, closedNext, closedHasMore = boundedTodoList(list, closedLimit)
+			}
+			if key.closedWindow != 0 {
+				var boundary listedTodo
+				list, boundary, closedHasMore = todolist.Select(list, time.Unix(key.closedWindow, 0).UTC(), func(row listedTodo) todolist.Meta { return hotTodoMeta(&row.Todo) })
+				if closedHasMore {
+					closedNext = todolist.ContinueAfter(boundary.CreatedAt, boundary.ID)
+				}
 			}
 			categoriesRead := !fullRole(r) || s.decorateTodoCategories(ctx, list)
 			if !categoriesRead {

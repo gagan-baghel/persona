@@ -805,3 +805,75 @@ func BenchmarkObserveSessionTurnPace(b *testing.B) {
 	}
 	b.ReportMetric(float64(counter.take()[LaunchersManagedKey])/float64(b.N), "managed_reads/op")
 }
+
+type comparableValueStore struct {
+	*platformtest.MemStore
+	n int
+}
+
+type funcValueStore struct {
+	*platformtest.MemStore
+	on func()
+}
+
+type interfaceValueStore struct {
+	*platformtest.MemStore
+	over any
+}
+
+func TestStoreIsComparableUsesStaticTypes(t *testing.T) {
+	if storeIsComparable(funcValueStore{on: func() {}}) {
+		t.Fatal("value with a func field must not claim comparability")
+	}
+	if storeIsComparable(interfaceValueStore{over: 1}) {
+		t.Fatal("value with an interface field must not claim comparability")
+	}
+	if storeIsComparable(platformtest.OverrideDB(nil, platformtest.WaitErrStore{})) {
+		t.Fatal("DBOverride value with an interface field must not claim comparability")
+	}
+	if !storeIsComparable(comparableValueStore{}) {
+		t.Fatal("comparable value store was not recognized")
+	}
+	if !storeIsComparable(&funcValueStore{on: func() {}}) || !storeIsComparable(&interfaceValueStore{over: 1}) {
+		t.Fatal("pointer stores must stay comparable regardless of their pointee fields")
+	}
+}
+
+func TestManagedLaunchersCacheStoreBindingByComparableKinds(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name       string
+		store      func(*platformtest.MemStore) platform.Store
+		wantCached bool
+	}{
+		{"comparable value", func(m *platformtest.MemStore) platform.Store { return comparableValueStore{MemStore: m} }, true},
+		{"pointer", func(m *platformtest.MemStore) platform.Store { return &interfaceValueStore{MemStore: m, over: 1} }, true},
+		{"func field value", func(m *platformtest.MemStore) platform.Store { return funcValueStore{MemStore: m, on: func() {}} }, false},
+		{"interface field value", func(m *platformtest.MemStore) platform.Store { return interfaceValueStore{MemStore: m, over: 1} }, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := &platformtest.MemStore{}
+			v1 := []StoredLauncher{{ManagedLauncher: proto.ManagedLauncher{Name: "v1"}}}
+			v2 := []StoredLauncher{{ManagedLauncher: proto.ManagedLauncher{Name: "v2"}}}
+			if err := mem.PutSetting(ctx, LaunchersManagedKey, v1); err != nil {
+				t.Fatal(err)
+			}
+			c := New(&managedCacheTestHost{store: tc.store(mem)})
+			if got := c.StoredLaunchers(ctx); len(got) != 1 || got[0].Name != "v1" {
+				t.Fatalf("initial read = %+v, want v1", got)
+			}
+			if err := mem.PutSetting(ctx, LaunchersManagedKey, v2); err != nil {
+				t.Fatal(err)
+			}
+			got, known := c.StoredLaunchersKnown(ctx)
+			want := "v1"
+			if !tc.wantCached {
+				want = "v2"
+			}
+			if !known || len(got) != 1 || got[0].Name != want {
+				t.Fatalf("second read = (%+v, %v), want %s", got, known, want)
+			}
+		})
+	}
+}

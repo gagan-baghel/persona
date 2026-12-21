@@ -1,11 +1,18 @@
 package upgradetest
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,7 +20,10 @@ import (
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hubedge"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/update"
 )
 
 // FakeBusEpochStore is a programmable in-memory bus store implementing Hub's busStore and
@@ -363,5 +373,188 @@ func RunBypassHoldAbortScenario(
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("held normal call did not resume after bypass-hold abort released hold")
+	}
+}
+
+// WantDialError asserts that bus.Dial fails with an error matching want.
+func WantDialError(t *testing.T, ctx context.Context, address, token string, want error) {
+	t.Helper()
+	conn, err := bus.Dial(ctx, address, token, nil)
+	if conn != nil {
+		defer conn.CloseNow()
+	}
+	if !errors.Is(err, want) {
+		t.Fatalf("bus dial: %v, want %v", err, want)
+	}
+}
+
+// TestRPCPair wires two in-memory rpc.Peers over net.Pipe and cleans them up with t.Cleanup.
+func TestRPCPair(t *testing.T, onHub, onRemote rpc.Handler, remoteEvent rpc.EventHandler) (*rpc.Peer, *rpc.Peer) {
+	t.Helper()
+	near, far := net.Pipe()
+	hub, remote := rpc.New("h", near), rpc.New("r", far)
+	hub.OnRequest, remote.OnRequest, remote.OnEvent = onHub, onRemote, remoteEvent
+	var workers sync.WaitGroup
+	workers.Go(func() { _ = hub.Serve(t.Context(), near) })
+	workers.Go(func() { _ = remote.Serve(t.Context(), far) })
+	t.Cleanup(func() {
+		near.Close()
+		far.Close()
+		workers.Wait()
+	})
+	return hub, remote
+}
+
+// RunChildProbationFailFastScenario proves end-to-end in Child Mode that when the one-shot Stage-A
+// probation child exits non-zero before confirming (e.g. snapshot restore failure), superviseAssistant
+// halts instead of respawning a plain spec="" child (which could otherwise steal an expired probation
+// lease and falsely confirm bad v2), aborts the 15s hold, and wakes updater.confirm immediately to
+// send MsgSwitch{Kind: KindRollback, HandoverGen: 7, HandoverTakeBack: true}.
+func RunChildProbationFailFastScenario(
+	t *testing.T,
+	wireSlot func(slot *hubedge.Slot, dir string),
+	swapAssistantCmd func(fn func(context.Context) (*exec.Cmd, error)) func(),
+	runSupervise func(context.Context),
+	runConfirm func(context.Context, update.Pending),
+	isHolding func() bool,
+) {
+	t.Helper()
+	t.Setenv(assistantwire.EnvHotHandover, "on")
+	t.Setenv(assistantwire.EnvManagerHandover, "7")
+
+	// Start a real unix-socket fake edge to capture exact MsgSwitch frames from u.slotExec.
+	sockDir, err := os.MkdirTemp("/tmp", "p-w51b1-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	ctrlPath := filepath.Join(sockDir, "edge.sock")
+	ln, err := osproc.Listen("unix", ctrlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	rollbackMsgCh := make(chan hubedge.Msg, 1)
+	edgeDone := make(chan struct{})
+	go func() {
+		defer close(edgeDone)
+		c, aerr := ln.Accept()
+		if aerr != nil {
+			return
+		}
+		defer c.Close()
+		sc := bufio.NewScanner(c)
+		for sc.Scan() {
+			var m hubedge.Msg
+			if json.Unmarshal(sc.Bytes(), &m) != nil {
+				continue
+			}
+			switch m.T {
+			case hubedge.MsgRegister:
+				raw, _ := json.Marshal(hubedge.Msg{T: hubedge.MsgRegistered, OK: true, Slot: m.Slot})
+				_, _ = c.Write(append(raw, '\n'))
+			case hubedge.MsgSwitch:
+				select {
+				case rollbackMsgCh <- m:
+				default:
+				}
+				raw, _ := json.Marshal(hubedge.Msg{T: hubedge.MsgRelease})
+				_, _ = c.Write(append(raw, '\n'))
+				return
+			}
+		}
+	}()
+
+	slot, err := hubedge.Register(t.Context(), ctrlPath, "b", false, "v2.0.0", 2)
+	if err != nil {
+		t.Fatalf("hubedge.Register: %v", err)
+	}
+	t.Cleanup(func() { _ = slot.Close(); <-edgeDone })
+	slot.Ready()
+
+	updDir := t.TempDir()
+	targetBin := filepath.Join(updDir, "personad")
+	prevBin := filepath.Join(updDir, "personad.prev")
+	if err := os.WriteFile(targetBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(prevBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wireSlot(slot, updDir)
+
+	// Fake failing probation child: records its PERSONA_MANAGER_HANDOVER env and exits 1 immediately.
+	envFile := filepath.Join(updDir, "child_envs.log")
+	failScript := filepath.Join(updDir, "fail_child.sh")
+	if err := os.WriteFile(failScript, []byte("#!/bin/sh\nprintf '%s\\n' \"${PERSONA_MANAGER_HANDOVER:-<empty>}\" >> '"+envFile+"'\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var spawns atomic.Int32
+	restoreCmd := swapAssistantCmd(func(ctx context.Context) (*exec.Cmd, error) {
+		spawns.Add(1)
+		return exec.CommandContext(ctx, failScript), nil
+	})
+	t.Cleanup(restoreCmd)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	supDone := make(chan struct{})
+	go func() {
+		defer close(supDone)
+		runSupervise(ctx)
+	}()
+
+	pending := update.Pending{
+		FromVersion: "v1.0.0",
+		ToVersion:   "v2.0.0",
+		ToBuild:     2,
+		Target:      targetBin,
+		Prev:        prevBin,
+		Started:     time.Now(),
+	}
+	confirmDone := make(chan struct{})
+	go func() {
+		defer close(confirmDone)
+		runConfirm(ctx, pending)
+	}()
+
+	// Must trigger immediate <7>:takeback rollback well under the 20s childDeadline!
+	select {
+	case msg := <-rollbackMsgCh:
+		if msg.Kind != hubedge.KindRollback || msg.HandoverGen != 7 || !msg.HandoverTakeBack {
+			t.Fatalf("unexpected rollback MsgSwitch: %+v (want KindRollback gen=7 takeback=true)", msg)
+		}
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("updater.confirm did not immediately roll back on probation child failure (stalled waiting for 20s childDeadline)")
+	}
+
+	// Supervise goroutine MUST have exited (halted respawn) without ever spawning a plain Child #2!
+	select {
+	case <-supDone:
+	case <-time.After(3 * time.Second):
+		cancel()
+		t.Fatal("superviseAssistant did not halt after probation child exited before confirming")
+	}
+	select {
+	case <-confirmDone:
+	case <-time.After(3 * time.Second):
+		cancel()
+		t.Fatal("updater.confirm did not exit after rollback")
+	}
+	cancel()
+
+	if got := spawns.Load(); got != 1 {
+		t.Fatalf("child assistant spawn count = %d, want exactly 1 (must NOT respawn plain child)", got)
+	}
+	rawEnvs, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatalf("read child env log: %v", err)
+	}
+	if strings.TrimSpace(string(rawEnvs)) != "7" {
+		t.Fatalf("child envs = %q, want single launch with \"7\"", strings.TrimSpace(string(rawEnvs)))
+	}
+	if isHolding() {
+		t.Fatal("Hub handover hold stayed active after probation child failed")
 	}
 }

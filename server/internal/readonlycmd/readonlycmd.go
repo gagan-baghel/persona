@@ -113,6 +113,21 @@ func matchesLongFlagPrefix(flag, blocked string, minLen int) bool {
 	return len(flag) >= minLen && strings.HasPrefix(blocked, flag)
 }
 
+// matchesAbbrevLongValueFlag reports whether flag is an abbreviated prefix of any
+// long flag in valueFlags (matching getopt_long prefix resolution) other than an
+// exact key in valueFlags or an explicitly excluded boolean flag.
+func matchesAbbrevLongValueFlag(flag string, valueFlags map[string]bool, exclude ...string) bool {
+	if valueFlags[flag] || slices.Contains(exclude, flag) {
+		return false
+	}
+	for k := range valueFlags {
+		if strings.HasPrefix(k, "--") && matchesLongFlagPrefix(flag, k, 3) {
+			return true
+		}
+	}
+	return false
+}
+
 func (policy scope) safeReadonlySegment(words []string, cwd string) bool {
 	if words[0] == "find" {
 		return policy.safeFind(words[1:], cwd) || len(words) == 2 && (words[1] == "--help" || words[1] == "--version")
@@ -1164,7 +1179,7 @@ func (policy scope) safeReadonlySearch(args []string, cwd string, isRG bool) boo
 			shortValueFlags[ch] = true
 		}
 	} else {
-		for _, f := range []string{"--include", "--exclude", "--exclude-dir", "--devices", "--group-separator"} {
+		for _, f := range []string{"--include", "--include-dir", "--exclude", "--exclude-dir", "--devices", "--group-separator"} {
 			valueFlags[f] = true
 		}
 		shortValueFlags['D'] = true
@@ -1215,7 +1230,7 @@ func (policy scope) safeReadonlySearch(args []string, cwd string, isRG bool) boo
 					strings.HasPrefix(flag, "--dereference") || matchesLongFlagPrefix(flag, "--dereference-recursive", len("--der"))) {
 					return false
 				}
-				if !isRG && flag != "--regexp" && matchesLongFlagPrefix(flag, "--regexp", 3) {
+				if !isRG && matchesAbbrevLongValueFlag(flag, valueFlags, "--binary") {
 					return false
 				}
 				if flag == "--regexp" {
@@ -1333,6 +1348,9 @@ func (policy scope) safeReadonlyFileTool(args []string, cwd string, noFollow, re
 					return false
 				}
 				if noDeref && (strings.HasPrefix(flag, "--dereference") || matchesLongFlagPrefix(flag, "--dereference", len("--de"))) {
+					return false
+				}
+				if matchesAbbrevLongValueFlag(flag, valueFlags) {
 					return false
 				}
 				if valueFlags[flag] && !hasVal {

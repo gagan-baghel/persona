@@ -1106,7 +1106,8 @@ the kept answer back in milliseconds, and started over. In-doubt tries tell nobo
 messages behind it waited. A runtime refusal raised before anything reached the model must say so
 (`delivered: "none"`), and `retryable: false` when sending again cannot help; such an input also leaves the runtime's
 own queue instead of being parked at its head. The manager then handles it once as a refusal for good: the head leaves
-and its sender is told.
+and its sender is told. Refuse the whole backlog that would fail the same way at once, not one turn setup per input: a
+conversation with 103 queued inputs, worked through one setup each, ran the runtime out of heap three times (#37348).
 
 ## A failed input can leave an idle recipient waiting (#30212)
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import configparser
 import contextlib
 import datetime
+import fcntl
 import importlib.util
 import io
 import json
@@ -341,6 +342,33 @@ class CommandTests(TempTest):
         self.assertEqual(inst.main("run"), 0)
         self.assertEqual(inst.status()["run"]["consecutive_failures"], 0)
         self.assertEqual(inst.main("status"), 0)
+
+    def test_recorded_holds_command_lock_while_writing_status(self):
+        inst = Install(self.root)
+        real_record = pb.record
+        lock_held = []
+
+        def probe_record(cfg, command, started, error, details=None, skipped=False):
+            fd = os.open(cfg.state_dir / "lock", os.O_RDWR)
+            try:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    lock_held.append((command, True))
+                else:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                    lock_held.append((command, False))
+            finally:
+                os.close(fd)
+            return real_record(cfg, command, started, error, details, skipped=skipped)
+
+        with mock.patch.object(pb, "record", side_effect=probe_record):
+            self.assertEqual(inst.main("run"), 0)
+            self.assertEqual(inst.main("copy-offsite"), 0)
+            with mock.patch.dict(os.environ, {"FAKE_RESTIC_EXIT": "1"}):
+                self.assertEqual(inst.main("run"), 1)
+
+        self.assertEqual(lock_held, [("run", True), ("copy-offsite", True), ("run", True)])
 
     def test_prune_applies_both_policies(self):
         inst = Install(self.root)

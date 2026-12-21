@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectionAttributes, ResourceSizes, responseHeaderAttributes } from "./net";
+import { connectionAttributes, loadAttributes, ResourceSizes, responseHeaderAttributes } from "./net";
 
 describe("connectionAttributes", () => {
   it("says the connection under the SDK's names, and online or not where that is all the browser says", () => {
@@ -13,6 +13,31 @@ describe("connectionAttributes", () => {
     });
     expect(connectionAttributes({ onLine: false })).toEqual({ "network.online": false });
     expect(connectionAttributes({ connection: { type: "Wi Fi <x>", effectiveType: "fast", rtt: NaN } })).toEqual({ "network.online": true });
+  });
+});
+
+describe("loadAttributes", () => {
+  const perf = (entries: Record<string, { name: string; startTime: number; type?: string }[]>) => ({ getEntriesByType: (t: string) => entries[t] ?? [] });
+
+  it("says a page loaded in the background, and when it was first shown", () => {
+    const p = perf({
+      "visibility-state": [{ name: "hidden", startTime: 0 }, { name: "visible", startTime: 31_402.6 }],
+      navigation: [{ name: "https://p.example/", startTime: 0, type: "navigate" }],
+    });
+    expect(loadAttributes(p, { wasDiscarded: true })).toEqual({
+      "document.visibility_at_load": "hidden",
+      "document.visible_after_ms": 31_403,
+      "navigation.type": "navigate",
+      "document.was_discarded": true,
+    });
+  });
+
+  it("says a visible load as visible, and nothing the browser does not tell", () => {
+    expect(loadAttributes(perf({ "visibility-state": [{ name: "visible", startTime: 0 }], navigation: [{ name: "x", startTime: 0, type: "reload" }] }), {}))
+      .toEqual({ "document.visibility_at_load": "visible", "navigation.type": "reload" });
+    expect(loadAttributes(perf({ navigation: [{ name: "x", startTime: 0, type: "something" }] }), undefined)).toEqual({});
+    expect(loadAttributes({}, { wasDiscarded: false })).toEqual({ "document.was_discarded": false });
+    expect(loadAttributes(undefined, undefined)).toEqual({});
   });
 });
 

@@ -490,3 +490,182 @@ func TestUnreadableCachedImplicitMine(t *testing.T) {
 		t.Fatalf("expected mine context with original sender, got %+v", c)
 	}
 }
+
+func TestUnreadableRefreshAnchorGuardsAndImplicitMine(t *testing.T) {
+	t.Run("bot_chat_ignore_bot_senders", func(t *testing.T) {
+		ht, w, st := proofFixture(t)
+		w.chat.Bot, w.need.IgnoreBotSenders = true, true
+		m := ht.src.convs["g"][100]
+		m.Mine = false
+		st.Positions.Anchors[0].Mine = false
+		ht.src.anchorHook = func(q history.HistoryAnchorsQuery) (history.HistoryAnchors, error, bool) {
+			if q.Chat != "g" {
+				t.Fatalf("unexpected query: %+v", q)
+			}
+			mc := m
+			return history.HistoryAnchors{Anchors: []history.HistoryAnchor{
+				{Chat: "g", Position: mc.Position, At: mc.At, Mention: true, Message: &mc},
+			}}, nil, true
+		}
+		if err := ht.d.unreadableHits(context.Background(), ht.e, w, st, history.HistoryPage{Unreadable: true}); err != nil {
+			t.Fatal(err)
+		}
+		if got := ht.kept("g"); len(got) != 0 || st.Written != 0 {
+			t.Fatalf("bot chat mention leaked through refreshAnchorHits: kept %v, written %d", got, st.Written)
+		}
+	})
+
+	t.Run("filters_bot_sender_and_at_all_mentions", func(t *testing.T) {
+		msgs := historyConv("g", 20, recentStart(20, time.Minute), time.Minute)
+		msgs[10].Mentioned = true
+		msgs[10].SenderType = "bot"
+		msgs[11].MentionedAll = true
+		msgs[12].Mentioned = true
+		msgs[12].SenderType = "user"
+		src := positionalSource("g", msgs)
+		src.hook = func(_ int, _ history.HistoryQuery) (history.HistoryPage, error, bool) {
+			return history.HistoryPage{Unreadable: true}, nil, true
+		}
+		hits := []history.HistoryAnchor{
+			{Chat: "g", Position: msgs[10].Position, At: msgs[10].At, Mention: true, Message: &msgs[10]},
+			{Chat: "g", Position: msgs[11].Position, At: msgs[11].At, Mention: true, Message: &msgs[11]},
+			{Chat: "g", Position: msgs[12].Position, At: msgs[12].At, Mention: true, Message: &msgs[12]},
+		}
+		src.anchorHook = func(q history.HistoryAnchorsQuery) (history.HistoryAnchors, error, bool) {
+			if q.Chat != "g" {
+				return history.HistoryAnchors{}, nil, false
+			}
+			return history.HistoryAnchors{Anchors: hits}, nil, true
+		}
+		ht := newHistoryTest(t, src)
+		ht.selection(func(s *testSelection) {
+			mr := historyMessages(t, intPtr(50), intPtr(0), false)
+			r := mr.Rules["mentions"]
+			r.IgnoreBotSenders = boolPtr(true)
+			r.IncludeAll = boolPtr(false)
+			mr.Rules["mentions"] = r
+			s.History[testSource] = testHistorySelection{Messages: mr}
+		})
+		resumeAnchorSearch(t, ht, hits...)
+		if got := ht.kept("g"); !slices.Equal(got, []int{12}) {
+			t.Fatalf("refreshAnchorHits kept %v, want [12]", got)
+		}
+		if st := ht.state("g"); st.State != history.HistoryUnreadable {
+			t.Fatalf("state = %s, want unreadable", st.State)
+		}
+	})
+
+	t.Run("implicit_mine_sets_near_mine_context", func(t *testing.T) {
+		msgs := historyConv("g", 3, recentStart(3, time.Minute), time.Minute)
+		src := positionalSource("g", msgs)
+		src.hook = func(_ int, _ history.HistoryQuery) (history.HistoryPage, error, bool) {
+			return history.HistoryPage{Unreadable: true}, nil, true
+		}
+		m := msgs[1]
+		hit := history.HistoryAnchor{Chat: "g", Position: m.Position, At: m.At, Message: &m}
+		src.anchorHook = func(q history.HistoryAnchorsQuery) (history.HistoryAnchors, error, bool) {
+			if q.Chat != "g" {
+				return history.HistoryAnchors{}, nil, false
+			}
+			return history.HistoryAnchors{Anchors: []history.HistoryAnchor{hit}}, nil, true
+		}
+		ht := newHistoryTest(t, src)
+		resumeAnchorSearch(t, ht, hit)
+		if got := ht.kept("g"); !slices.Equal(got, []int{1}) || ht.state("g").State != history.HistoryUnreadable {
+			t.Fatalf("refreshed hit kept %v, state %s", got, ht.state("g").State)
+		}
+		if c, _ := ht.e.Chat(archiveID(testSource, "g")); c.Mine || windowCounts(t, ht, "g")["mine"] != 1 {
+			t.Fatalf("expected mine context with original sender, got %+v (counts=%v)", c, windowCounts(t, ht, "g"))
+		}
+	})
+}
+
+func TestUnreadableAnchorHitsPreserveOwnerReacted(t *testing.T) {
+	for _, cached := range []bool{false, true} {
+		name := "refresh"
+		if cached {
+			name = "cached"
+		}
+		t.Run(name, func(t *testing.T) {
+			msgs := historyConv("g", 20, recentStart(20, time.Minute), time.Minute)
+			// Excluded bot-sender mention with valid owner reaction: must be kept when need.Mine is on.
+			msgs[10].Mentioned = true
+			msgs[10].SenderType = "bot"
+			msgs[10].Reactions = []history.SourceReaction{{Key: "thumbsup", Mine: true}}
+			// Excluded @all-only mention with valid owner reaction: must be kept when need.Mine is on.
+			msgs[11].MentionedAll = true
+			msgs[11].Reactions = []history.SourceReaction{{Key: "heart", Mine: true}}
+			// Excluded @all-only mention with blank owner reaction and non-owner reaction: must be dropped.
+			msgs[12].MentionedAll = true
+			msgs[12].Reactions = []history.SourceReaction{{Key: "   ", Mine: true}, {Key: "heart", Mine: false}}
+			// Excluded bot-sender mention with no reactions: must be dropped.
+			msgs[13].Mentioned = true
+			msgs[13].SenderType = "bot"
+
+			src := positionalSource("g", msgs)
+			src.hook = func(_ int, _ history.HistoryQuery) (history.HistoryPage, error, bool) {
+				return history.HistoryPage{Unreadable: true, CachedAnchorsAllowed: cached}, nil, true
+			}
+			hits := []history.HistoryAnchor{
+				{Chat: "g", Position: msgs[10].Position, At: msgs[10].At, Mention: true, Message: &msgs[10]},
+				{Chat: "g", Position: msgs[11].Position, At: msgs[11].At, Mention: true, Message: &msgs[11]},
+				{Chat: "g", Position: msgs[12].Position, At: msgs[12].At, Mention: true, Message: &msgs[12]},
+				{Chat: "g", Position: msgs[13].Position, At: msgs[13].At, Mention: true, Message: &msgs[13]},
+			}
+			if !cached {
+				src.anchorHook = func(q history.HistoryAnchorsQuery) (history.HistoryAnchors, error, bool) {
+					if q.Chat != "g" {
+						return history.HistoryAnchors{}, nil, false
+					}
+					return history.HistoryAnchors{Anchors: hits}, nil, true
+				}
+			}
+			ht := newHistoryTest(t, src)
+			ht.selection(func(s *testSelection) {
+				mr := historyMessages(t, intPtr(50), intPtr(0), false)
+				r := mr.Rules["mentions"]
+				r.IgnoreBotSenders = boolPtr(true)
+				r.IncludeAll = boolPtr(false)
+				mr.Rules["mentions"] = r
+				s.History[testSource] = testHistorySelection{Messages: mr}
+			})
+			resumeAnchorSearch(t, ht, hits...)
+			if got := ht.kept("g"); !slices.Equal(got, []int{10, 11}) {
+				t.Fatalf("%s kept %v, want [10 11]", name, got)
+			}
+			if counts := windowCounts(t, ht, "g"); counts["mine"] != 0 {
+				t.Fatalf("%s reaction-only hits must not mark nearMine, got counts=%v", name, counts)
+			}
+		})
+	}
+
+	t.Run("mentions_only_does_not_keep_owner_reacted_without_mine", func(t *testing.T) {
+		msgs := historyConv("g", 20, recentStart(20, time.Minute), time.Minute)
+		msgs[10].MentionedAll = true
+		msgs[10].Reactions = []history.SourceReaction{{Key: "thumbsup", Mine: true}}
+		src := positionalSource("g", msgs)
+		src.hook = func(_ int, _ history.HistoryQuery) (history.HistoryPage, error, bool) {
+			return history.HistoryPage{Unreadable: true}, nil, true
+		}
+		hit := history.HistoryAnchor{Chat: "g", Position: msgs[10].Position, At: msgs[10].At, Mention: true, Message: &msgs[10]}
+		src.anchorHook = func(q history.HistoryAnchorsQuery) (history.HistoryAnchors, error, bool) {
+			if q.Chat != "g" {
+				return history.HistoryAnchors{}, nil, false
+			}
+			return history.HistoryAnchors{Anchors: []history.HistoryAnchor{hit}}, nil, true
+		}
+		ht := newHistoryTest(t, src)
+		ht.selection(func(s *testSelection) {
+			mr := historyMessages(t, nil, intPtr(0), false)
+			mr.Rules["mine"] = testMessageRule{On: false}
+			r := mr.Rules["mentions"]
+			r.IncludeAll = boolPtr(false)
+			mr.Rules["mentions"] = r
+			s.History[testSource] = testHistorySelection{Messages: mr}
+		})
+		resumeAnchorSearch(t, ht, hit)
+		if got := ht.kept("g"); len(got) != 0 {
+			t.Fatalf("mentions-only kept %v, want none", got)
+		}
+	})
+}

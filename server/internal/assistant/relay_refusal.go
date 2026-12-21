@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -39,14 +38,6 @@ func relayFailureOf(err error) relayFailure {
 	return relayFailure(supervisequeue.ClassifyRelayFailure(err, code, coded, logicalSwitchingReason, CodeMachineOffline, CodeNodeClosed))
 }
 
-// relayCardSessionMissing reports err deterministically proves the reviewer session is gone (session_not_found/gone),
-func relayCardSessionMissing(err error) bool {
-	if err == nil || supervisequeue.RelayInDoubt(err) {
-		return false
-	}
-	code, coded := relayErrCode(err)
-	return cardpolicy.CardSessionMissing(code, coded, err.Error())
-}
 func sendNotTaken(err error) bool {
 	// A handover rolls its hold back before the relay returns to the queue.
 	// It needs the same pre-write evidence, including on older nodes.
@@ -172,7 +163,7 @@ func (s *Service) moveRelay(to string, msg relayMsg) bool {
 		return true
 	}
 	msg.QueuedAt, msg.Depth = time.Now().UTC(), len(q)+1
-	b.st.Queue[to] = append(q, msg)
+	b.st.Queue[to] = supervisequeue.InsertQueued(q, msg, b.draining[to] || len(q) > 0 && isRelayHeadPinned(q[0]), relayQueueTier)
 	if s.saveRelayLocked() != nil {
 		b.st.Queue[to] = q
 		if len(q) == 0 {
@@ -186,6 +177,13 @@ func (s *Service) moveRelay(to string, msg relayMsg) bool {
 
 // reportRelayRefused pushes the owner that conversation to refused a message of kind tool for good (code): it was not
 func (s *Service) reportRelayRefused(ctx context.Context, machine, to, tool, code string) {
+	s.relays.mu.Lock()
+	due := s.relays.setup.RefusalNoticeDue(to, code) // a conversation that refuses every message is pushed once (#36759)
+	s.relays.mu.Unlock()
+	if !due {
+		s.logf("relay to %s: refused for good again (%s); the owner was already told", short(to), code)
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	lang := s.lang(ctx)

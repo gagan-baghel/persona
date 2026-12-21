@@ -215,28 +215,198 @@ func TestProbeAuthStatusCLINotAuthenticated(t *testing.T) {
 	}
 }
 
-func TestEnvironmentTokenPrecedesUnauthenticatedCLI(t *testing.T) {
+func TestEnvironmentTokenReadinessDoesNotOverrideCLIReadFailure(t *testing.T) {
 	clearGitHubAuthEnv(t)
 	dir := t.TempDir()
 	writeExecutable(t, dir, "gh", fakeOfficialGHScript(false, ""))
 	t.Setenv("PATH", dir)
-	const secret = "synthetic-env-token-priority"
-	t.Setenv("GH_TOKEN", secret)
+	t.Setenv("GH_TOKEN", "synthetic-env-token-priority")
 
 	st := ProbeAuthStatus(t.Context(), false, "")
-	if st.State != assistantwire.GitHubAuthReady || st.Reason != ReasonEnvToken {
-		t.Fatalf("ProbeAuthStatus(env token with unauthenticated CLI) = %+v", st)
+	if st.State != assistantwire.GitHubAuthMissing || st.Reason != ReasonCLINotAuthenticated {
+		t.Fatalf("ProbeAuthStatus(env token with unauthenticated CLI) = %+v, want missing/%s", st, ReasonCLINotAuthenticated)
 	}
-	var gotAuth string
-	client := &http.Client{Transport: probeRoundTrip(func(r *http.Request) (*http.Response, error) {
-		gotAuth = r.Header.Get("Authorization")
-		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"merged":true}`))}, nil
-	})}
+	transport := &noAnonymousGitHub{}
 	var out struct {
 		Merged bool `json:"merged"`
 	}
-	if err := GetWithConfig(t.Context(), "https://api.github.com", client, nil, "", "/repos/o/r/pulls/9", &out); err != nil || !out.Merged || gotAuth != "Bearer "+secret {
-		t.Fatalf("GetWithConfig(env token with unauthenticated CLI) = (%+v, %v), auth=%q", out, err, gotAuth)
+	err := GetWithConfig(t.Context(), "https://api.github.com", &http.Client{Transport: transport}, nil, "", "/repos/o/r/pulls/9", &out)
+	if err == nil || !strings.Contains(err.Error(), "authenticated GitHub CLI unavailable") {
+		t.Fatalf("GetWithConfig(env token with unauthenticated CLI) = %v, want CLI authentication error", err)
+	}
+	if transport.calls != 0 {
+		t.Fatalf("HTTP calls = %d, want 0", transport.calls)
+	}
+}
+
+func TestProbeAuthStatusAndGetCredentialPriorityMatrix(t *testing.T) {
+	const envSecret = "synthetic-matrix-env-token"
+	const fileSecret = "synthetic-matrix-file-token"
+
+	pathCLI := func(script string) func(*testing.T) {
+		return func(t *testing.T) {
+			dir := t.TempDir()
+			writeExecutable(t, dir, "gh", script)
+			t.Setenv("PATH", dir)
+		}
+	}
+	failedCLI := "#!/bin/sh\n" + fakeGitHubCLIVersionScript +
+		"if [ \"$1\" = \"auth\" ] && [ \"$2\" = \"status\" ]; then\n" +
+		"printf 'unexpected auth probe failure\\n' >&2\nexit 1\nfi\n" +
+		"if [ \"$1\" = \"api\" ]; then\n" +
+		"printf 'unexpected api failure\\n' >&2\nexit 1\nfi\n" +
+		"exit 1\n"
+	cliCases := []struct {
+		name        string
+		terminal    bool
+		state       assistantwire.GitHubAuthState
+		reason      string
+		getSucceeds bool
+		setup       func(*testing.T)
+	}{
+		{
+			name: "authenticated official", terminal: true, state: assistantwire.GitHubAuthReady,
+			reason: ReasonCLIAuthenticated, getSucceeds: true,
+			setup: pathCLI(fakeOfficialGHScript(true, `{"merged":true}`)),
+		},
+		{
+			name: "unauthenticated official", terminal: true, state: assistantwire.GitHubAuthMissing,
+			reason: ReasonCLINotAuthenticated, setup: pathCLI(fakeOfficialGHScript(false, "")),
+		},
+		{
+			name: "failed probe", terminal: true, state: assistantwire.GitHubAuthError,
+			reason: ReasonCLIProbeFailed, setup: pathCLI(failedCLI),
+		},
+		{
+			name: "no CLI", state: assistantwire.GitHubAuthMissing, reason: ReasonCLINotFound,
+			setup: func(t *testing.T) { t.Setenv("PATH", t.TempDir()) },
+		},
+		{
+			name: "shadowed", state: assistantwire.GitHubAuthMissing, reason: ReasonCLIShadowed,
+			setup: func(t *testing.T) {
+				dir := t.TempDir()
+				writeExecutable(t, dir, "gh", fakeShadowedGHScript(filepath.Join(dir, "invoked.log")))
+				t.Setenv("PATH", dir)
+			},
+		},
+		{
+			name: "missing override", state: assistantwire.GitHubAuthMissing, reason: ReasonCLIOverrideMissing,
+			setup: func(t *testing.T) {
+				t.Setenv("PATH", t.TempDir())
+				t.Setenv(CLIPathEnv, filepath.Join(t.TempDir(), "missing-gh"))
+			},
+		},
+		{
+			name: "non-GitHub override", state: assistantwire.GitHubAuthMissing, reason: ReasonCLIOverrideNotGitHub,
+			setup: func(t *testing.T) {
+				t.Setenv("PATH", t.TempDir())
+				dir := t.TempDir()
+				bin := writeExecutable(t, dir, "fake-gh", fakeShadowedGHScript(filepath.Join(dir, "invoked.log")))
+				t.Setenv(CLIPathEnv, bin)
+			},
+		},
+	}
+	credentialCases := []struct {
+		name        string
+		env         bool
+		fileMode    string
+		state       assistantwire.GitHubAuthState
+		reason      string
+		token       string
+		getSucceeds bool
+	}{
+		{name: "none", state: assistantwire.GitHubAuthMissing},
+		{name: "env", env: true, state: assistantwire.GitHubAuthReady, reason: ReasonEnvToken, token: envSecret, getSucceeds: true},
+		{name: "valid token_file", fileMode: "valid", state: assistantwire.GitHubAuthReady, reason: ReasonTokenFile, token: fileSecret, getSucceeds: true},
+		{name: "env+valid", env: true, fileMode: "valid", state: assistantwire.GitHubAuthReady, reason: ReasonEnvToken, token: envSecret, getSucceeds: true},
+		{name: "unreadable token_file", fileMode: "unreadable", state: assistantwire.GitHubAuthError, reason: ReasonTokenFileUnreadable},
+		{name: "env+unreadable", env: true, fileMode: "unreadable", state: assistantwire.GitHubAuthReady, reason: ReasonEnvToken, token: envSecret, getSucceeds: true},
+	}
+
+	combinations := 0
+	for _, cli := range cliCases {
+		t.Run(cli.name, func(t *testing.T) {
+			for _, credential := range credentialCases {
+				t.Run(credential.name, func(t *testing.T) {
+					combinations++
+					clearGitHubAuthEnv(t)
+					if credential.env {
+						t.Setenv("GH_TOKEN", envSecret)
+					}
+					configPath := ""
+					if credential.fileMode != "" {
+						dir := t.TempDir()
+						tokenPath := filepath.Join(dir, "github.token")
+						if credential.fileMode == "valid" {
+							if err := os.WriteFile(tokenPath, []byte(fileSecret+"\n"), 0o600); err != nil {
+								t.Fatal(err)
+							}
+						}
+						configPath = filepath.Join(dir, "manager.json")
+						config := fmt.Sprintf(`{"github":{"token_file":%q}}`, tokenPath)
+						if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+							t.Fatal(err)
+						}
+					}
+					cli.setup(t)
+
+					wantState, wantReason := credential.state, credential.reason
+					if cli.terminal {
+						wantState, wantReason = cli.state, cli.reason
+					} else if wantReason == "" {
+						wantReason = cli.reason
+					}
+					st := ProbeAuthStatus(t.Context(), false, configPath)
+					if st.State != wantState || st.Reason != wantReason {
+						t.Errorf("ProbeAuthStatus() = %+v, want %s/%s", st, wantState, wantReason)
+					}
+
+					calls := 0
+					authorization := ""
+					client := &http.Client{Transport: probeRoundTrip(func(r *http.Request) (*http.Response, error) {
+						calls++
+						authorization = r.Header.Get("Authorization")
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     make(http.Header),
+							Body:       io.NopCloser(strings.NewReader(`{"merged":true}`)),
+						}, nil
+					})}
+					var out struct {
+						Merged bool `json:"merged"`
+					}
+					err := GetWithConfig(t.Context(), "https://api.github.com", client, nil, configPath, "/repos/o/r/pulls/9", &out)
+					wantGetSuccess := credential.getSucceeds
+					if cli.terminal {
+						wantGetSuccess = cli.getSucceeds
+					}
+					if wantGetSuccess {
+						if err != nil || !out.Merged {
+							t.Errorf("GetWithConfig() = (%+v, %v), want merged result", out, err)
+						}
+					} else {
+						if err == nil || !strings.Contains(err.Error(), "no anonymous fallback") {
+							t.Errorf("GetWithConfig() error = %v, want authenticated read failure", err)
+						}
+						if cli.terminal && strings.Contains(err.Error(), "token_file") {
+							t.Errorf("terminal CLI error was replaced by token_file error: %v", err)
+						}
+					}
+					wantCalls := 0
+					wantAuthorization := ""
+					if !cli.terminal && credential.token != "" {
+						wantCalls = 1
+						wantAuthorization = "Bearer " + credential.token
+					}
+					if calls != wantCalls || authorization != wantAuthorization {
+						t.Errorf("HTTP calls/Authorization = %d/%q, want %d/%q", calls, authorization, wantCalls, wantAuthorization)
+					}
+				})
+			}
+		})
+	}
+	if combinations != 42 {
+		t.Fatalf("matrix combinations = %d, want 42", combinations)
 	}
 }
 

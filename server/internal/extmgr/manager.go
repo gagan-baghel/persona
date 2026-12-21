@@ -193,6 +193,8 @@ type Manager struct {
 	sdkEnvelopes sdkEnvelopeBudget
 	// browserBackends: pluggable BrowserBackend registry for extension browser.machines / browser.run (#12866).
 	browserBackends browserRegistry
+	// cookieSync: ephemeral in-memory AES-256-GCM relay for cross-machine browser cookie sync (browser_cookies_sync.go).
+	cookieSync cookieSyncVault
 	// iphoneTurns: one iphone_do at a time per iPhone, across conversations (iphone.go, iphoneTurn).
 	iphoneTurns sync.Map
 	// iphoneFollowup: bounded follow-up status refreshes while a paired iPhone is "connecting" (iphone.go).
@@ -298,7 +300,11 @@ type Manager struct {
 	transcriptionBridge *transcriptionBridge
 	// audioBridge is the Wave C2b in-place PCM range stream seam; nil until StartAudioBridge. Same per-run grant
 	// pattern, backed by the Core kb audio-range primitives.
-	audioBridge      *audioBridge
+	audioBridge *audioBridge
+	// sessionBridge is the Wave C4a-1 meeting-session command/query seam; nil
+	// until StartSessionBridge. It binds the extension to the one resident
+	// meetingsessionapp.Service through its PortAdapter.
+	sessionBridge    *sessionBridge
 	legacyCalls      legacyCalls
 	lastLeaseRenewAt atomic.Int64 // unix nanos of last extensionLeaseLoop round (#18578)
 	uiPages          pageSessions

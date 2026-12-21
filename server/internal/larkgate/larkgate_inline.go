@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -793,6 +794,334 @@ func PythonWithoutStrings(code string) (string, bool) {
 	return b.String(), true
 }
 
+// pythonMaskStrings strips comments and replaces string literals using the same lexical rules as PythonWithoutStrings,
+// returning a map of placeholder tokens ("$S0$", ...) for plain single-line unprefixed literals without escape sequences.
+// Unmasked code has no comments, no string bodies, and no raw '$' characters, so downstream lexical checks cannot be
+// spoofed by comments or string contents.
+func pythonMaskStrings(code string) (string, map[string]string, bool) {
+	code = strings.ReplaceAll(code, "\r\n", "\n")
+	if strings.ContainsRune(code, '\r') {
+		return "", nil, false
+	}
+	literals := map[string]string{}
+	var b strings.Builder
+	for i := 0; i < len(code); {
+		c := code[i]
+		switch {
+		case c == '#':
+			for i < len(code) && code[i] != '\n' && code[i] != '\r' {
+				i++
+			}
+		case c == '\\' || c == '\f' || c == '\v' || c == '$':
+			return "", nil, false
+		case c >= 0x80:
+			return "", nil, false
+		case c == '\'' || c == '"':
+			j := i - 1
+			for j >= 0 && strings.IndexByte("rRbBuUfFtT", code[j]) >= 0 {
+				j--
+			}
+			prefix := code[j+1 : i]
+			if j >= 0 && (code[j] == '_' || code[j] >= '0' && code[j] <= '9' || code[j] >= 'a' && code[j] <= 'z' || code[j] >= 'A' && code[j] <= 'Z') {
+				prefix = ""
+			}
+			if strings.ContainsAny(prefix, "tT") {
+				return "", nil, false
+			}
+			if strings.ContainsAny(prefix, "fF") {
+				bare, next, ok := ScanPythonFString(code, i)
+				if !ok {
+					return "", nil, false
+				}
+				b.WriteString(bare)
+				i = next
+				continue
+			}
+			quote := code[i : i+1]
+			if strings.HasPrefix(code[i:], strings.Repeat(quote, 3)) {
+				quote = strings.Repeat(quote, 3)
+			}
+			end := i + len(quote)
+			hasEscape := false
+			for {
+				if end >= len(code) {
+					return "", nil, false
+				}
+				if code[end] == '\\' {
+					hasEscape = true
+					end += 2
+					continue
+				}
+				if strings.HasPrefix(code[end:], quote) {
+					break
+				}
+				if len(quote) == 1 && (code[end] == '\n' || code[end] == '\r') {
+					return "", nil, false
+				}
+				end++
+			}
+			if prefix == "" && len(quote) == 1 && !hasEscape {
+				tok := "$S" + strconv.Itoa(len(literals)) + "$"
+				literals[tok] = code[i+1 : end]
+				b.WriteString(tok)
+			} else {
+				b.WriteString(`""`)
+			}
+			i = end + len(quote)
+		default:
+			b.WriteByte(c)
+			i++
+		}
+	}
+	return b.String(), literals, true
+}
+
+// splitPythonStatements splits masked Python code into logical statements at top-level newlines and semicolons,
+// joining lines inside parentheses/brackets/braces and failing closed on unbalanced delimiters.
+func splitPythonStatements(masked string) ([]string, bool) {
+	var stmts []string
+	var cur strings.Builder
+	depth := 0
+	flush := func() {
+		if cur.Len() > 0 {
+			stmts = append(stmts, cur.String())
+			cur.Reset()
+		}
+	}
+	for i := 0; i < len(masked); i++ {
+		c := masked[i]
+		switch c {
+		case '(', '[', '{':
+			depth++
+			cur.WriteByte(c)
+		case ')', ']', '}':
+			depth--
+			if depth < 0 {
+				return nil, false
+			}
+			cur.WriteByte(c)
+		case '\n':
+			if depth == 0 {
+				flush()
+			} else {
+				cur.WriteByte(' ')
+			}
+		case ';':
+			if depth == 0 {
+				flush()
+			} else {
+				return nil, false
+			}
+		default:
+			cur.WriteByte(c)
+		}
+	}
+	if depth != 0 {
+		return nil, false
+	}
+	flush()
+	return stmts, true
+}
+
+// pythonLiteralVarValues returns the literal string values assigned to name when every binding of name in masked
+// is a standalone simple literal assignment ("name = $Sk$"), rejecting any unpacking, annotated, chained, walrus,
+// definition, parameter, loop-target, or alias rebinding/shadowing.
+func pythonLiteralVarValues(masked string, literals map[string]string, name string) ([]string, bool) {
+	stmts, ok := splitPythonStatements(masked)
+	if !ok {
+		return nil, false
+	}
+	wordRe := regexp.MustCompile(`\b` + name + `\b`)
+	simpleAssignRe := regexp.MustCompile(`^[ \t]*` + name + `[ \t]*=[ \t]*(\$S[0-9]+\$)[ \t]*$`)
+	walrusRe := regexp.MustCompile(`\b` + name + `\b[ \t]*:=`)
+	defNameRe := regexp.MustCompile(`\b(?:def|class)[ \t]+` + name + `\b`)
+	defKwRe := regexp.MustCompile(`\bdef[ \t]+\w+`)
+	classKwRe := regexp.MustCompile(`\bclass[ \t]+\w+`)
+	lambdaRe := regexp.MustCompile(`\blambda\b`)
+	forRe := regexp.MustCompile(`\bfor\b`)
+	asRe := regexp.MustCompile(`\bas\b`)
+	bindStmtRe := regexp.MustCompile(`\b(?:case|del|import|from|global|nonlocal)\b`)
+
+	var names []string
+	for _, stmt := range stmts {
+		if !wordRe.MatchString(stmt) {
+			continue
+		}
+		if m := simpleAssignRe.FindStringSubmatch(stmt); m != nil {
+			val, exists := literals[m[1]]
+			if !exists {
+				return nil, false
+			}
+			names = append(names, val)
+			continue
+		}
+		if walrusRe.MatchString(stmt) || bindStmtRe.MatchString(stmt) || defNameRe.MatchString(stmt) {
+			return nil, false
+		}
+		// Reject any depth-0 assignment (plain, unpacking, annotated, augmented, chained) whose LHS names the variable.
+		depth := 0
+		segStart := 0
+		for i := 0; i < len(stmt); i++ {
+			switch stmt[i] {
+			case '(', '[', '{':
+				depth++
+			case ')', ']', '}':
+				depth--
+			case '=':
+				if depth != 0 {
+					continue
+				}
+				prev := byte(0)
+				if i > 0 {
+					prev = stmt[i-1]
+				}
+				next := byte(0)
+				if i+1 < len(stmt) {
+					next = stmt[i+1]
+				}
+				if next == '=' || prev == '=' || prev == '!' || prev == '<' || prev == '>' || prev == ':' {
+					continue
+				}
+				if wordRe.MatchString(stmt[segStart:i]) {
+					return nil, false
+				}
+				segStart = i + 1
+			}
+		}
+		// Reject def parameter and Python 3.12+ generic type-parameter shadowing:
+		// def fn(... name ...):, async def fn(... name ...):, def fn[T, ...](... name ...):
+		for _, loc := range defKwRe.FindAllStringIndex(stmt, -1) {
+			pos := loc[1]
+			for pos < len(stmt) && (stmt[pos] == ' ' || stmt[pos] == '\t') {
+				pos++
+			}
+			if pos < len(stmt) && stmt[pos] == '[' {
+				end, balanced := scanPythonBalanced(stmt, pos, '[', ']')
+				if !balanced || wordRe.MatchString(stmt[pos+1:end-1]) {
+					return nil, false
+				}
+				pos = end
+				for pos < len(stmt) && (stmt[pos] == ' ' || stmt[pos] == '\t') {
+					pos++
+				}
+			}
+			if pos >= len(stmt) || stmt[pos] != '(' {
+				return nil, false
+			}
+			end, balanced := scanPythonBalanced(stmt, pos, '(', ')')
+			if !balanced || wordRe.MatchString(stmt[pos+1:end-1]) {
+				return nil, false
+			}
+		}
+		// Reject Python 3.12+ generic class type-parameter shadowing: class C[name]:
+		for _, loc := range classKwRe.FindAllStringIndex(stmt, -1) {
+			pos := loc[1]
+			for pos < len(stmt) && (stmt[pos] == ' ' || stmt[pos] == '\t') {
+				pos++
+			}
+			if pos < len(stmt) && stmt[pos] == '[' {
+				end, balanced := scanPythonBalanced(stmt, pos, '[', ']')
+				if !balanced || wordRe.MatchString(stmt[pos+1:end-1]) {
+					return nil, false
+				}
+			}
+		}
+		// Reject lambda parameter shadowing: lambda ... name ...:
+		for _, loc := range lambdaRe.FindAllStringIndex(stmt, -1) {
+			d := 0
+			end := loc[1]
+			for end < len(stmt) {
+				if stmt[end] == '(' || stmt[end] == '[' || stmt[end] == '{' {
+					d++
+				} else if stmt[end] == ')' || stmt[end] == ']' || stmt[end] == '}' {
+					d--
+				} else if stmt[end] == ':' && d == 0 {
+					break
+				}
+				end++
+			}
+			if wordRe.MatchString(stmt[loc[1]:end]) {
+				return nil, false
+			}
+		}
+		// Reject for-loop / comprehension target binding (including tuple/list unpacking like `for (p,) in ...`).
+		for _, loc := range forRe.FindAllStringIndex(stmt, -1) {
+			d := 0
+			end := loc[1]
+			foundIn := false
+			for end < len(stmt) {
+				if stmt[end] == '(' || stmt[end] == '[' || stmt[end] == '{' {
+					d++
+				} else if stmt[end] == ')' || stmt[end] == ']' || stmt[end] == '}' {
+					if d == 0 {
+						break
+					}
+					d--
+				} else if d == 0 && strings.HasPrefix(stmt[end:], "in") {
+					beforeOK := end == loc[1] || !isPythonIdentChar(stmt[end-1])
+					afterOK := end+2 >= len(stmt) || !isPythonIdentChar(stmt[end+2])
+					if beforeOK && afterOK {
+						foundIn = true
+						break
+					}
+				}
+				end++
+			}
+			if !foundIn || wordRe.MatchString(stmt[loc[1]:end]) {
+				return nil, false
+			}
+		}
+		// Reject `as` target binding (`with ... as (p,):`, `except E as p:`, `import x as p`).
+		for _, loc := range asRe.FindAllStringIndex(stmt, -1) {
+			d := 0
+			end := loc[1]
+			for end < len(stmt) {
+				if stmt[end] == '(' || stmt[end] == '[' || stmt[end] == '{' {
+					d++
+				} else if stmt[end] == ')' || stmt[end] == ']' || stmt[end] == '}' {
+					if d == 0 {
+						break
+					}
+					d--
+				} else if d == 0 && (stmt[end] == ':' || stmt[end] == ',') {
+					break
+				}
+				end++
+			}
+			if wordRe.MatchString(stmt[loc[1]:end]) {
+				return nil, false
+			}
+		}
+	}
+	if len(names) == 0 {
+		return nil, false
+	}
+	return names, true
+}
+
+func scanPythonBalanced(s string, openIdx int, openCh, closeCh byte) (int, bool) {
+	if openIdx < 0 || openIdx >= len(s) || s[openIdx] != openCh {
+		return 0, false
+	}
+	depth := 1
+	for i := openIdx + 1; i < len(s); i++ {
+		switch s[i] {
+		case openCh:
+			depth++
+		case closeCh:
+			depth--
+			if depth == 0 {
+				return i + 1, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func isPythonIdentChar(c byte) bool {
+	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
 // PythonWrites lists the notes inert Python code (InertPythonCode) may write: every file it opens is a note
 // (LarkNoteFile) named by a literal, or by a name assigned only literals. false when it may write anything else.
 func PythonWrites(words []string) ([]string, bool) {
@@ -803,31 +1132,29 @@ func PythonWrites(words []string) ([]string, bool) {
 			break
 		}
 	}
-	bare, ok := PythonWithoutStrings(code)
-	if !ok || LarkPythonFileAPI.MatchString(bare) {
+	masked, literals, ok := pythonMaskStrings(code)
+	if !ok || LarkPythonFileAPI.MatchString(masked) {
 		return nil, false
 	}
-	calls := LarkPythonOpen.FindAllStringSubmatch(code, -1)
-	if len(calls) != strings.Count(bare, "open") {
+	calls := larkPythonMaskedOpen.FindAllStringSubmatch(masked, -1)
+	if len(calls) != strings.Count(masked, "open") {
 		return nil, false // an open( the pattern does not read, or open named otherwise
 	}
 	var files []string
 	for _, c := range calls {
-		names := []string{c[2] + c[3]}
+		var names []string
 		if c[1] != "" {
-			names = nil
-			for _, a := range regexp.MustCompile(`(?m)^[ \t]*`+c[1]+`[ \t]*=[ \t]*(.*)$`).FindAllStringSubmatch(code, -1) {
-				v := strings.TrimSpace(a[1])
-				if len(v) < 2 || v[0] != v[len(v)-1] || v[0] != '\'' && v[0] != '"' || strings.ContainsAny(v[1:len(v)-1], "'\"\\") {
-					return nil, false // assigned something other than a literal
-				}
-				names = append(names, v[1:len(v)-1])
-			}
-			// Assigned in any other way (augmented, unpacked, a loop or with) is not proof.
-			if len(names) == 0 || len(names) != len(regexp.MustCompile(`\b`+c[1]+`\b\s*(?::=|[-+*/%|&^]?=[^=])`).FindAllString(bare, -1)) ||
-				regexp.MustCompile(`\b(?:for|as)\s+[\w, ]*\b`+c[1]+`\b`).MatchString(bare) {
+			var resolved bool
+			names, resolved = pythonLiteralVarValues(masked, literals, c[1])
+			if !resolved {
 				return nil, false
 			}
+		} else {
+			lit, exists := literals[c[2]]
+			if !exists {
+				return nil, false
+			}
+			names = []string{lit}
 		}
 		for _, n := range names {
 			if !LarkNoteFile.MatchString(n) {
@@ -854,6 +1181,8 @@ func InertPythonReadOnlyCode(words []string) bool {
 var (
 	// LarkPythonOpen: open(NAME, …), open('literal', …) or open("literal", …).
 	LarkPythonOpen = lazyre.New(`(?:^|[^.\w])open\s*\(\s*(?:([A-Za-z_]\w*)|'([^'"\\\n]*)'|"([^'"\\\n]*)")\s*[,)]`)
+	// larkPythonMaskedOpen matches open(NAME, ...) or open($Sk$, ...) on comment/string-masked Python code.
+	larkPythonMaskedOpen = lazyre.New(`(?:^|[^.\w])open\s*\(\s*(?:([A-Za-z_]\w*)|(\$S[0-9]+\$))\s*[,)]`)
 	// LarkPythonFileAPI: other ways inert code could write a file.
 	LarkPythonFileAPI = lazyre.New(`\b(?:pathlib|Path|io|write_text|write_bytes|touch|rename|symlink\w*|\w*link\w*|mkdir|makedirs)\b`)
 )

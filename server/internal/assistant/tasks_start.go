@@ -27,6 +27,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/tododir"
+	"github.com/nwverse/persona/server/internal/assistant/todolist"
+	"github.com/nwverse/persona/server/internal/assistant/traytell"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -2066,21 +2068,15 @@ func (e offlineError) Error() string        { return e.msg.Error() }
 func (e offlineError) Unwrap() error        { return e.msg }
 func (e offlineError) Is(target error) bool { return target == errMachineOffline }
 
-var errTaskPlanHistory = errors.New("task plan execution history is unavailable")
-
-type planExecutionHistoryStore interface {
-	TaskPlansMadeSince(ctx context.Context, since time.Time) ([]db.TaskPlanRow, error)
-}
-
-// planExecutionHistory lists every started or dismissed plan across conversations. Main-chat handoffs move open
-// to-dos without moving their plans, so no single Origin/Supervisor/historical conversation is a complete search scope.
-func (s *Service) planExecutionHistory(ctx context.Context) ([]*TaskPlan, error) {
+// planExecutionHistory lists started or dismissed plans; an optional cutoff bounds a hot sweep, while no argument
+// preserves the complete takeover read. Handoffs span conversations, so no single origin is a complete search scope.
+func (s *Service) planExecutionHistory(ctx context.Context, hot ...time.Time) ([]*TaskPlan, error) {
+	since, limit := time.Time{}, 0
+	if len(hot) > 0 {
+		since, limit = hot[0], planHistoryLimit
+	}
 	if st := s.store(); st != nil {
-		history, ok := st.(planExecutionHistoryStore)
-		if !ok {
-			return nil, errTaskPlanHistory
-		}
-		rows, err := history.TaskPlansMadeSince(ctx, time.Time{})
+		rows, err := traytell.Rows(ctx, st, since, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -2104,10 +2100,18 @@ func (s *Service) planExecutionHistory(ctx context.Context) ([]*TaskPlan, error)
 	return plans, nil
 }
 
-// planHistoryOnce is planExecutionHistory read at most once, when first asked: one sweep over the open tasks
-// (remedyWatch) shares it, as it lists each machine once (machineSessions), instead of reading and decoding every plan
-// ever started for each to-do with no plan id of its own (#8770). Its plans are read only. A failed first read is
-// shared too, so that pass defers every remedy expiry to the next sweep, which builds a fresh closure and tries again.
+const planHistoryLimit = 5000
+
+func (s *Service) planExecutionHistoryHot(ctx context.Context) ([]*TaskPlan, error) {
+	return traytell.History(ctx, &s.tasks.mu, todolist.Cutoff(time.Now()), planHistoryLimit,
+		func(ctx context.Context, since time.Time) ([]*TaskPlan, error) {
+			return s.planExecutionHistory(ctx, since)
+		},
+		func(p *TaskPlan) time.Time { return todolist.ActivityTime(p.CreatedAt, p.UpdatedAt) }, func(p *TaskPlan) string { return p.ID })
+}
+
+// planHistoryOnce shares one 30-day, newest-5000 activity read per sweep and across sweeps until a plan write advances the
+// process generation. Its plans are read only; a failed read is shared by that sweep and retried by the next closure.
 func (s *Service) planHistoryOnce() func(context.Context) ([]*TaskPlan, error) {
 	var (
 		read  bool
@@ -2117,7 +2121,7 @@ func (s *Service) planHistoryOnce() func(context.Context) ([]*TaskPlan, error) {
 	return func(ctx context.Context) ([]*TaskPlan, error) {
 		if !read {
 			read = true
-			plans, err = s.planExecutionHistory(ctx)
+			plans, err = s.planExecutionHistoryHot(ctx)
 		}
 		return plans, err
 	}
@@ -2175,7 +2179,8 @@ func (s *Service) findPlanAssignment(ctx context.Context, todo Todo, history fun
 			}
 		}
 	}
-	if history == nil {
+	shared := history != nil
+	if !shared {
 		history = func(ctx context.Context) ([]*TaskPlan, error) {
 			return s.planAssignmentCandidates(ctx, todo.ID)
 		}
@@ -2199,6 +2204,9 @@ func (s *Service) findPlanAssignment(ctx context.Context, todo Todo, history fun
 			}
 			found, foundAt = candidate, i
 		}
+	}
+	if shared && (len(plans) >= planHistoryLimit || todolist.Cold(todo.CreatedAt)) {
+		return s.findPlanAssignment(ctx, todo, nil) // the bounded history can omit a binding or its duplicate
 	}
 	return found, foundAt, nil
 }

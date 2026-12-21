@@ -538,6 +538,8 @@ struct SDKTelemetryTests {
         let o = SDKTelemetry.optionValues()
         #expect(o["dsn"] == SDKTelemetry.dsn && o["urlSession"] == "app")
         #expect(o["release"]?.hasPrefix("persona-ios@") == true && o["release"]?.contains("+") == true)
+        // no screen reports its full display (#36930); the app's helper controllers are no screens
+        #expect(o["fullDisplay"] == "false" && o["swizzleExcludes"] == "MenuIslandController,PromptLine,TabBarHider")
         for off in ["sendDefaultPii", "attachScreenshot", "attachViewHierarchy", "propagateTraceparent", "memoryIntrospection", "logs"] {
             #expect(o[off] == "false", "\(off)")
         }
@@ -555,7 +557,7 @@ struct SDKTelemetryTests {
         #expect(!shown("https://hub.example.com/api/v1/telemetry/envelope") && !shown("https://hub.example.com/api/v1/error-reports"))
         #expect(!shown("https://cdn.example.com/a.png") && !shown("https://evil.example.com/?u=https://hub.example.com/api/v1/x"))
         for on in ["appHangTracking", "crashHandler", "watchdogTerminations", "sessions", "networkBreadcrumbs", "failedRequests",
-                   "networkTracking", "fileIOTracing", "userInteractionTracing", "coreDataTracing", "fullDisplay", "profiling",
+                   "networkTracking", "fileIOTracing", "userInteractionTracing", "coreDataTracing", "profiling",
                    "allThreads"] {
             #expect(o[on] == "true", "\(on)")
         }

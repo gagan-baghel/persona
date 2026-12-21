@@ -658,6 +658,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 	}
 	if complete {
 		list = s.addHeldRows(machine, list, held)
+		list = s.preserveOfflineConversations(context.Background(), s.settings(context.Background()), machine, list)
 	}
 	// A done turn nobody has seen is Just finished when it ended after this (#9751).
 	finishedSince := time.Now().Add(-justFinishedFor(s.triageCfg(context.Background())))
@@ -709,7 +710,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 			fleetinventory.RestoreAsideParent(&list[i])
 			list[i].ModelPick = v.ModelPick // what its next messages run on (model_pick.go)
 			models.FillRequestedModel(&list[i])
-			reconcileFoldedEffort(&list[i])
+			models.ReconcileFoldedEffort(&list[i])
 			// Messages from other conversations wait in the assistant while it runs: shown like typed-ahead input, after the user's own (the node's), and counted so the apps leave them alone: the assistant delivers them when the turn ends, and the queue's actions are claude's (#4342).
 			if q := v.Queued; len(q) > 0 {
 				list[i].Queued = append(slices.Clip(list[i].Queued), q...) // the node's slice is shared: never write into it
@@ -725,7 +726,9 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 			kept := u // an Agent's, fresh from HeldMessages; its own variable, so only a row with some is allocated
 			list[i].Undelivered = &kept
 		}
-		list[i].SeenAt = seen[list[i].SessionID]
+		if t := seen[list[i].SessionID]; !t.IsZero() || !list[i].LogicalPlaceholder {
+			list[i].SeenAt = t
+		}
 		logicalrow.ApplySeenFallback(&list[i])
 		fleetview.LocalizeSession(lang, &list[i])
 		if list[i].StartErrorCode != "" {
@@ -769,18 +772,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		decorateLimit(&list[i]) // a subscription's usage limit and when it resets (limitwait)
 		list[i].TurnErrorCode = sessionTurnErrorCode(list[i])
 		putUpstreamTurn(&list[i], upstream)
-		if list[i].TurnError != "" {
-			if proto.UnrecoverableTurnErrorCode(list[i].TurnError) != "" {
-				list[i].TurnErrorKind = proto.TurnErrorUnrecoverable
-			}
-			if list[i].TurnErrorCode == proto.TurnErrorModelFallbackUnavailable {
-				list[i].TurnErrorKind = proto.TurnErrorUser
-			}
-			// Not worth a "Continue": the user signs in, fixes the key or the model; agents_work already retries the other transient 5xx.
-			if list[i].TurnErrorKind == "" && userTurnError(list[i].TurnErrorCode) && !models.TransientError(list[i].TurnError) {
-				list[i].TurnErrorKind = proto.TurnErrorUser
-			}
-		}
+		fleetstate.ClassifyTurnError(&list[i], userTurnError, models.TransientError)
 		if staleBlockedTerminal {
 			list[i].Status = proto.StatusIdle // mask for workOf/decorateAwaits only; restored below
 		}
@@ -827,8 +819,6 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 	}
 	return s.deletionRows(context.Background(), machine, list, false)
 }
-
-func reconcileFoldedEffort(row *proto.Session) { models.ReconcileFoldedEffort(row) }
 
 // decoratedSession decorates one row alone: a live row via listedSession, or an archived row from its growing record (archivedRow), rather than rebuilding the machine's whole list for each finished turn.
 func (s *Service) decoratedSession(machine, sid string) (proto.Session, bool) {

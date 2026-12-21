@@ -87,6 +87,7 @@ test('chat components remove raw Image(Symbols.more) and apply flagship HarmonyO
   for (const [name, src] of [
     ['Conversation.ets', conversation],
     ['AssistantCards.ets', cards],
+    ['AssistantPlanCard.ets', read('components/AssistantPlanCard.ets')],
     ['InteractionDecisionForm.ets', decisions]
   ]) {
     assert.doesNotMatch(src, /Image\(Symbols\.more\)/, `${name} must not render raw Image(Symbols.more)`);

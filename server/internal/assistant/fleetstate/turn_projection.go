@@ -38,6 +38,22 @@ func TurnError(sess proto.Session) (text, kind string) {
 	}
 }
 
+// ClassifyTurnError refines TurnErrorKind after turn error codes and upstream marks are set.
+func ClassifyTurnError(row *proto.Session, isUserError func(string) bool, isTransient func(string) bool) {
+	if row.TurnError == "" {
+		return
+	}
+	if proto.UnrecoverableTurnErrorCode(row.TurnError) != "" {
+		row.TurnErrorKind = proto.TurnErrorUnrecoverable
+	}
+	if row.TurnErrorCode == proto.TurnErrorModelFallbackUnavailable {
+		row.TurnErrorKind = proto.TurnErrorUser
+	}
+	if row.TurnErrorKind == "" && isUserError(row.TurnErrorCode) && !isTransient(row.TurnError) {
+		row.TurnErrorKind = proto.TurnErrorUser
+	}
+}
+
 // PendingUnseenResult reports whether a done turn nobody has seen is a result the
 // owner has not seen yet. A pending card can outlive its turn: the node's reply is
 // inspected before the primary needs-you state masks the turn error, and a blocked

@@ -41,8 +41,11 @@ func (s *Service) PutRecording(ctx context.Context, req PutRecordingRequest) (*W
 		if err != nil {
 			return kbdoc.Commit{}, err
 		}
-		if attempt == 1 {
-			out.Created = !exists
+		out.Created = !exists
+		// Legacy retention guard: once retention trims a recording's transcript,
+		// the hub never accepts a re-upload back over it (putRecording).
+		if exists && cur.Trimmed() {
+			return kbdoc.Commit{}, ErrTranscriptExpired
 		}
 		// Legacy kind guard: a record is fixed as all-day or not at its first
 		// upload; a later PUT cannot switch sides (putRecording).
@@ -56,6 +59,10 @@ func (s *Service) PutRecording(ctx context.Context, req PutRecordingRequest) (*W
 			out.Base = cur.Base
 			out.Next = cur.Next
 			out.Stopped = cur.Stopped()
+			out.Complete = cur.Complete
+			out.TitleDue = false
+			out.MinutesDue = false
+			out.DayRecapDue = false
 			return kbdoc.Commit{}, errUploadStale
 		}
 		// A day upload over the position/text caps is day_full, not a stored
@@ -98,7 +105,7 @@ func (s *Service) PutRecording(ctx context.Context, req PutRecordingRequest) (*W
 		out.Stopped = m.Stopped()
 		out.Complete = m.Complete
 		out.TitleDue = titleDue(m)
-		out.MinutesDue = m.Complete && m.MinutesState == ""
+		out.MinutesDue = m.Complete && m.Kind != KindDay && m.Chars > 0 && m.MinutesState == ""
 		out.DayRecapDue = m.Kind == KindDay && m.Complete
 
 		return kbdoc.Commit{
@@ -130,9 +137,10 @@ func (s *Service) PutRecording(ctx context.Context, req PutRecordingRequest) (*W
 // buildUploadMeta maps a cleaned upload onto the current meta, replacing the
 // fields the upload owns and carrying every other field forward.
 func buildUploadMeta(cur *Meta, exists bool, did kbdoc.DomainID, u materialalgo.Upload, req PutRecordingRequest, endedAt time.Time, now time.Time) *Meta {
-	m := cur
-	if !exists || m == nil {
-		m = &Meta{ID: RecordID(did)}
+	m := &Meta{ID: RecordID(did)}
+	if exists && cur != nil {
+		cp := *cur
+		m = &cp
 	}
 	m.ID = RecordID(did)
 	m.Revision = u.Revision
@@ -243,8 +251,10 @@ func endedAtPtr(t time.Time) *time.Time {
 	return &t
 }
 
-// titleDue mirrors the advisory condition the title pipeline consumes: a
-// recording that has a spoken name but no user/AI title yet. C3b owns the call.
+// titleDue mirrors the advisory condition the title pipeline consumes: an
+// incomplete non-day recording with non-echo text and no owner, calendar or AI
+// title yet. C3b owns the call.
 func titleDue(m *Meta) bool {
-	return m.Title == "" && m.AITitle == "" && m.Segments > 0
+	return !m.Complete && !m.Trimmed() && m.Kind != KindDay &&
+		m.Title == "" && m.Renamed == "" && calendarTitle(m) == "" && m.AITitle == "" && m.Chars > 0
 }

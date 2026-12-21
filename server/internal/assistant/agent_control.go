@@ -1083,13 +1083,13 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	}
 	var a struct {
 		assistantwire.WorkerReportBase
-		ReportID   string                  `json:"report_id"`
-		ReportTask string                  `json:"report_todo_id"`
-		ReportedAt time.Time               `json:"reported_at"`
-		Criteria   []criterionReport       `json:"criteria"`
-		Handoff    *taskHandoffReceipt     `json:"handoff_receipt"`
-		Findings   *[]investigationFinding `json:"findings"`
-		Watch      *agentParkWatchRequest  `json:"watch"`
+		ReportID   string                 `json:"report_id"`
+		ReportTask string                 `json:"report_todo_id"`
+		ReportedAt time.Time              `json:"reported_at"`
+		Criteria   []criterionReport      `json:"criteria"`
+		Handoff    *taskHandoffReceipt    `json:"handoff_receipt"`
+		Findings   *[]json.RawMessage     `json:"findings"`
+		Watch      *agentParkWatchRequest `json:"watch"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
 		return "", supervisequeue.FormatReportArgsError(err)
@@ -1482,28 +1482,12 @@ func (s *Service) reportLater(ctx context.Context, t Todo, machine, session, tex
 	return "Queued: the owner sees it in the next morning or evening briefing, under \"Can wait\", and answers it in your chat when they get to it. " + "Nobody is woken and nobody answers right away: go on with other work. " + retry, true
 }
 
-// isSpawnedSubagentWithActivePrimary reports whether (machine, session) is a spawned subagent on t while at least one
+// A spawned worker's completion counts as progress while another primary is active.
 func (s *Service) isSpawnedSubagentWithActivePrimary(t Todo, machine, session string) bool {
-	if machine != "" && s.devs != nil {
-		machine = s.devs.Canonical(machine)
-	}
-	spawned := false
-	hasActivePrimary := false
-	for _, a := range t.Agents {
-		if a.ReleasedAt != nil || a.DismissedAt != nil {
-			continue
-		}
-		if a.MachineID == machine && a.SessionID == session {
-			if a.Source == sourceSpawned {
-				spawned = true
-			}
-			continue
-		}
-		if a.Source != sourceSpawned {
-			hasActivePrimary = true
-		}
-	}
-	return spawned && hasActivePrimary
+	machine = s.canonical(machine)
+	return spawnedCaller(t, machine, session) && slices.ContainsFunc(t.Agents, func(a TodoAgent) bool {
+		return a.active() && a.Source != sourceSpawned && (a.SessionID != session || a.MachineID != machine)
+	})
 }
 
 // reportNow sends a report to the supervisor of task t as a signal, and shows it in its conversation.
@@ -1511,7 +1495,6 @@ func (s *Service) reportNow(ctx context.Context, t Todo, machine, session, kind,
 	return s.reportNowSignal(ctx, t, machine, session, kind, text, text, evidence, step, steps, now, immediate)
 }
 
-// reportNowSignal is reportNow with the supervision signal's own text: signalText may add what only the supervisor
 func (s *Service) reportNowSignal(ctx context.Context, t Todo, machine, session, kind, text, signalText string, evidence []string, step, steps int, now time.Time, immediate bool, associationPR ...string) (string, error) {
 	current, _ := s.todoNow(t.ID)
 	subagentDone := kind == upReportDone && s.isSpawnedSubagentWithActivePrimary(t, machine, session)
@@ -1520,6 +1503,24 @@ func (s *Service) reportNowSignal(ctx context.Context, t Todo, machine, session,
 		effectiveKind = upReportProgress
 	}
 	done := effectiveKind == upReportDone && (current.Phase != assistantwire.TaskPhaseWaiting || current.WaitState == nil)
+	// A goal continuation can retain the previous wait at turn start. Retire it before waking the supervisor.
+	if done && current.Supervision != nil && current.Supervision.Waits != nil {
+		if _, _, err := s.updateSupervisionGuardedAt(ctx, t.ID, taskapp.MaxTime(now, current.Supervision.UpdatedAt), func(cur Todo) bool {
+			return cur.Phase != assistantwire.TaskPhaseWaiting && !taskRepositoryAgentLinkedAt(cur, machine, session).IsZero() &&
+				!spawnedCaller(cur, machine, session) && !s.currentDecisionCardPending(cur) &&
+				!taskapp.PendingOwnerQuestion(cur.ID, s.pendingQuestions())
+		}, func(v *Supervision) bool {
+			w, work := v.Waits, v.ownerSessionWork(machine, session)
+			if w == nil || work == nil || v.UpdatedAt.After(current.Supervision.UpdatedAt) ||
+				!taskapp.DoneSupersedesOwnerWait(v.State, w.InteractionID, w.At, work.AssignedAt, v.FollowedUpAt, now) {
+				return false
+			}
+			v.Waits = nil
+			return true
+		}); err != nil {
+			return "", err
+		}
+	}
 	if done {
 		s.recordBriefCompletion(ctx, t, briefCompletionReport, now)
 	}
@@ -1549,6 +1550,13 @@ func (s *Service) reportNowSignal(ctx context.Context, t Todo, machine, session,
 			autoReviewSuffix = codereview.FormatReportDoneSuffix(a.viewInput(t.ID, now.UTC()), fallback)
 		}
 	}
+	// Publish the worker and report time before the wake can reach a supervisor
+	// that immediately checks whether this turn is settled enough to park.
+	progress := TaskProgress{Evidence: append([]string(nil), evidence...), Kind: effectiveKind, Step: step, Steps: steps, Text: clip(oneLine(text), 200), At: now.UTC(), machine: s.canonical(machine), session: session}
+	if text != progress.Text {
+		progress.Detail = text
+	}
+	noted := s.noteProgress(ctx, t.ID, progress)
 	// Suppressing a wake must still allow the report to update the ledger and feed.
 	if !s.deliverReportingReport(ctx, t, g) && s.supervisionAllowed(ctx, g) && !s.reporterStopped(ctx, t.Origin) {
 		if ctx.Value(queuedReportDeliveryKey{}) != nil && g.level() != supervisionInfo {
@@ -1564,11 +1572,6 @@ func (s *Service) reportNowSignal(ctx context.Context, t Todo, machine, session,
 			s.signal(g)
 		}
 	}
-	progress := TaskProgress{Evidence: append([]string(nil), evidence...), Kind: effectiveKind, Step: step, Steps: steps, Text: clip(oneLine(text), 200), At: now.UTC(), machine: s.canonical(machine), session: session}
-	if text != progress.Text {
-		progress.Detail = text
-	}
-	noted := s.noteProgress(ctx, t.ID, progress)
 	if noted {
 		s.goReportLine(t, progress.At, effectiveKind, text) // off the tool call: it answers right away
 	}

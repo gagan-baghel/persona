@@ -145,7 +145,8 @@ export async function serveCatalog(request, env, ctx) {
   if (refused) return refused;
   const data = await catalogData(env, ctx);
   if (!data) {
-    return Response.json({ error: "extension catalog unavailable" }, { status: 503, headers: { "cache-control": "no-store" } });
+    const r = Response.json({ error: "extension catalog unavailable" }, { status: 503, headers: { "cache-control": "no-store" } });
+    return request.method === "HEAD" ? new Response(null, { status: r.status, headers: r.headers }) : r;
   }
   const r = Response.json(data, {
     headers: {
@@ -192,15 +193,16 @@ async function readBounded(stream, maxBytes) {
 export async function serveIcon(request, env, ctx, id) {
   const refused = onlyRead(request);
   if (refused) return refused;
+  const reply = (body, init) => new Response(request.method === "HEAD" ? null : body, init);
   const data = await catalogData(env, ctx);
   if (!data) {
-    return new Response(request.method === "HEAD" ? null : "extension catalog unavailable", {
+    return reply("extension catalog unavailable", {
       status: 503,
       headers: { "cache-control": "no-store" },
     });
   }
   const ext = data.extensions.find((e) => e.id === id);
-  if (!ext?.icon_url) return new Response("not found", { status: 404 });
+  if (!ext?.icon_url) return reply("not found", { status: 404 });
   let upstream;
   try {
     upstream = await fetch(ext.icon_url, {
@@ -209,25 +211,25 @@ export async function serveIcon(request, env, ctx, id) {
       cf: { cacheEverything: true, cacheTtl: 86400 },
     });
   } catch {
-    return new Response("icon unavailable", { status: 502 });
+    return reply("icon unavailable", { status: 502 });
   }
   const type = (upstream.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
   if (!upstream.ok || !ICON_TYPES.has(type)) {
     await upstream.body?.cancel?.().catch(() => {});
-    return new Response("icon unavailable", { status: 502 });
+    return reply("icon unavailable", { status: 502 });
   }
   const declared = upstream.headers.get("content-length");
   if (declared !== null && Number(declared) > ICON_MAX_BYTES) {
     await upstream.body?.cancel?.().catch(() => {});
-    return new Response("icon too large", { status: 502 });
+    return reply("icon too large", { status: 502 });
   }
   let body;
   try {
     body = await readBounded(upstream.body, ICON_MAX_BYTES);
   } catch {
-    return new Response("icon unavailable", { status: 502 });
+    return reply("icon unavailable", { status: 502 });
   }
-  if (body === null) return new Response("icon too large", { status: 502 });
+  if (body === null) return reply("icon too large", { status: 502 });
   const headers = {
     "content-type": type,
     "cache-control": "public, max-age=86400",
@@ -235,5 +237,5 @@ export async function serveIcon(request, env, ctx, id) {
     // An SVG opened on its own must not run scripts or load anything on this origin.
     "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
   };
-  return new Response(request.method === "HEAD" ? null : body, { headers });
+  return reply(body, { headers });
 }

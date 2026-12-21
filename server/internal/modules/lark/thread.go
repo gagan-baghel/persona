@@ -155,7 +155,7 @@ func (s core) unboundTopicMessage(ctx context.Context, ev botcard.MessageEvent, 
 	}
 	// A topic already bound to a conversation (space-bound topic group or scheduled-task thread delivery)
 	// routes follow-up replies back to that conversation without creating a to-do or disturbing main chat.
-	if boundTarget, ok := s.topicSession(ctx, topic.Chat, topic.Thread); ok {
+	if boundTarget, ok := s.topicSession(ctx, topic.Chat, topic.Thread, ev.Message.RootID, ev.Message.ParentID); ok {
 		if content.Forward {
 			note(i18n.T(l, "assistant-feishu.cannot_read"))
 			return

@@ -538,22 +538,13 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 			return out.RolledBack(), out.RolledBack() || !errors.Is(herr, dbpools.ErrHandoverTakeBackFailed), herr
 		})
 	}
-	if gen, rerr := RestoreHandoverSnapshot(ctx, svc); rerr != nil {
-		logf("handover snapshot restore skipped: %v", rerr)
-	} else if gen > 0 {
-		restoredHandoverGen.Store(gen)
-		logf("handover snapshot restored (generation %d)", gen)
-		if !isTakeBack {
-			if l := database.WriterLease(); l == nil || !l.Probation {
-				if cerr := ConfirmHandoverSnapshot(ctx, svc, gen); cerr != nil {
-					logf("handover snapshot confirm (generation %d): %v", gen, cerr)
-				}
-			}
-		}
+	restoredGen, err := dbpools.SettleMainHandoverRestore(ctx, database, database, leaseSession, leaseStart,
+		func(rctx context.Context) (int64, error) { return RestoreHandoverSnapshot(rctx, svc) },
+		func(cctx context.Context, g int64) error { return ConfirmHandoverSnapshot(cctx, svc, g) }, logf)
+	if err != nil {
+		return err
 	}
-	if isTakeBack {
-		dbpools.FinishTakeBackSnapshot(database, handoverGen, logf)
-	}
+	restoredHandoverGen.Store(restoredGen)
 	go func() {
 		if stageBReady != nil {
 			select {

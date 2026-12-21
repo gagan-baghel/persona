@@ -269,6 +269,19 @@ only the prompt and the answer travel.
   prompt or the answer. A call that never ran (paused, nothing configured) is not logged. Extensions' `model.complete` calls are logged the same way, one
   line per request to the model. Each logged call is also added to the manager's `model_usage` table, one row per UTC
   day, purpose, route, provider and model (calls, failures, the four token sums); a write drops the days older than 60.
+  For `inbox.judge`, the manager also keeps `inbox_judge_hourly` for the current UTC day and seven
+  complete days, pruned on writes. Only `state = 'counted'` sums to daily calls and failures for
+  hours recorded since migration. Group by operation (`done_auto`, `done_manual`, `link_auto`,
+  `link_manual`, `dispatch_reuse`, `acceptance`, or `other`). Each concrete fallback attempt follows
+  the same counting rules. Excluded calls have their own state. The last effort encoded for HTTP or
+  sent to the launcher is observed at the manager. A node may ignore an optional lowering
+  (`low_optional`), and `default` leaves the effort to the provider.
+  Other states count outcomes separately. A successful call can still fail JSON decoding or
+  evidence checks. A negative match without a proposed candidate is a valid decision.
+  Immediate, deferred, truncated JSON and recovery retries do not count as final failures.
+  Automatic completion records `unjudged` only when saved on the turn, which can still recover later.
+  Each row holds only the hour, bounded categories (including elapsed time bands), and counters.
+  No prompt, answer, identifier or error text is stored in this breakdown.
   `GET /api/v1/model-config` gives each listed purpose its last 7 UTC days as `usage` (its own calls and those of the
   unlisted uses under it: Information processing's titles, translation and the rest), and the web's Settings › Models
   shows "Last 7 days: N calls · M tokens" under a purpose with calls (#10498), then the failure rate and count when any
@@ -1252,6 +1265,31 @@ What each purpose is for, in one sentence, comes with the purpose from the manag
 `GET /api/v1/model-config` returns the six ordered categories, separately editable purposes, and `providers`.
 Extensions can supply their own purposes (`extension.<id>`, see "Extensions' own purposes").
 `GET /api/v1/model-config/purposes/{id}` returns one purpose with its available providers, including read-only uses.
+
+### Redacted extension catalog
+
+An extension explicitly granted `models.catalog.read` can call `GET /api/v1/model-config/catalog` and
+`GET /api/v1/model-config/providers/{id}/models`. The scope is never inherited through legacy `hub_api` or an
+every-scope token. These routes do not open the full configuration or any write to the extension.
+
+The catalog response has `purposes`, `tiers`, and `providers`. It includes the built-in purposes and only the calling
+extension's own purpose; other extensions' purposes are omitted. A purpose has `id`, `provider`, and `model`, using its
+effective binding. A tier has `id` and `candidates`; each candidate has `provider` and `model`. A provider has `id`,
+`kind`, `model` (its default), `managed`, optional `hidden`, `models`, and optional `model_sync`. Gateway `model_sync`
+has `state`, optional `synced_at`, and `unlisted_models`. Saved models have `id` and only capability metadata:
+`context_window`, `max_output_tokens`, `efforts`, `all_efforts`, `default_effort`, `no_effort`, `image_input`, and
+`tool_calls`.
+
+The provider-models response has only `models`. Each online row has `id`, optional `context_window`, `efforts`,
+`default_effort`, and `default`; custom rows and display names are omitted. The existing `refresh=1` query still asks
+the provider for a fresh read. An extension's `machine` query is ignored: the manager picks the default online reader,
+and no machine or cache location is returned. Provider failures use a generic error because an upstream error can
+contain an address or credential.
+
+Both projections use allowlist types. They never return API keys, tokens, authentication headers, `base_url`, proxy or
+environment settings, machine identities or names, local paths, display names, descriptions, profile prose or history,
+usage, prices, provenance, or raw configuration maps. Model configuration and profile writes remain full-credentials
+only; granting write access would require a separate security evaluation.
 
 `Purpose` includes `id`, `name`, `group`, `kind` and the localized `description` for built-in purposes.
 `fields` and `provider_ids` constrain the editor. `override` and `revision` describe the saved choice.

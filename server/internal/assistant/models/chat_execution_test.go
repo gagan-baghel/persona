@@ -3,6 +3,7 @@ package models
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,16 +43,67 @@ func TestChatModelAliases(t *testing.T) {
 		rows = append(rows, proto.CombinationVerdict{Spec: proto.ExecutionSpec{Runtime: "claude", Channel: "gw", Model: name}, Level: proto.CombinationAllowed})
 	}
 	rows = append(rows, proto.CombinationVerdict{Spec: proto.ExecutionSpec{Runtime: "claude", Model: "claude-fable-blocked"}, Level: proto.CombinationBlocked})
+	rows = append(rows, proto.CombinationVerdict{Spec: proto.ExecutionSpec{Runtime: "agy", Channel: proto.NativeChannel("agy"), Model: "gemini-4-neon-high"}, Level: proto.CombinationAllowed})
 	aliases := (ExecDecl{}).chatAliases("server", rows)
-	for _, name := range []string{"opus", "sonnet", "haiku", "fable", "gemini", "gpt", "claude"} {
+	for _, name := range []string{"opus", "sonnet", "haiku", "fable", "gemini", "gpt", "claude", "agy"} {
 		if !slices.ContainsFunc(aliases, func(a assistantwire.ChatModelAlias) bool { return a.Name == name }) {
 			t.Fatalf("missing %s: %+v", name, aliases)
 		}
 	}
+	// Blocked choices must never become aliases (the blocked row has no channel).
 	for _, a := range aliases {
-		if a.Spec.Channel != "gw" {
-			t.Fatalf("blocked alias %+v", a)
+		if a.Spec.Model == "claude-fable-blocked" {
+			t.Fatalf("blocked choice leaked into aliases: %+v", a)
 		}
+		if a.Name == "agy" && a.Spec.Runtime != "agy" {
+			t.Fatalf("agy alias must target the agy runtime: %+v", a)
+		}
+	}
+}
+
+func TestChatAgyAliasCanonicalModelAndChannels(t *testing.T) {
+	// A blocked row first must not win canonical selection. Multiple channels
+	// serving the canonical native model stay (for /agy @channel pinning),
+	// while a different model on a profile channel must not create a conflicting
+	// same-name alias.
+	rows := []proto.CombinationVerdict{
+		{Spec: proto.ExecutionSpec{Runtime: "agy", Channel: proto.NativeChannel("agy"), Model: "gemini-4-neon-blocked"}, Level: proto.CombinationBlocked},
+		{Spec: proto.ExecutionSpec{Runtime: "agy", Channel: proto.NativeChannel("agy"), Model: "gemini-4-neon-high"}, Level: proto.CombinationAllowed},
+		{Spec: proto.ExecutionSpec{Runtime: "agy", Channel: "agy-wrap", Model: "gemini-4-neon-high"}, Level: proto.CombinationAllowed},
+		{Spec: proto.ExecutionSpec{Runtime: "agy", Channel: "agy@work", Model: "gemini-4-neon-xhigh"}, Level: proto.CombinationAllowed},
+		{Spec: proto.ExecutionSpec{Runtime: "agy", Channel: proto.NativeChannel("agy"), Model: "gemini-4-neon-low"}, Level: proto.CombinationAllowed},
+	}
+	aliases := (ExecDecl{}).chatAliases("server", rows)
+	var agy []assistantwire.ChatModelAlias
+	for _, a := range aliases {
+		if strings.EqualFold(a.Name, "agy") {
+			agy = append(agy, a)
+		}
+	}
+	if len(agy) != 2 {
+		t.Fatalf("want one canonical model across two channels, got %d: %+v", len(agy), agy)
+	}
+	channels := map[string]bool{}
+	for _, a := range agy {
+		if a.Spec.Runtime != "agy" || a.Spec.Model != "gemini-4-neon-high" {
+			t.Fatalf("agy alias must be the canonical high model: %+v", a.Spec)
+		}
+		channels[a.Spec.Channel] = true
+	}
+	if !channels[proto.NativeChannel("agy")] || !channels["agy-wrap"] {
+		t.Fatalf("native and same-model wrap channel must be retained: %+v", channels)
+	}
+}
+
+func TestChatAgyAliasEmptyModelYieldsNoAlias(t *testing.T) {
+	// A not-yet-hydrated agy choice has an empty model; resolveAlias requires a
+	// concrete model, so it must not emit an unusable agy alias.
+	rows := []proto.CombinationVerdict{
+		{Spec: proto.ExecutionSpec{Runtime: "agy", Channel: proto.NativeChannel("agy"), Model: ""}, Level: proto.CombinationAllowed},
+	}
+	aliases := (ExecDecl{}).chatAliases("server", rows)
+	if slices.ContainsFunc(aliases, func(a assistantwire.ChatModelAlias) bool { return strings.EqualFold(a.Name, "agy") }) {
+		t.Fatalf("empty-model agy choice must not produce an alias: %+v", aliases)
 	}
 }
 

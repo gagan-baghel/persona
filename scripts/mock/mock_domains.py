@@ -84,6 +84,7 @@ DOMAINS = [
     "unconfirmed_read_mock",  # a read-only command card its computer did not confirm (read_paths_unconfirmed), MOCK_UNCONFIRMED_READ
     "meeting_finishing_mock",  # a meeting's final pass in progress for shots of the minutes line (#13461), MOCK_MEETING_FINISHING
     "recordings_now_mock",  # meetings recorded now (GET /api/v1/recordings?now=1, #21156), MOCK_RECORDING_NOW
+    "meeting_actions_mock",  # MOCK_MEETING_ACTIONS: rules and bot attendance; observe writes before both join domains
     "lark_meeting_join_mock",  # the Feishu meeting bot joins a meeting the owner picks (/api/v1/meetings/lark/…), MOCK_LARK_MEETING_JOIN; before recording_stop_mock, whose stop it hands a recording
     "meetings_mock",  # the assistant joins and books online meetings at any provider (/api/v1/meetings/…), MOCK_MEETINGS
     "recording_stop_mock",  # stopping a meeting from any device (…/stop, #22551) and its reminders (…/keep, #22603), MOCK_STOP_GRACE
@@ -177,6 +178,9 @@ DOMAINS = [
     "telemetry_sdk_mock",  # Sentry SDK envelopes and the telemetry_sdk feature (#35649, #35954), MOCK_TELEMETRY_SDK
     "math_inline_mock",  # an Agents chat with inline formulas in its reply (#36057), MOCK_MATH_INLINE
     "plan_unverified_mock",  # an unverified plan task and the owner's own confirmation (#35900 follow-up), MOCK_PLAN_UNVERIFIED
+    "approvals_mock",  # card submission counts and a blocked task decision, MOCK_APPROVALS
+    "sharing_mock",  # first-use conversation links and document reviews, MOCK_SHARING
+    "swarm_mock",  # main Assistant and widget worker Live Swarm Board, MOCK_SWARM
 ]
 
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")

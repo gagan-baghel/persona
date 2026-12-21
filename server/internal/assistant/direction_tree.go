@@ -140,13 +140,24 @@ func (s *Service) directionTreeRoutes() {
 		if !s.todosReadable(r.Context(), w) {
 			return
 		}
-		if _, scoped := r.Context().Value(extensionReaderKey{}).(extensionGrant); scoped {
-			apierr.WriteJSON(w, s.directionTree(r.Context(), time.Now()).legacyProjection())
+		ctx, now, hot, err := todolist.ParseContext(r.Context(), time.Now(), r.URL.Query().Get("closed_window"))
+		if err != nil {
+			apierr.WriteCode(w, http.StatusBadRequest, "invalid_closed_window", err)
 			return
 		}
-		result := s.directionTreeRead(r.Context())
+		_, scoped := ctx.Value(extensionReaderKey{}).(extensionGrant)
+		if hot || scoped {
+			tree := s.directionTree(ctx, now)
+			if !scoped && r.URL.Query().Get("conversation_homes") == "1" {
+				apierr.WriteJSON(w, tree)
+			} else {
+				apierr.WriteJSON(w, tree.legacyProjection())
+			}
+			return
+		}
+		result := s.directionTreeRead(ctx)
 		if result == nil {
-			err := r.Context().Err()
+			err := ctx.Err()
 			status := http.StatusServiceUnavailable
 			if errors.Is(err, context.DeadlineExceeded) {
 				status = http.StatusGatewayTimeout
@@ -200,6 +211,23 @@ func (s *Service) directionTreeScheduleLocked() {
 }
 
 // directionTreeSessions schedules a rebuild when machine d can affect an open task or direction session.
+// directionTreeStop stops the tree's pending timers and waits for a comparison already running.
+func (s *Service) directionTreeStop() {
+	b := &s.dtree
+	b.mu.Lock()
+	if b.timer != nil && b.timer.Stop() {
+		b.runs.Done()
+		b.armed = false
+	}
+	b.timer = nil
+	if b.wakeTimer != nil {
+		b.wakeTimer.Stop()
+	}
+	b.wakeTimer, b.wake = nil, time.Time{}
+	b.mu.Unlock()
+	b.runs.Wait()
+}
+
 func (s *Service) directionTreeSessions(d DeviceSessions) {
 	if s.todoRunsOn(d.MachineID) || s.directionSessionsOn(context.Background(), d.MachineID, d.Sessions) {
 		s.directionTreeSoon()
@@ -718,6 +746,11 @@ func (s *Service) directionTreeParts(ctx context.Context, now time.Time) (*treeB
 	projectNames, namesOK := s.projectNames(ctx, projects...)
 	leads, names := s.currentLeadersNamed(ctx, cfg, projectNames, namesOK)
 	all := s.directionTreeTodos()
+	// Resolve attribution before a hot window drops history needed for umbrella inference.
+	effectiveDirs := s.directionOwners(all).resolveEffectiveDirections(all, s.todoDirectionLabels(ctx, cfg))
+	if cutoff := todolist.FromContext(ctx); !cutoff.IsZero() {
+		all, _, _ = todolist.Select(all, cutoff, func(row listedTodo) todolist.Meta { return hotTodoMeta(&row.Todo) })
+	}
 	reviewErr := s.listDecisionReviews(ctx, all)
 	if reviewErr != nil {
 		s.logf("direction tree decision reviews: %v", reviewErr)
@@ -758,7 +791,7 @@ func (s *Service) directionTreeParts(ctx context.Context, now time.Time) (*treeB
 	tb := newTreeBuild(s, cfg.Main, leads, all, lists, cards, heldOnly, reached, now, loc, cfg, states)
 	tb.result = directionTreeResult{projects: projects, names: projectNames, namesOK: namesOK,
 		partial: !settingsOK || leadersErr != nil || reviewErr != nil || stateErr != nil}
-	tb.effectiveDirs = tb.resolveEffectiveDirections(all, s.todoDirectionLabels(ctx, cfg))
+	tb.effectiveDirs = effectiveDirs
 	return tb, cfg, names
 }
 
@@ -894,8 +927,6 @@ func (s *Service) copyTreeTodosLocked(selected map[string]bool) []listedTodo {
 		}
 		raw := copyTodoLocked(t)
 		shown := formatOwnedTodo(raw)
-		// formatTodo uses "review" for older clients' cancellation labels. Keep the stored marker in this internal
-		// projection so the single-direction read can distinguish cancellation from ordinary completion.
 		shown.DoneBy = raw.DoneBy
 		all = append(all, listedTodo{Todo: shown})
 	}
@@ -911,6 +942,33 @@ func (s *Service) copyTreeTodosLocked(selected map[string]bool) []listedTodo {
 	s.todos.mu.RUnlock()
 	slices.SortFunc(all, func(a, b listedTodo) int { return cmp.Compare(a.ID, b.ID) })
 	return all
+}
+
+func hotTodoMeta(t *Todo) todolist.Meta {
+	m := todolist.NewMeta(t.ID, !t.closedForGood(), t.DoneAt, t.After)
+	parent := func(id string) {
+		if id != "" {
+			m.AddParent(id)
+		}
+	}
+	parent(t.PartOf)
+	parent(t.SplitFrom)
+	parent(t.MergedInto)
+	parent(t.CoveredBy)
+	if sup := t.Supervision; sup != nil {
+		if _, session, ok := parseLeaderRef(sup.Supervisor); ok {
+			m.RequireLeader(session)
+		} else {
+			parent(sup.Supervisor)
+		}
+	}
+	for _, agent := range t.Agents {
+		parent(agent.Via)
+		if agent.Source == sourceLeader && agent.SessionID != "" {
+			m.ProvideLeader(agent.SessionID)
+		}
+	}
+	return m
 }
 
 // directionOwners indexes the to-dos and their task-leader Agents for attribution. It asks no computer.

@@ -86,15 +86,15 @@ func TestParkPresenceChecksAllAliases(t *testing.T) {
 		c.SessionID = "terminal"
 		c.SetAliases([]string{"worker"})
 		for _, rows := range [][]proto.Session{{idle, c}, {c, offline}, {offline, idle, c}} {
-			if listed, executing := ParkPresence(rows, "worker"); !listed || !executing {
+			if listed, executing := ParkPresence(rows, "worker", nil); !listed || !executing {
 				t.Fatalf("missed busy alias %+v", c)
 			}
 		}
 	}
-	if listed, executing := ParkPresence([]proto.Session{idle}, "worker"); !listed || executing {
+	if listed, executing := ParkPresence([]proto.Session{idle}, "worker", nil); !listed || executing {
 		t.Fatal("idle Agent blocked")
 	}
-	if listed, _ := ParkPresence([]proto.Session{idle}, "other"); listed {
+	if listed, _ := ParkPresence([]proto.Session{idle}, "other", nil); listed {
 		t.Fatal("another Agent matched")
 	}
 }
@@ -141,5 +141,26 @@ func TestParkConnectionsKeepTheFirstObservation(t *testing.T) {
 	checks.Observe("first", epoch)
 	if checks.Current(fresh, epoch) {
 		t.Fatal("a reconnect between Agent reads invalidated the first proof")
+	}
+}
+
+func TestParkPresenceKeepsNewWorkAfterReport(t *testing.T) {
+	at := time.Now()
+	report := func(c proto.Session) (time.Time, bool) { return at, c.SessionID == "worker" }
+	row := proto.Session{SessionID: "worker", Status: proto.StatusDone, State: proto.StateWorking, BackgroundWorking: true,
+		Background: []proto.BackgroundTask{{ID: "shell", Kind: "shell", MovedFromForeground: true, StartedAt: at.Add(-time.Minute)}}}
+	for _, tc := range []struct {
+		status string
+		start  time.Time
+		busy   bool
+	}{
+		{proto.StatusWorking, at.Add(-time.Minute), true},
+		{proto.StatusDone, at.Add(time.Second), true},
+		{proto.StatusDone, at.Add(-time.Minute), false},
+	} {
+		row.Status, row.Background[0].StartedAt = tc.status, tc.start
+		if _, busy := ParkPresence([]proto.Session{row}, row.SessionID, report); busy != tc.busy {
+			t.Errorf("%+v: busy=%v", tc, busy)
+		}
 	}
 }

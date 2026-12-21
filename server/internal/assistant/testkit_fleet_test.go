@@ -1814,6 +1814,17 @@ func (m *planMemStore) TaskPlansByID(ctx context.Context, ids []string) ([]db.Ta
 	return out, nil
 }
 
+func (m *planMemStore) StartedTaskPlansForTodo(_ context.Context, todoID string) (out []db.TaskPlanRow, err error) {
+	m.pmu.Lock()
+	defer m.pmu.Unlock()
+	for _, row := range m.plans {
+		if plan := planFromRow(row); plan.State == planStarted && slices.ContainsFunc(plan.Tasks, func(task PlanTask) bool { return task.TodoID == todoID }) {
+			out = append(out, row)
+		}
+	}
+	return
+}
+
 func (m *planMemStore) TaskPlansMadeSince(_ context.Context, since time.Time) ([]db.TaskPlanRow, error) {
 	m.pmu.Lock()
 	defer m.pmu.Unlock()

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -915,5 +916,48 @@ func TestMatterReviewActiveDropsUnwokenParksPastUntil(t *testing.T) {
 				t.Errorf("%s +%v: matterReviewActive=%v, want %v", tc.name, later, got, tc.wantActive)
 			}
 		}
+	}
+}
+
+func TestParkDiscardsUnattendedInFlight(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	holdDigest(s)
+	f.setSessions("box", reviewWorker(proto.StatusIdle))
+	at := time.Now().UTC()
+	g := superviseSignal{Todo: todo.ID, Kind: truth.Unattended, At: at, Key: at.Format(time.RFC3339Nano), To: "conv1"}
+	s.signal(g)
+	pending := func() bool {
+		s.supervise.mu.Lock()
+		defer s.supervise.mu.Unlock()
+		_, ok := s.supervise.pending[g.id()]
+		return ok
+	}
+	if !pending() {
+		t.Fatal("missing initial wake")
+	}
+	if _, err := reviewErr(s, todo.ID, waitingPark()); err != nil {
+		t.Fatal(err)
+	}
+	if pending() || !s.parkedMatter(todo.ID, at.Add(11*time.Second)) {
+		t.Fatal("unattended wake survived park")
+	}
+	if _, deliver, retry := s.digestEntryForCurrentSignal(t.Context(), g, ""); deliver || retry {
+		t.Fatal("in-flight wake was not discarded")
+	}
+}
+
+func TestParkAfterSettledReport(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	at := time.Now().UTC()
+	row := reviewWorker(proto.StatusDone)
+	row.State, row.BackgroundWorking = proto.StateWorking, true
+	row.Background = []proto.BackgroundTask{{ID: "shell", Kind: "shell", MovedFromForeground: true, StartedAt: at.Add(-time.Minute)}}
+	holdDigest(s)
+	f.setSessions("box", row)
+	if _, err := s.reportNow(t.Context(), todo, row.MachineID, row.SessionID, upReportDone, "Work delivered.", nil, 0, 0, at, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reviewErr(s, todo.ID, waitingPark()); err != nil {
+		t.Fatalf("settled turn blocked: %v", err)
 	}
 }

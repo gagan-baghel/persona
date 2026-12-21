@@ -24,7 +24,7 @@ type fleetMachine struct {
 
 // assistantCwd is this manager's assistant directory on the machine, or "" while it has not reported its home.
 func (m fleetMachine) assistantCwd() string {
-	return stateDirOn(m.Home, m.DataDir, identity.AssistantDirName(m.manager))
+	return identity.StateDirOn(m.Home, m.DataDir, identity.AssistantDirName(m.manager))
 }
 
 // isAssistant: sess is one of this manager's assistant's conversations on the machine (isAssistantSession).

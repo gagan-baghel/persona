@@ -156,9 +156,12 @@ test('session.modes respects withoutStaleWorking and still blocks on genuine new
   assert.ok(calls().some((c) => c.method === 'session/set_model' && c.params?.modelId === 'test-model'))
 
   setSummary('CASCADE_RUN_STATUS_RUNNING', stepCount + 1)
+  // A reasoning-effort change is a model change on Antigravity (each effort is a variant). Refused during a reply with a
+  // code the hub words for people, not a bare error it can only call internal (#37054).
   await assert.rejects(
     node.peer.call('session.modes', { session_id: SESSION, model: 'test-model' }),
-    /Antigravity session is busy/,
+    (error) => /Antigravity session is busy/.test(error.message) && error.code === 'busy' && error.data?.delivered === 'none' &&
+      error.data?.retryable === true && error.data?.reason === 'agy_turn_running',
   )
 })
 

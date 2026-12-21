@@ -1226,7 +1226,7 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	requirePoolLauncher := false
 	var poolOwner string
 	var poolReservation assistantwire.ExecutionPoolReservationID
-	defer func() { h.releaseExecutionPoolSlot(poolOwner, poolReservation) }()
+	defer func() { h.releaseExecutionPoolSlot(poolOwner, poolReservation, "", "") }()
 	// Resolve an optional Execution Pool before machine lookup so callers can omit machine_id and let Core route.
 	if poolName := strings.TrimSpace(p.Pool); poolName != "" && p.ResumeSessionID == "" {
 		explicitMachine := strings.TrimSpace(p.MachineID)
@@ -1679,7 +1679,7 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 		if async && res.Session.SessionID != "" && res.Session.Starting && (!listed || namingSession.Starting) {
 			go h.releasePoolSlotOnceSettled(poolOwner, m.cfg.ID, res.Session.SessionID, poolReservation)
 		} else {
-			h.releaseExecutionPoolSlot(poolOwner, poolReservation)
+			h.releaseExecutionPoolSlot(poolOwner, poolReservation, m.cfg.ID, res.Session.SessionID)
 		}
 		poolReservation = ""
 	}

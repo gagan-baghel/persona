@@ -906,6 +906,9 @@ func (c *Cache) commit(key Key, session Session, q Query, p Page, ticket *Ticket
 	if q.beforeSeq > 0 {
 		return true
 	}
+	if q.foldBackground && !q.backgroundFoldQuery() {
+		return false
+	}
 	c.storeLatestLocked(key, session, q, p, items, to, clear)
 	return true
 }
@@ -1509,8 +1512,11 @@ func servePageLocked(e *entry, q Query) (Page, bool) {
 		hasMore := e.older || e.coveredFrom > 0
 		return entryPage(e, pageItems, hasMore, e.coveredTo), true
 	}
+	if q.foldBackground {
+		return Page{}, false
+	}
 	if q.foldWork {
-		if !e.folded || q.beforeSeq > 0 {
+		if !e.folded || e.foldBackground || q.beforeSeq > 0 {
 			return Page{}, false
 		}
 		if q.turns > 0 {

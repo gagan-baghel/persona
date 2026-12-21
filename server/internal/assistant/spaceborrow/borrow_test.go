@@ -297,13 +297,16 @@ func TestApprovedBorrowIsCappedMarkedAndAsksEveryTime(t *testing.T) {
 	t.Parallel()
 	h, b := newHost(t, "main-ok")
 	ctx := context.Background()
-	first, handled, err := b.Read(ctx, "main-ok", args(t, map[string]any{Arg: "Health", "turns": 50}))
+	first, handled, err := b.Read(ctx, "main-ok", args(t, map[string]any{Arg: "Health", "turns": 50, "include_segments": true}))
 	if !handled || err != nil {
 		t.Fatalf("handled=%v err=%v", handled, err)
 	}
 	if !strings.HasPrefix(first, openTag) || !strings.Contains(first, closeTag) || !strings.Contains(first, `space="health"`) ||
 		!strings.Contains(first, `no_memory="true"`) || !strings.Contains(first, `no_kb="true"`) || !strings.Contains(first, secretWord) {
 		t.Fatalf("result is not the marked borrow:\n%s", first)
+	}
+	if strings.Contains(first, `"segments"`) || strings.Contains(first, `"machine_id"`) {
+		t.Fatalf("borrow exposed physical sessions: %s", first)
 	}
 	if len(h.cards) != 1 {
 		t.Fatalf("cards=%d, want 1", len(h.cards))

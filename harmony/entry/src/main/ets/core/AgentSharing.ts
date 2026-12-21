@@ -953,7 +953,7 @@ function sanitizeShareLine(line: string): string {
       if (match) {
         const dest = extractShareLinkDestination(match.rawTarget);
         if (isSafeShareLink(dest)) {
-          out += line.slice(i, match.endIndex);
+          out += `[${sanitizeShareLine(match.label)}](${match.rawTarget})`;
         } else {
           out += sanitizeShareLine(match.label);
         }
@@ -1003,7 +1003,10 @@ function sanitizeShareLine(line: string): string {
 function parseFenceOpening(trimmed: string): { marker: string; info: string } | null {
   const m = trimmed.match(/^(```+|~~~+)(.*)$/);
   if (!m) return null;
-  return { marker: m[1], info: (m[2] || '').trim() };
+  const marker = m[1];
+  const rest = m[2] || '';
+  if (marker[0] === '`' && rest.includes('`')) return null;
+  return { marker, info: rest.trim() };
 }
 
 function isFenceClosing(marker: string, trimmed: string): boolean {
@@ -1041,7 +1044,9 @@ export function sanitizeShareMarkdown(markdown: string): string {
       activeFence = opened.marker;
       const lang = opened.info.split(/\s+/, 1)[0].toLowerCase();
       if (PROMOTED_SHARE_FENCES.includes(lang)) {
-        out.push(line.replace(opened.marker + opened.info, opened.marker + 'text'));
+        const markerIdx = line.indexOf(opened.marker);
+        const leading = markerIdx >= 0 ? line.slice(0, markerIdx) : '';
+        out.push(leading + opened.marker + 'text');
       } else {
         out.push(line);
       }

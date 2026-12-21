@@ -742,9 +742,17 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 	n.forgetDialogs(livePanes) // after every row that reads a pane's dialog, the tmux claudes' too
 	n.forgetAgyQueues(liveBusyAgy)
 	n.agyHerdrTitles.Prune(liveAgyPanes)
-	for _, s := range n.codexSessionsIn(seen, pass) {
-		out = append(out, s)
+	if pass != nil && len(pass.runtimes) > 0 {
+		pass.runtimeRows = make(map[string]*proto.Session, len(pass.runtimes))
+		for i := from; i < j; i++ {
+			pass.runtimeRows[out[i].SessionID] = &out[i]
+		}
 	}
+	codexRows := n.codexSessionsIn(seen, pass)
+	if pass != nil {
+		pass.runtimeRows = nil
+	}
+	out = append(out, codexRows...)
 	for _, s := range n.codexAssistantsAtRestIn(seen, pass) {
 		out = append(out, s)
 		seen[s.SessionID] = true
@@ -1430,8 +1438,11 @@ func (n *Node) listBlockedIn(sid, cwd string, pass *codexListPass) bool {
 func (n *Node) codexPaneControls(s *proto.Session, rollout quickMeta) {
 	id := s.SessionID
 	owner, ownerThread, ownerErr := n.codexOwner(id)
-	if ownerErr == nil && ownerThread.model != "" {
-		s.Model = ownerThread.model
+	if ownerErr == nil {
+		ownerThread.checklist.apply(s, rollout.codexPlanAt)
+		if ownerThread.model != "" {
+			s.Model = ownerThread.model
+		}
 	}
 	n.codexRewindRow(id, s)
 	// Send now reconciles through a ready app-server route (steer + queue removal, #21867).

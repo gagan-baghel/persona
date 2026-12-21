@@ -350,11 +350,10 @@
         },
         "delivery": {
           "type": "object",
-          "description": "Feishu result thread (ids from context); omit=DM",
+          "description": "Opted-in Feishu group (oc_). Omit thread_id for a new card or reply to an omt_ thread or om_ root.",
           "required": [
             "channel",
-            "chat_id",
-            "thread_id"
+            "chat_id"
           ],
           "properties": {
             "channel": {
@@ -364,12 +363,10 @@
               ]
             },
             "chat_id": {
-              "type": "string",
-              "description": "oc_ chat id"
+              "type": "string"
             },
             "thread_id": {
-              "type": "string",
-              "description": "omt_ thread or om_ root"
+              "type": "string"
             }
           }
         },
@@ -499,11 +496,10 @@
             "object",
             "null"
           ],
-          "description": "Feishu result thread from context (oc_ chat_id; omt_ or om_ root thread_id); omit=DM",
+          "description": "Opted-in Feishu group (oc_). Omit thread_id for a new card or reply to an omt_ thread or om_ root.",
           "required": [
             "channel",
-            "chat_id",
-            "thread_id"
+            "chat_id"
           ],
           "properties": {
             "channel": {
@@ -3254,7 +3250,7 @@
   },
   {
     "name": "conversation_read",
-    "description": "Read messages (`id` from conversations_list or 8-char prefix; `turns` 2, max 10). If cut, page by `offset`.",
+    "description": "Read by id or 8-char prefix. 2 turns (max 10). Page by offset.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -3276,6 +3272,9 @@
           ]
         },
         "include_tools": {
+          "type": "boolean"
+        },
+        "include_segments": {
           "type": "boolean"
         },
         "max_bytes": {
@@ -3440,39 +3439,42 @@
   },
   {
     "name": "conversation_new",
-    "description": "Open a requested chat; get ID and preset. Reports via conversation_send; failure or silence leaves one notice. Honor read-only refusals.",
+    "description": "Open requested chat. Return ID/preset. Report via conversation_send, notify once on failure/silence. Honor read-only.",
     "input_schema": {
       "type": "object",
       "required": [
         "text"
       ],
       "properties": {
+        "task": {
+          "type": "boolean",
+          "description": "Only if requested: bind independent task with shared memory (default false)"
+        },
         "text": {
           "type": "string",
-          "description": "Self-contained first message"
+          "description": "Standalone first message"
         },
         "machine_id": {
-          "type": "string",
-          "description": "Target computer"
+          "type": "string"
         },
         "tags": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "Only if asked; max 10 tags, 32 chars each"
+          "description": "If asked, max 10 of 32 chars"
         },
         "tier": {
           "type": "string",
-          "description": "Active preset or alias; unknown/incompatible refused"
+          "description": "Active preset/alias"
         },
         "pin": {
           "type": "boolean",
-          "description": "Request direction approval after turn one"
+          "description": "Seek direction approval after turn one"
         },
         "quote": {
           "type": "string",
-          "description": "“latest”, a message ID or the owner’s exact words"
+          "description": "latest, message ID or exact user quote"
         }
       }
     },
@@ -5677,7 +5679,7 @@
   },
   {
     "name": "direction_name",
-    "description": "Name a direction (a leader conversation, one of assistant.leaders, current or ended): main conversation only. The name is what the app and the work-log extension show for the direction, so make it short and plain, the way the user calls that line of work (「Persona 产品」「基建」), never a conversation title with a date or kind in it. An empty name takes yours away: the direction then shows its knowledge-base project's name, else its conversation title without the date and kind. Whoever names it last, the user in the app or you, that name shows.",
+    "description": "Main only: name a current or ended direction for the app and work log. Use the owner’s short name without date or kind. Last edit wins. Clear to show the project name or cleaned chat title.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -6498,6 +6500,19 @@
               }
             }
           }
+        }
+      }
+    },
+    "defer_loading": true
+  },
+  {
+    "name": "direction_get",
+    "description": "Read direction settings, sessions, open tasks, deliveries and routines. Main supplies id. Directions can only read themselves.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
         }
       }
     },

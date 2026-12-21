@@ -155,3 +155,12 @@ func LarkCallHasVoiceHardBlocks(cfg proto.AssistantLark, c LarkCall) bool {
 	}
 	return len(voicelint.LintMessage(text, voicelint.WithHardBlocksOnly()).HardBlocks) > 0
 }
+
+// VerifiedCLIReads requires at least one statically identified call. Opaque commands
+// must not acquire CLI trust merely because a script mentions an executable by name.
+func VerifiedCLIReads(gates []proto.CommandGate, v LarkVerdict) bool {
+	return v.Deny == "" && !v.Unknown && !v.Unparsed && !v.Unsure && !v.Dynamic && !v.CliWrite &&
+		len(v.Unread) == 0 && len(v.Calls) > 0 && !slices.ContainsFunc(v.Calls, func(c LarkCall) bool {
+		return !c.CLI || !LarkCallRead(gates, c)
+	})
+}

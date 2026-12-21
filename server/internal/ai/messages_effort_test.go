@@ -22,9 +22,8 @@ func TestMessagesApplyReasoningEffortOffByModel(t *testing.T) {
 		wantThinking     any
 		wantOutputConfig any
 	}{
-		// Non-Claude models receive thinking.disabled when "off" reaches ApplyReasoningEffort
-		// (unknown catalog or explicit off support; declared low..max catalogs degrade earlier in
-		// messagesEffortForRequest).
+		// Non-Claude models receive thinking.disabled when "off" reaches ApplyReasoningEffort, whatever levels
+		// their catalog declares (only ModelNoEffort stops it earlier, in messagesEffortForRequest).
 		{name: "gpt-6-astra off", model: "gpt-6-astra", effort: "off", wantThinking: disabled},
 		{name: "gpt-6-astra none", model: "gpt-6-astra", effort: "none", wantThinking: disabled},
 		{name: "gpt-6-astra disabled", model: "gpt-6-astra", effort: "disabled", wantThinking: disabled},
@@ -613,16 +612,16 @@ func TestMessagesEffortForRequestWithModelCapabilities(t *testing.T) {
 		want string
 	}{
 		{
-			name: "non-claude with declared low..max catalog maps DisableThinking to lowest effort",
+			name: "non-claude with declared low..max catalog keeps DisableThinking off",
 			cfg:  Config{Model: "gpt-6-astra", ReasoningEffort: "high", ModelEfforts: []string{"low", "medium", "high", "xhigh", "max"}},
 			req:  Request{DisableThinking: true},
-			want: "low",
+			want: "off",
 		},
 		{
-			name: "non-claude with declared low..max catalog maps ReasoningEffort off to lowest effort",
+			name: "non-claude with declared low..high catalog keeps ReasoningEffort off",
 			cfg:  Config{Model: "acme/chat-v1", ReasoningEffort: "off", ModelEfforts: []string{"low", "medium", "high"}},
 			req:  Request{},
-			want: "low",
+			want: "off",
 		},
 		{
 			name: "non-claude without catalog efforts sends off for DisableThinking",
@@ -709,16 +708,16 @@ func TestMessagesEffortForRequestWithModelCapabilities(t *testing.T) {
 			want: "off",
 		},
 		{
-			name: "non-claude with medium+high catalog picks medium as lowest",
+			name: "non-claude with medium+high catalog keeps off",
 			cfg:  Config{Model: "gpt-6-astra", ModelEfforts: []string{"medium", "high"}},
 			req:  Request{DisableThinking: true},
-			want: "medium",
+			want: "off",
 		},
 		{
-			name: "non-claude with non-messages catalog lacking off omits effort",
+			name: "non-claude with non-messages catalog lacking off keeps off",
 			cfg:  Config{Model: "acme/chat-v1", ModelEfforts: []string{"minimal"}},
 			req:  Request{DisableThinking: true},
-			want: "",
+			want: "off",
 		},
 		{
 			name: "unsupported configured effort dropped when catalog excludes it",

@@ -1,4 +1,4 @@
-Read messages (`id` from conversations_list or 8-char prefix; `turns` 2, max 10). If cut, page by `offset`.{{template "shared/mcp_language" .}}
+Read by id or 8-char prefix. 2 turns (max 10). Page by offset.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -16,6 +16,9 @@ Read messages (`id` from conversations_list or 8-char prefix; `turns` 2, max 10)
       "enum": ["full", "summary", "final_only"]
     },
     "include_tools": {
+      "type": "boolean"
+    },
+    "include_segments": {
       "type": "boolean"
     },
     "max_bytes": {

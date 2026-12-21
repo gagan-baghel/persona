@@ -21,7 +21,7 @@ func hasTerminal(s proto.Session) bool {
 // CanProbe also admits pane-less Claude sessions for a transcript-backed held
 // message. Without that payload they must not produce a placeholder (#25972).
 func CanProbe(s proto.Session) bool {
-	return Readable(s) || s.Status == proto.StatusBlocked && s.Agent == "claude" && s.PaneID == ""
+	return !Ended(s) && (Readable(s) || s.Status == proto.StatusBlocked && s.Agent == "claude" && s.PaneID == "")
 }
 
 // AnswerOn pins a revision-checked answer to the pane that showed the dialog.
@@ -71,11 +71,88 @@ func Watch(s proto.Session) *Presence {
 	return &Presence{pane: s.PaneID, rev: s.Rev}
 }
 
+// Gone is a screen occurrence remembered after a disconnect or hand-back.
+type Gone struct {
+	screen           *Presence
+	machine, session string
+	at               time.Time
+	announced        bool
+	told             bool
+}
+
+func NewGone(machine, session string, at time.Time, screen *Presence, announced, told bool) Gone {
+	return Gone{machine: machine, session: session, at: at, screen: screen, announced: announced, told: told}
+}
+
+func (g Gone) Matches(machine, session string) bool {
+	return g.machine == machine && g.session == session
+}
+
+func (g Gone) On(machine string) bool { return g.machine == machine }
+
+func (g Gone) Session() string { return g.session }
+
+func (g Gone) Absent(rows map[string]proto.Session, now time.Time) bool {
+	return g.screen.Gone(rows[g.session], now)
+}
+
+func (g Gone) Expired(now time.Time, lifetime time.Duration) bool {
+	return now.Sub(g.at) > lifetime
+}
+
+func (g *Gone) Refresh(at time.Time) { g.at = at }
+
+// Back consumes a detached occurrence when its card returns to the same session.
+func Back(entries map[string]Gone, machine, session, id string, dialog bool, now time.Time, grace time.Duration) (back, announced, told bool) {
+	for k, g := range entries {
+		if g.Expired(now, grace) {
+			delete(entries, k)
+		}
+	}
+	if g, ok := entries[id]; ok {
+		delete(entries, id)
+		return true, g.announced, g.told
+	}
+	if dialog {
+		return false, false, false
+	}
+	for _, g := range entries {
+		if g.Matches(machine, session) {
+			return true, g.announced, false
+		}
+	}
+	return false, false, false
+}
+
+// HandedBack suppresses the same dialog until the terminal moves on.
+func HandedBack(entries map[string]Gone, machine, session, id string, dialog bool, now time.Time) bool {
+	bare := "scr_" + machine + "_" + session
+	for k, g := range entries {
+		if !g.Matches(machine, session) {
+			continue
+		}
+		delete(entries, k)
+		switch {
+		case k == id:
+		case k == bare && dialog:
+			g.Refresh(now)
+		default:
+			continue
+		}
+		entries[id] = g
+		return true
+	}
+	return false
+}
+
 // Gone consumes the current row or its zero value on a miss. An advancing
 // transcript on a live pane confirms progress. Status alone can flicker.
 // Check the deadline before recovery, including for a dismissed occurrence
 // that has no pending card for the periodic sweep to visit.
 func (p *Presence) Gone(row proto.Session, now time.Time) bool {
+	if Ended(row) {
+		return true
+	}
 	if p == nil {
 		return !CanProbe(row)
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1024,6 +1025,518 @@ func TestHotHandoverPass1RegressionsPostgres(t *testing.T) {
 		}
 		if lost.Load() != 1 || !parentSess.Gate().Snapshot().State().IsFenced() {
 			t.Fatalf("lost parent did not trigger onLost/fence: lost=%d gate=%s", lost.Load(), parentSess.Gate().Snapshot().State())
+		}
+	})
+}
+
+func TestHandoverRestoreFailureAbortsProbationAndPreservesTakeBackReplayPostgres(t *testing.T) {
+	t.Run("probation_participant_restore_failure_aborts_stage_a_and_allows_parent_takeback_replay", func(t *testing.T) {
+		parentDB, childDB := twoManagerStores(t)
+		t.Setenv(assistantwire.EnvHotHandover, "on")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		parentSess, err := StartWriterLeaseSession(ctx, parentDB, "parent-w51b1", 5*time.Second, 20*time.Millisecond, time.Second, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer parentSess.StopAndRelease()
+
+		var parentWatch writerlease.Watch
+		var parentA, parentB atomic.Pointer[string]
+		valA, valB := "class-c-alpha", "class-c-beta"
+		parentA.Store(&valA)
+		parentB.Store(&valB)
+		registerTestParticipant(parentWatch.Handover(), &parentA)
+		parentWatch.Handover().Register(writerlease.NewParticipant("second_class_c",
+			func(context.Context) (int, []byte, error) { return 1, []byte(*parentB.Load()), nil },
+			func(_ context.Context, _ int, p []byte) error { s := string(p); parentB.Store(&s); return nil },
+		))
+
+		coord := NewHandoverCoordinator(parentDB, parentSess, &parentWatch, "parent-w51b1", 5*time.Second).
+			WithTimings(10*time.Millisecond, time.Second, 2*time.Second, 5*time.Second, 30*time.Second, 2*time.Second).
+			WithSnapshotHooks(
+				func(sctx context.Context, succTok, tbTok string) (int64, error) {
+					return parentWatch.Handover().CaptureAndSaveWithTokens(sctx, parentDB, parentSess.Epoch(), "v1", succTok, tbTok, nil)
+				},
+				func(sctx context.Context, gen int64) error {
+					return parentWatch.Handover().MarkRolledBack(sctx, parentDB, gen)
+				},
+			)
+		prep, err := coord.FreezeAndPrepare(ctx)
+		if err != nil {
+			t.Fatalf("FreezeAndPrepare: %v", err)
+		}
+
+		// Child adopts probation lease and buffers a whitelisted overlay write.
+		t.Setenv(assistantwire.EnvManagerHandover, assistantwire.FormatHandoverSpec(prep.Generation(), false))
+		childStart, err := StartMainWriterLeaseSession(ctx, childDB, childDB, "child-w51b1", 5*time.Second, 20*time.Millisecond, time.Second, nil, nil)
+		if err != nil {
+			t.Fatalf("child StartMainWriterLeaseSession: %v", err)
+		}
+		if !childStart.InProbation() || childStart.HandoverGen() != prep.Generation() {
+			t.Fatalf("expected child probation gen=%d, got %+v", prep.Generation(), childStart)
+		}
+		if err := childDB.PutSetting(ctx, "hub.warm_machines", map[string]any{"should_not_flush": true}); err != nil {
+			t.Fatalf("child overlay write: %v", err)
+		}
+
+		// Register one good and one failing participant on the child, then run SettleMainHandoverRestore.
+		errReject := errors.New("corrupt class-c participant payload")
+		var childWatch writerlease.Watch
+		var childA atomic.Pointer[string]
+		registerTestParticipant(childWatch.Handover(), &childA)
+		childWatch.Handover().Register(writerlease.NewParticipant("second_class_c", nil, func(context.Context, int, []byte) error {
+			return errReject
+		}))
+
+		var confirmCalled atomic.Bool
+		restoredGen, rerr := SettleMainHandoverRestore(ctx, childDB, childDB, childStart.Session(), childStart,
+			func(rctx context.Context) (int64, error) {
+				return childWatch.Handover().RestoreLatest(rctx, childDB, nil)
+			},
+			func(context.Context, int64) error { confirmCalled.Store(true); return nil },
+			nil,
+		)
+		if restoredGen != 0 || !errors.Is(rerr, ErrHandoverStageAVerifyFailed) || !errors.Is(rerr, errReject) {
+			t.Fatalf("SettleMainHandoverRestore(probation fail) = (%d, %v), want (0, ErrHandoverStageAVerifyFailed + %v)", restoredGen, rerr, errReject)
+		}
+		if confirmCalled.Load() {
+			t.Fatal("confirmSnapshot must not run on failed probation restore")
+		}
+		if !childStart.Session().Gate().Snapshot().State().IsFenced() {
+			t.Fatalf("child gate after failed restore = %s, want fenced", childStart.Session().Gate().Snapshot().State())
+		}
+		if !childStart.Session().RenewPaused().Load() {
+			t.Fatal("child renewal was NOT paused on probation restore abort (P2)")
+		}
+		// Defense-in-depth TTL check: real Postgres expires_at MUST stay >= 20s childDeadline even after a shorter 5s renewal!
+		probe := *childStart.Session().Handle().Current()
+		if err := childDB.RenewManagerWriterLease(ctx, &probe, 5*time.Second); err != nil {
+			t.Fatalf("probe RenewManagerWriterLease(5s): %v", err)
+		}
+		if rem := time.Until(probe.ExpiresAt); rem < DefaultHandoverChildConfirmTimeout {
+			t.Fatalf("Postgres probation lease remaining TTL after 5s renew = %s, want >= %s", rem, DefaultHandoverChildConfirmTimeout)
+		}
+		// Child exits (StopAndRelease leaves probation lease unreleased due to SkipRelease=true).
+		childStart.Session().StopAndRelease()
+
+		// Overlay write MUST NOT have flushed to Postgres.
+		var warm map[string]any
+		if found, err := parentDB.Setting(ctx, "hub.warm_machines", &warm); err != nil || found {
+			t.Fatalf("aborted child overlay leaked to Postgres: found=%v val=%v err=%v", found, warm, err)
+		}
+
+		// Snapshot MUST still be unconfirmed and un-rolled-back so parent TakeBack can replay ALL Class-C state!
+		_, tbTok, _, rolledBack, confirmed, found, err := parentWatch.Handover().ReadHandoverTokens(ctx, parentDB, prep.Generation())
+		if err != nil || !found || confirmed || rolledBack || tbTok == "" {
+			t.Fatalf("snapshot mutated after failed probation restore: found=%v confirmed=%v rolledBack=%v hasTB=%v err=%v",
+				found, confirmed, rolledBack, tbTok != "", err)
+		}
+
+		// Parent TakeBack reclaims e+2 cleanly, and a fresh healthy registry replays BOTH Class-C participants!
+		var replayWatch writerlease.Watch
+		var replayA, replayB atomic.Pointer[string]
+		registerTestParticipant(replayWatch.Handover(), &replayA)
+		replayWatch.Handover().Register(writerlease.NewParticipant("second_class_c", nil, func(_ context.Context, _ int, p []byte) error {
+			s := string(p)
+			replayB.Store(&s)
+			return nil
+		}))
+		gotGen, err := replayWatch.Handover().RestoreLatest(ctx, parentDB, nil)
+		if err != nil || gotGen != prep.Generation() {
+			t.Fatalf("replay RestoreLatest after aborted probation = (%d, %v), want (%d, nil)", gotGen, err, prep.Generation())
+		}
+		if *replayA.Load() != valA || *replayB.Load() != valB {
+			t.Fatalf("replayed Class-C = (%q, %q), want (%q, %q)", *replayA.Load(), *replayB.Load(), valA, valB)
+		}
+		tbLease, err := coord.TakeBack(ctx, prep, "child_restore_failed")
+		if err != nil || tbLease.Epoch != prep.FromEpoch()+2 {
+			t.Fatalf("parent TakeBack after child restore abort: lease=%+v err=%v", tbLease, err)
+		}
+	})
+
+	t.Run("confirm_main_probation_refuses_unrestored_or_mismatched_generation", func(t *testing.T) {
+		parentDB, childDB := twoManagerStores(t)
+		t.Setenv(assistantwire.EnvHotHandover, "on")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		parentSess, err := StartWriterLeaseSession(ctx, parentDB, "parent-cm", 5*time.Second, 20*time.Millisecond, time.Second, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer parentSess.StopAndRelease()
+
+		var watch writerlease.Watch
+		coord := NewHandoverCoordinator(parentDB, parentSess, &watch, "parent-cm", 5*time.Second).
+			WithTimings(10*time.Millisecond, time.Second, 2*time.Second, 5*time.Second, 30*time.Second, 2*time.Second).
+			WithSnapshotHooks(
+				func(sctx context.Context, succTok, tbTok string) (int64, error) {
+					return watch.Handover().CaptureAndSaveWithTokens(sctx, parentDB, parentSess.Epoch(), "v1", succTok, tbTok, nil)
+				},
+				nil,
+			)
+		prep, err := coord.FreezeAndPrepare(ctx)
+		if err != nil {
+			t.Fatalf("FreezeAndPrepare: %v", err)
+		}
+		parentSess.SetSkipRelease(true)
+
+		t.Setenv(assistantwire.EnvManagerHandover, assistantwire.FormatHandoverSpec(prep.Generation(), false))
+		childStart, err := StartMainWriterLeaseSession(ctx, childDB, childDB, "child-cm", 5*time.Second, 20*time.Millisecond, time.Second, nil, nil)
+		if err != nil {
+			t.Fatalf("child StartMainWriterLeaseSession: %v", err)
+		}
+		defer childStart.Session().StopAndRelease()
+
+		var confirmSnapCalled, hubNotified atomic.Bool
+		err = ConfirmMainProbation(ctx, childDB, childStart.Session(), childStart.HandoverGen(), 0,
+			func(context.Context, int64) error { confirmSnapCalled.Store(true); return nil },
+			func(context.Context, assistantwire.ManagerHandover) error { hubNotified.Store(true); return nil },
+			nil, nil, nil,
+		)
+		if !errors.Is(err, ErrHandoverStageAVerifyFailed) {
+			t.Fatalf("ConfirmMainProbation(restoredGen=0) err = %v, want ErrHandoverStageAVerifyFailed", err)
+		}
+		if confirmSnapCalled.Load() || hubNotified.Load() {
+			t.Fatalf("ConfirmMainProbation ran side effects on unrestored snapshot: confirmSnap=%v hubNotified=%v",
+				confirmSnapCalled.Load(), hubNotified.Load())
+		}
+		if !childStart.Session().Gate().Snapshot().State().IsFenced() {
+			t.Fatalf("gate = %s, want fenced", childStart.Session().Gate().Snapshot().State())
+		}
+		if !childStart.Session().Handle().Current().Probation {
+			t.Fatal("lease probation flag was cleared despite ConfirmMainProbation refusal")
+		}
+	})
+
+	t.Run("takeback_restore_failure_preserves_snapshot_and_subsequent_restore_marks_rolled_back", func(t *testing.T) {
+		parentDB, tbDB := twoManagerStores(t)
+		t.Setenv(assistantwire.EnvHotHandover, "on")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		parentSess, err := StartWriterLeaseSession(ctx, parentDB, "parent-tb-fail", 5*time.Second, 20*time.Millisecond, time.Second, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer parentSess.StopAndRelease()
+
+		var parentWatch writerlease.Watch
+		var parentState atomic.Pointer[string]
+		wantVal := "class-c-takeback-preserve"
+		parentState.Store(&wantVal)
+		registerTestParticipant(parentWatch.Handover(), &parentState)
+
+		coord := NewHandoverCoordinator(parentDB, parentSess, &parentWatch, "parent-tb-fail", 5*time.Second).
+			WithTimings(10*time.Millisecond, time.Second, 2*time.Second, 5*time.Second, 30*time.Second, 2*time.Second).
+			WithSnapshotHooks(
+				func(sctx context.Context, succTok, tbTok string) (int64, error) {
+					return parentWatch.Handover().CaptureAndSaveWithTokens(sctx, parentDB, parentSess.Epoch(), "v1", succTok, tbTok, nil)
+				},
+				func(sctx context.Context, gen int64) error {
+					return parentWatch.Handover().MarkRolledBack(sctx, parentDB, gen)
+				},
+			)
+		prep, err := coord.FreezeAndPrepare(ctx)
+		if err != nil {
+			t.Fatalf("FreezeAndPrepare: %v", err)
+		}
+		if _, err := tbDB.AdoptManagerWriterLease(db.Control(ctx), "doomed-child-tb", prep.SuccessorToken(), 5*time.Second); err != nil {
+			t.Fatalf("doomed child Adopt: %v", err)
+		}
+		parentSess.SetSkipRelease(true)
+
+		// TakeBack starts cleanly with <G+1>:takeback.
+		t.Setenv(assistantwire.EnvManagerHandover, assistantwire.FormatHandoverSpec(prep.Generation(), true))
+		tbStart, err := StartMainWriterLeaseSession(ctx, tbDB, tbDB, "parent-tb-reborn", 5*time.Second, 20*time.Millisecond, time.Second, nil, nil)
+		if err != nil {
+			t.Fatalf("StartMainWriterLeaseSession(takeback): %v", err)
+		}
+		defer tbStart.Session().StopAndRelease()
+
+		// 1. Failing participant Restore -> SettleMainHandoverRestore returns error AND does NOT mark rolled_back!
+		errPart := errors.New("takeback participant rejected payload")
+		var badWatch writerlease.Watch
+		badWatch.Handover().Register(writerlease.NewParticipant("test_class_c", nil, func(context.Context, int, []byte) error {
+			return errPart
+		}))
+		gen, rerr := SettleMainHandoverRestore(ctx, tbDB, tbDB, tbStart.Session(), tbStart,
+			func(rctx context.Context) (int64, error) { return badWatch.Handover().RestoreLatest(rctx, tbDB, nil) },
+			nil, nil,
+		)
+		if gen != 0 || !errors.Is(rerr, errPart) {
+			t.Fatalf("SettleMainHandoverRestore(takeback fail) = (%d, %v), want (0, %v)", gen, rerr, errPart)
+		}
+		_, _, _, rolledBack, confirmed, found, err := parentWatch.Handover().ReadHandoverTokens(ctx, tbDB, prep.Generation())
+		if err != nil || !found || rolledBack || confirmed {
+			t.Fatalf("takeback restore failure mutated snapshot: found=%v rolledBack=%v confirmed=%v err=%v", found, rolledBack, confirmed, err)
+		}
+
+		// 2. Subsequent healthy TakeBack restore succeeds, restores Class-C state, AND marks rolled_back=true + wipes tokens!
+		var okWatch writerlease.Watch
+		var okState atomic.Pointer[string]
+		registerTestParticipant(okWatch.Handover(), &okState)
+		gen, rerr = SettleMainHandoverRestore(ctx, tbDB, tbDB, tbStart.Session(), tbStart,
+			func(rctx context.Context) (int64, error) { return okWatch.Handover().RestoreLatest(rctx, tbDB, nil) },
+			nil, nil,
+		)
+		if rerr != nil || gen != prep.Generation() {
+			t.Fatalf("SettleMainHandoverRestore(takeback ok) = (%d, %v), want (%d, nil)", gen, rerr, prep.Generation())
+		}
+		if p := okState.Load(); p == nil || *p != wantVal {
+			t.Fatalf("restored takeback Class-C state = %v, want %q", p, wantVal)
+		}
+		sTok, tTok, _, rolledBack, _, found, err := parentWatch.Handover().ReadHandoverTokens(ctx, tbDB, prep.Generation())
+		if err != nil || !found || !rolledBack || sTok != "" || tTok != "" {
+			t.Fatalf("post-success takeback tokens = (s=%q t=%q rb=%v found=%v err=%v)", sTok, tTok, rolledBack, found, err)
+		}
+	})
+
+	t.Run("normal_startup_non_handover_preserves_fail_open_behavior", func(t *testing.T) {
+		store, _ := twoManagerStores(t)
+		t.Setenv(assistantwire.EnvHotHandover, "off")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		start, err := StartMainWriterLeaseSession(ctx, store, store, "mgr-normal", 5*time.Second, 20*time.Millisecond, time.Second, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer start.Session().StopAndRelease()
+
+		gen, err := SettleMainHandoverRestore(ctx, store, store, start.Session(), start,
+			func(context.Context) (int64, error) { return 0, errors.New("corrupt leftover snapshot") },
+			nil, nil,
+		)
+		if err != nil || gen != 0 {
+			t.Fatalf("normal startup restore error should be fail-open: got (%d, %v), want (0, nil)", gen, err)
+		}
+		if !start.Session().Gate().Snapshot().State().IsOpen() {
+			t.Fatalf("normal startup gate = %s, want open", start.Session().Gate().Snapshot().State())
+		}
+	})
+
+	t.Run("run_child_stage_a_takeback_restore_failure_does_not_mark_rolled_back", func(t *testing.T) {
+		parentDB, tbDB := twoManagerStores(t)
+		t.Setenv(assistantwire.EnvHotHandover, "on")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		parentSess, err := StartWriterLeaseSession(ctx, parentDB, "parent-csa-tb", 5*time.Second, 20*time.Millisecond, time.Second, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer parentSess.StopAndRelease()
+
+		var watch writerlease.Watch
+		coord := NewHandoverCoordinator(parentDB, parentSess, &watch, "parent-csa-tb", 5*time.Second).
+			WithTimings(10*time.Millisecond, time.Second, 2*time.Second, 5*time.Second, 30*time.Second, 2*time.Second).
+			WithSnapshotHooks(
+				func(sctx context.Context, succTok, tbTok string) (int64, error) {
+					return watch.Handover().CaptureAndSaveWithTokens(sctx, parentDB, parentSess.Epoch(), "v1", succTok, tbTok, nil)
+				},
+				nil,
+			)
+		prep, err := coord.FreezeAndPrepare(ctx)
+		if err != nil {
+			t.Fatalf("FreezeAndPrepare: %v", err)
+		}
+		parentSess.SetSkipRelease(true)
+
+		var markCalled atomic.Bool
+		errFail := errors.New("restore boom")
+		tbCfg := NewChildStageAConfig(tbDB, "restored-csa-tb", 5*time.Second, time.Second).
+			WithSnapshotHooks(
+				func(rctx context.Context, g int64) (string, string, bool, error) {
+					st, tb, _, _, _, found, rerr := watch.Handover().ReadHandoverTokens(rctx, tbDB, g)
+					return st, tb, found, rerr
+				},
+				func(context.Context) (int64, error) { return 0, errFail },
+				nil,
+				func(context.Context, int64) error { markCalled.Store(true); return nil },
+			)
+		if _, err := RunChildStageA(ctx, prep.Generation(), true, tbCfg); !errors.Is(err, errFail) {
+			t.Fatalf("RunChildStageA(takeBack=true, restore fail) err = %v, want %v", err, errFail)
+		}
+		if markCalled.Load() {
+			t.Fatal("markRolledBack must NOT run when RunChildStageA(takeBack=true) snapshot restore fails")
+		}
+	})
+
+	t.Run("missing_zero_and_previous_gen_mismatch_abort_probation_takeback_and_run_child_stage_a", func(t *testing.T) {
+		parentDB, childDB := twoManagerStores(t)
+		t.Setenv(assistantwire.EnvHotHandover, "on")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		parentSess, err := StartWriterLeaseSession(ctx, parentDB, "parent-mismatch", 5*time.Second, 20*time.Millisecond, time.Second, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer parentSess.StopAndRelease()
+
+		var watch writerlease.Watch
+		// Capture gen 1 first so gen 2 has a valid Previous generation (gen 1).
+		if _, err := watch.Handover().CaptureAndSave(ctx, parentDB, parentSess.Epoch(), "v0", nil); err != nil {
+			t.Fatalf("seed gen 1: %v", err)
+		}
+		coord := NewHandoverCoordinator(parentDB, parentSess, &watch, "parent-mismatch", 5*time.Second).
+			WithTimings(10*time.Millisecond, time.Second, 2*time.Second, 5*time.Second, 30*time.Second, 2*time.Second).
+			WithSnapshotHooks(
+				func(sctx context.Context, succTok, tbTok string) (int64, error) {
+					return watch.Handover().CaptureAndSaveWithTokens(sctx, parentDB, parentSess.Epoch(), "v1", succTok, tbTok, nil)
+				},
+				nil,
+			)
+		prep, err := coord.FreezeAndPrepare(ctx)
+		if err != nil || prep.Generation() != 2 {
+			t.Fatalf("FreezeAndPrepare: prep=%+v err=%v (want gen=2)", prep, err)
+		}
+		parentSess.SetSkipRelease(true)
+
+		// 1. SettleMainHandoverRestore in probation: (0, nil) and (1 != 2, nil) MUST both abort & pause renewal.
+		for _, tc := range []struct {
+			name   string
+			retGen int64
+		}{
+			{"probation_zero_missing", 0},
+			{"probation_previous_gen_mismatch", 1},
+		} {
+			probSess := StartAdoptedWriterLeaseSession(ctx, childDB, &db.ManagerWriterLease{Epoch: 2, Probation: true}, true, 5*time.Second, time.Second, nil, nil)
+			ls := MainLeaseStart{session: probSess, handoverGen: 2, inProbation: true}
+			gotGen, rerr := SettleMainHandoverRestore(ctx, childDB, childDB, probSess, ls,
+				func(context.Context) (int64, error) { return tc.retGen, nil }, nil, nil)
+			if gotGen != 0 || !errors.Is(rerr, ErrHandoverStageAVerifyFailed) || !probSess.Gate().Snapshot().State().IsFenced() || !probSess.RenewPaused().Load() {
+				probSess.StopWithoutRelease()
+				t.Fatalf("%s: gen=%d err=%v gate=%s paused=%v", tc.name, gotGen, rerr, probSess.Gate().Snapshot().State(), probSess.RenewPaused().Load())
+			}
+			probSess.StopWithoutRelease()
+		}
+
+		// 2. SettleMainHandoverRestore in takeback: (0, nil) and (1 != 2, nil) MUST return error & NOT mark rolled_back!
+		for _, tc := range []struct {
+			name   string
+			retGen int64
+		}{
+			{"takeback_zero_missing", 0},
+			{"takeback_previous_gen_mismatch", 1},
+		} {
+			ls := MainLeaseStart{handoverGen: 2, takeBack: true}
+			gotGen, rerr := SettleMainHandoverRestore(ctx, childDB, childDB, nil, ls,
+				func(context.Context) (int64, error) { return tc.retGen, nil }, nil, nil)
+			if gotGen != 0 || rerr == nil {
+				t.Fatalf("%s: gen=%d err=%v, want (0, non-nil)", tc.name, gotGen, rerr)
+			}
+			_, _, _, rolledBack, confirmed, found, err := watch.Handover().ReadHandoverTokens(ctx, parentDB, 2)
+			if err != nil || !found || rolledBack || confirmed {
+				t.Fatalf("%s mutated snapshot: found=%v rb=%v conf=%v err=%v", tc.name, found, rolledBack, confirmed, err)
+			}
+		}
+
+		// 3. RunChildStageA(probation): error chain (%w) preserved AND (0, nil) / (prevGen != handoverGen, nil) abort probation!
+		sentinel := errors.New("sentinel-restore-boom")
+		runFreshHandover := func(t *testing.T, label string) (*db.DB, *db.DB, *writerlease.Watch, int64) {
+			t.Helper()
+			pDB, cDB := twoManagerStores(t)
+			pSess, serr := StartWriterLeaseSession(ctx, pDB, "parent-"+label, 5*time.Second, 20*time.Millisecond, time.Second, nil, nil)
+			if serr != nil {
+				t.Fatalf("%s StartWriterLeaseSession: %v", label, serr)
+			}
+			t.Cleanup(pSess.StopAndRelease)
+			var w writerlease.Watch
+			if _, serr := w.Handover().CaptureAndSave(ctx, pDB, pSess.Epoch(), "v0", nil); serr != nil {
+				t.Fatalf("%s seed gen 1: %v", label, serr)
+			}
+			c := NewHandoverCoordinator(pDB, pSess, &w, "parent-"+label, 5*time.Second).
+				WithTimings(10*time.Millisecond, time.Second, 2*time.Second, 5*time.Second, 30*time.Second, 2*time.Second).
+				WithSnapshotHooks(
+					func(sctx context.Context, succTok, tbTok string) (int64, error) {
+						return w.Handover().CaptureAndSaveWithTokens(sctx, pDB, pSess.Epoch(), "v1", succTok, tbTok, nil)
+					},
+					nil,
+				)
+			pr, perr := c.FreezeAndPrepare(ctx)
+			if perr != nil || pr.Generation() != 2 {
+				t.Fatalf("%s FreezeAndPrepare: pr=%+v err=%v", label, pr, perr)
+			}
+			pSess.SetSkipRelease(true)
+			return pDB, cDB, &w, pr.Generation()
+		}
+		for _, tc := range []struct {
+			name    string
+			retGen  int64
+			retErr  error
+			wantErr error
+		}{
+			{"probation_err_chain", 0, sentinel, sentinel},
+			{"probation_zero_missing", 0, nil, ErrHandoverStageAVerifyFailed},
+			{"probation_previous_gen_mismatch", 1, nil, ErrHandoverStageAVerifyFailed},
+		} {
+			pDB, cDB, w, gen := runFreshHandover(t, tc.name)
+			cfg := NewChildStageAConfig(cDB, "child-"+tc.name, 5*time.Second, time.Second).
+				WithSnapshotHooks(
+					func(rctx context.Context, g int64) (string, string, bool, error) {
+						st, tb, _, _, _, found, rerr := w.Handover().ReadHandoverTokens(rctx, cDB, g)
+						return st, tb, found, rerr
+					},
+					func(context.Context) (int64, error) { return tc.retGen, tc.retErr },
+					nil, nil,
+				)
+			_, rerr := RunChildStageA(ctx, gen, false, cfg)
+			if !errors.Is(rerr, ErrHandoverStageAVerifyFailed) || !errors.Is(rerr, tc.wantErr) {
+				t.Fatalf("RunChildStageA(%s) err = %v, want ErrHandoverStageAVerifyFailed + %v", tc.name, rerr, tc.wantErr)
+			}
+			// Snapshot MUST stay unconfirmed & un-rolled-back so TakeBack can recover!
+			_, _, _, rolledBack, confirmed, found, readErr := w.Handover().ReadHandoverTokens(ctx, pDB, gen)
+			if readErr != nil || !found || rolledBack || confirmed {
+				t.Fatalf("RunChildStageA(%s) mutated snapshot: found=%v rb=%v conf=%v err=%v", tc.name, found, rolledBack, confirmed, readErr)
+			}
+		}
+
+		// 4. ConfirmMainProbation with nil lease MUST fail closed with ErrHandoverNoActiveLease & pause renewal!
+		nilSess := StartAdoptedWriterLeaseSession(ctx, childDB, nil, true, 5*time.Second, time.Second, nil, nil)
+		defer nilSess.StopWithoutRelease()
+		if err := ConfirmMainProbation(ctx, childDB, nilSess, 2, 2, nil, nil, nil, nil, nil); !errors.Is(err, ErrHandoverNoActiveLease) {
+			t.Fatalf("ConfirmMainProbation(nil lease) err = %v, want ErrHandoverNoActiveLease", err)
+		}
+		if !nilSess.Gate().Snapshot().State().IsFenced() || !nilSess.RenewPaused().Load() {
+			t.Fatalf("ConfirmMainProbation(nil lease) did not fence/pause: gate=%s paused=%v",
+				nilSess.Gate().Snapshot().State(), nilSess.RenewPaused().Load())
+		}
+
+		// 5. RunChildStageA(takeBack=true) with (0, nil) and (1 != 2, nil) returns mismatch error & skips markRolledBack!
+		for _, tc := range []struct {
+			name   string
+			retGen int64
+		}{
+			{"takeback_stagea_zero_missing", 0},
+			{"takeback_stagea_previous_gen_mismatch", 1},
+		} {
+			pDB, cDB, w, gen := runFreshHandover(t, tc.name)
+			var markCalled atomic.Bool
+			tbCfg := NewChildStageAConfig(cDB, "tb-"+tc.name, 5*time.Second, time.Second).
+				WithSnapshotHooks(
+					func(rctx context.Context, g int64) (string, string, bool, error) {
+						st, tb, _, _, _, found, rerr := w.Handover().ReadHandoverTokens(rctx, cDB, g)
+						return st, tb, found, rerr
+					},
+					func(context.Context) (int64, error) { return tc.retGen, nil },
+					nil,
+					func(context.Context, int64) error { markCalled.Store(true); return nil },
+				)
+			_, rerr := RunChildStageA(ctx, gen, true, tbCfg)
+			if rerr == nil || !strings.Contains(rerr.Error(), "generation mismatch") {
+				t.Fatalf("RunChildStageA(%s) err = %v, want generation mismatch error", tc.name, rerr)
+			}
+			if markCalled.Load() {
+				t.Fatalf("RunChildStageA(%s) called markRolledBack despite missing/mismatched generation", tc.name)
+			}
+			_, _, _, rolledBack, confirmed, found, readErr := w.Handover().ReadHandoverTokens(ctx, pDB, gen)
+			if readErr != nil || !found || rolledBack || confirmed {
+				t.Fatalf("RunChildStageA(%s) mutated snapshot: found=%v rb=%v conf=%v err=%v", tc.name, found, rolledBack, confirmed, readErr)
+			}
 		}
 	})
 }

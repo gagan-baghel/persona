@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistant/usagelimit"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -72,8 +73,8 @@ func IsSteerTimeout(err error) bool {
 const (
 	RankAnswer = iota
 	RankDecision
-	RankUrgentP0 // opt-in urgent p0 conversation_send (when Settings.UrgentRelay is enabled)
-	RankUrgent   // opt-in urgent conversation_send (when Settings.UrgentRelay is enabled)
+	RankUrgentP0 // urgent p0 conversation_send (preempts normal traffic and ordinary supervision)
+	RankUrgent   // urgent conversation_send (preempts normal traffic and ordinary supervision)
 	RankReport
 	RankHandover
 	RankOther
@@ -106,6 +107,17 @@ func RelayInDoubt(err error) bool {
 	var re *rpc.Error
 	return ReplyInDoubt(err) || errors.Is(err, rpc.ErrClosed) ||
 		errors.As(err, &re) && retryableStartup(re.Code) && callerror.Delivered(err) == "yes"
+}
+
+// CardSessionMissing reports err deterministically proves a routed card's reviewer session is gone
+// (session_not_found, a deleted conversation): cardpolicy.CardSessionMissing for a failed relay send, which first
+// excludes a send in doubt (it may have landed).
+func CardSessionMissing(err error) bool {
+	if err == nil || RelayInDoubt(err) {
+		return false
+	}
+	code, coded := ErrorCode(err)
+	return cardpolicy.CardSessionMissing(code, coded, err.Error())
 }
 
 var relayAuthRequiredRe = lazyre.New(`(?i)\bauth(?:entication)?[ _-]required\b`)
@@ -193,6 +205,8 @@ func SendNotTaken(err error, failure int, code, machineOfflineCode string) bool 
 // RefusedBodyKey returns the i18n key for a permanent relay refusal notification body.
 func RefusedBodyKey(tool, superviseTool, code string, runtimeRefusal bool) string {
 	switch {
+	case code == proto.CodeAgyChannelRequired:
+		return "assistant-conversations.relay_sign_in_changed"
 	case code == proto.CodeOrchestratorOverrideUnsupported:
 		return "rpc-errors.orchestrator_override_unsupported"
 	case code == assistantwire.CodeSupervisionAccount:
@@ -408,17 +422,17 @@ func RelayRankIn(tool, askAnswerTool, noticeTool, handover string, decisionWaiti
 	return RelayRankInWith(tool, askAnswerTool, noticeTool, handover, decisionWaiting, lead, "", false)
 }
 
-// RelayRankInWith computes the queue rank of a relay message, placing opt-in urgent/p0
-// conversation_send messages ahead of ordinary reports and normal conversation traffic when urgentRelay is on.
+// RelayRankInWith computes the queue rank of a relay message. Explicit urgent/p0
+// conversation_send messages use their priority ranks only when urgentRelay is enabled.
 func RelayRankInWith(tool, askAnswerTool, noticeTool, handover string, decisionWaiting, lead bool, priority string, urgentRelay bool) int {
 	switch {
 	case tool == askAnswerTool:
 		return RankAnswer
 	case decisionWaiting:
 		return RankDecision
-	case urgentRelay && tool == "conversation_send" && priority == relaypriority.P0:
+	case urgentRelay && relaypriority.QueueTier(tool, priority) == 0:
 		return RankUrgentP0
-	case urgentRelay && tool == "conversation_send" && priority == relaypriority.Urgent:
+	case urgentRelay && relaypriority.QueueTier(tool, priority) == 1:
 		return RankUrgent
 	case tool == noticeTool:
 		return RankReport
@@ -542,6 +556,15 @@ func NewRelayCandidate(hold time.Duration, stuck, owner, urgentConv bool, rank i
 // PickRelayIndex chooses the next eligible queued message index (-1 when all are held) and
 // the shortest wait duration until a held message becomes eligible.
 func PickRelayIndex(items []RelayCandidate, now time.Time, maxWait time.Duration, urgentRelay bool) (idx int, wait time.Duration) {
+	normalize := func(m RelayCandidate) RelayCandidate {
+		if !urgentRelay {
+			m.urgentConv = false
+			if m.rank == RankUrgentP0 || m.rank == RankUrgent {
+				m.rank = RankOther
+			}
+		}
+		return m
+	}
 	idx = -1
 	stuck := -1
 	for j, m := range items {
@@ -555,35 +578,48 @@ func PickRelayIndex(items []RelayCandidate, now time.Time, maxWait time.Duration
 			stuck = j
 			continue
 		}
+		m = normalize(m)
 		if idx < 0 {
 			idx = j
 			continue
 		}
-		picked := items[idx]
+		picked := normalize(items[idx])
 		if m.owner != picked.owner {
 			if m.owner {
 				idx = j
 			}
 			continue
 		}
-		if urgentRelay {
-			if m.urgentConv != picked.urgentConv {
-				if m.urgentConv {
-					idx = j
-				}
-				continue
+		// Priority overtakes routine work, not a pending owner decision or answer.
+		if min(m.rank, picked.rank) <= RankDecision && m.rank != picked.rank {
+			if m.rank < picked.rank {
+				idx = j
 			}
-			if m.urgentConv && m.rank != picked.rank {
-				if m.rank < picked.rank {
-					idx = j
-				}
-				continue
-			}
+			continue
 		}
+		// Once anything reaches the aging limit, the oldest eligible message goes first.
+		// This keeps a steady stream of urgent work from starving routine reports forever.
 		aged := !m.queuedSince.IsZero() && now.Sub(m.queuedSince) >= maxWait
 		pickedAged := !picked.queuedSince.IsZero() && now.Sub(picked.queuedSince) >= maxWait
-		if aged && (!pickedAged || m.queuedSince.Before(picked.queuedSince)) ||
-			!aged && !pickedAged && m.rank < picked.rank {
+		if aged || pickedAged {
+			if aged && (!pickedAged || m.queuedSince.Before(picked.queuedSince)) {
+				idx = j
+			}
+			continue
+		}
+		if m.urgentConv != picked.urgentConv {
+			if m.urgentConv {
+				idx = j
+			}
+			continue
+		}
+		if m.urgentConv && m.rank != picked.rank {
+			if m.rank < picked.rank {
+				idx = j
+			}
+			continue
+		}
+		if m.rank < picked.rank {
 			idx = j
 		}
 	}
@@ -600,9 +636,9 @@ func PickRelayIndex(items []RelayCandidate, now time.Time, maxWait time.Duration
 func RenderRelayQueueTimeout(
 	lang i18n.Lang, promptLang string, loc *time.Location,
 	to, name, excerpt string, queuedAt time.Time, waited time.Duration,
-	running, starting, ownerTurn, ownerPres, rateLimit, offline bool, pos, total int, attemptWait string,
+	running, starting, ownerTurn, rateLimit, offline bool, pos, total int, attemptWait string,
 ) string {
-	reason := relaypriority.DescribeRelayWait(lang, running, starting, ownerTurn, ownerPres, rateLimit, offline, pos, total)
+	reason := relaypriority.DescribeRelayWait(lang, running, starting, ownerTurn, rateLimit, offline, pos, total)
 	if attemptWait != "" {
 		reason = i18n.T(lang, attemptWait)
 	}

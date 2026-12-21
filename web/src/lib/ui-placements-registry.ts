@@ -367,7 +367,8 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
   ],
   "files.browser-toolbar-and-menu": [
     {
-      ...items("core/files.browser-toolbar", "core/files.tree", "core/files.hidden-files", "core/files.new-folder",
+      ...items("core/files.browser-toolbar", "core/files.tree", "core/files.hidden-files", "core/files.touched-only",
+        "core/files.new-folder",
         "core/files.new-text", "core/files.upload", "core/files.open", "core/files.download", "core/files.rename",
         "core/files.move", "core/files.copy-to", "core/files.copy-path", "core/files.delete"),
       migratedHosts: [
