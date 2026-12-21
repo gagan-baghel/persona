@@ -67,21 +67,43 @@ func TestRapidRolloutPruneOracle(t *testing.T) {
 		}
 
 		// Delete a random subset, then relist older days.
-		alive := 0
 		for _, r := range rows {
 			if rapid.Bool().Draw(rt, "delete") {
 				if err := os.Remove(r.path); err != nil {
 					t.Fatal(err)
 				}
-			} else {
-				alive++
 			}
 		}
 		cache.Expire(true)
 		cache.List(home)
 
+		// Independent disk oracle: the surviving path set is what the filesystem
+		// currently holds, re-stat'ed rather than taken from the delete choices.
+		aliveSet := map[string]bool{}
+		for _, r := range rows {
+			if _, err := os.Stat(r.path); err == nil {
+				aliveSet[r.path] = true
+			}
+		}
+		alive := len(aliveSet)
 		if got := cache.MetaCount(); got > alive {
 			t.Fatalf("meta count %d exceeds alive files %d after prune", got, alive)
+		}
+
+		// The central retention invariant: every key left in the meta map must
+		// name a file that is still on disk. A count-only check cannot catch a
+		// single stale entry (for example the only deleted recent rollout while
+		// several never-read older files survive), so verify each retained key.
+		cache.metaMu.RLock()
+		retained := make([]string, 0, len(cache.metas))
+		for path := range cache.metas {
+			retained = append(retained, path)
+		}
+		cache.metaMu.RUnlock()
+		for _, path := range retained {
+			if !aliveSet[path] {
+				t.Fatalf("retained meta key %q is not an alive disk path (alive=%d, metas=%d)", path, alive, len(retained))
+			}
 		}
 	})
 }

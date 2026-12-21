@@ -1,9 +1,13 @@
+//go:build windows
+
 package codexdesktop
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -16,9 +20,21 @@ import (
 // replaced by the node-free Driver with no Host collaborators and no bus/CLI
 // seam; the refusal code, delivered=none data, localized message and empty hold
 // queue assertions are retained verbatim in intent.
+//
+// It is Windows-only because the send probe dials the process-wide Codex named
+// pipe (CodexPipeName, declared in codex_desktop_windows.go); on Unix the bus
+// is a socket under the temp home, which cannot exist. The global pipe is
+// redirected to a name nobody serves so a developer machine running the Codex
+// App can never be reached.
 func TestSendCodexDesktopUnavailableNeverHoldsSilently(t *testing.T) {
-	// No follower bus socket and no native queue CLI: the probe must fail and
-	// the driver must refuse instead of retaining the message as held.
+	// Point the Windows Codex bus at a pipe no App or test serves. The send
+	// probe dials CodexPipeName() directly, so the probe must fail and the
+	// driver must refuse instead of retaining the message as held.
+	oldPipeName := CodexPipeName
+	nonexistentPipe := fmt.Sprintf(`\\.\pipe\persona-test-nonexistent-unavailable-%d`, os.Getpid())
+	CodexPipeName = func() string { return nonexistentPipe }
+	t.Cleanup(func() { CodexPipeName = oldPipeName })
+
 	oldCLI := CodexDesktopQueueCLI
 	CodexDesktopQueueCLI = func(string) string { return "" }
 	t.Cleanup(func() { CodexDesktopQueueCLI = oldCLI })
