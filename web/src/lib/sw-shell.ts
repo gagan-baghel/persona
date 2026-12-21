@@ -103,7 +103,18 @@ export async function keepCompleteShell(
     }),
   );
   if (complete) await shellCache.put("/", res);
-  await trimAssetCache(assetCache, limit, complete ? new Set(urls) : undefined);
+  let keep: ReadonlySet<string> | undefined;
+  if (complete) {
+    keep = new Set(urls);
+  } else {
+    try {
+      const saved = await shellCache.match("/", { ignoreVary: true });
+      if (saved) keep = new Set(extractAssets(await saved.clone().text()));
+    } catch {
+      // trim without protection if the kept shell cannot be read
+    }
+  }
+  await trimAssetCache(assetCache, limit, keep);
   return complete;
 }
 
