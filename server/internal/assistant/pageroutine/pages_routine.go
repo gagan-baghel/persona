@@ -686,12 +686,14 @@ func (c *Component) pageRoutineCallerOf(ctx context.Context, machine, session, i
 	if !found || cur.PageID != routinePage {
 		return deny("routine_unbound", errors.New("no_grant: this routine is no longer bound to this page"))
 	}
-	runMachine, runSession, runID, startedAt, hasRun := schedule.LatestPageRoutineRun(runs, sending[cur.ID], cur, c.host.SameMachine)
+	runMachine, runSession, runID, startedAt, hasRun := schedule.LatestPageRoutineRun(runs, sending[cur.ID] && !hasPending, cur, c.host.SameMachine)
 	now := time.Now()
 	durableCurrent := hasRun && runSession == session && (runMachine == "" || c.host.SameMachine(runMachine, machine)) &&
 		!startedAt.IsZero() && now.Sub(startedAt) <= pageRoutineRunWindow
 	newestPending := c.newestPending(id)
-	if hasPending && pending.RunID() != "" && runID != "" && pending.RunID() != runID {
+	if hasPending && hasRun && !startedAt.IsZero() &&
+		((!startedAt.Before(pending.StartedAt()) && pending.RunID() != "" && runID != "" && pending.RunID() != runID) ||
+			(startedAt.After(pending.StartedAt()) && !durableCurrent)) {
 		return deny("not_current_run", errors.New("not_current_run: only the routine's latest run within 2 hours of starting may update this page"))
 	}
 	if hasPending && newestPending != nil && newestPending.ID() == pending.ID() && durableCurrent && !startedAt.Before(pending.StartedAt()) &&

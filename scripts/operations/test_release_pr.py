@@ -77,7 +77,7 @@ class ReleasePRTests(unittest.TestCase):
             root = Path(directory)
             artifacts = root / "artifacts"
             artifacts.mkdir()
-            (artifacts / "latest.json").write_text('{"version":"0.9.1-beta.3"}')
+            (artifacts / "latest.json").write_text('{"version":"0.9.1-beta.3"}', encoding="utf-8")
             (artifacts / "Persona-test.apk").write_bytes(b"signed fixture")
             plan = root / "release.json"
             release.write_plan(plan, "nwverse/persona", "beta", "0.9.1-beta.3", COMMIT, 12, COMMIT, build=202611191200)
@@ -124,9 +124,9 @@ class ReleasePRTests(unittest.TestCase):
                 else:
                     manifest[group].setdefault("persona-node", {})["windows-amd64"] = entry
                 (downloads / name).write_bytes(packed)
-            (downloads / "latest.json").write_text(json.dumps(manifest))
+            (downloads / "latest.json").write_text(json.dumps(manifest), encoding="utf-8")
             for name in ("install.sh", "VERSION", "SHA256SUMS"):
-                (downloads / name).write_text(name)
+                (downloads / name).write_text(name, encoding="utf-8")
             for name in ("install.sh", "VERSION", "SHA256SUMS", "latest.json"):
                 path = downloads / name
                 content = path.read_bytes()
@@ -149,7 +149,7 @@ class ReleasePRTests(unittest.TestCase):
             android = root / "android"
             android.mkdir()
             (android / "Persona-test.apk").write_bytes(b"signed fixture")
-            (android / "android.json").write_text('{"version":"0.9.1-beta.3"}')
+            (android / "android.json").write_text('{"version":"0.9.1-beta.3"}', encoding="utf-8")
             data = release.verify_artifacts(plan_path, "nwverse/persona", "beta", COMMIT, (android,))
             self.assertEqual(len(data["artifacts"]), 9)
             self.assertIn("android.json", {item["name"] for item in data["artifacts"]})
@@ -162,10 +162,10 @@ class ReleasePRTests(unittest.TestCase):
                 target.write_bytes(Path(item["path"]).read_bytes())
             count = len(data["artifacts"])
             self.assertEqual(len(release.verify_artifacts(plan_path, "nwverse/persona", "beta", COMMIT, (repeated,))["artifacts"]), count)
-            (repeated / "install.sh").write_text("different bytes")
+            (repeated / "install.sh").write_text("different bytes", encoding="utf-8")
             with self.assertRaises(release.ReleaseError):
                 release.verify_artifacts(plan_path, "nwverse/persona", "beta", COMMIT, (repeated,))
-            (repeated / "install.sh").write_text("install.sh")
+            (repeated / "install.sh").write_text("install.sh", encoding="utf-8")
             self.assertEqual(len(release.verify_artifacts(plan_path, "nwverse/persona", "beta", COMMIT, (repeated,))["artifacts"]), count)
             (downloads / "personad-linux-amd64.gz").write_bytes(b"changed")
             with self.assertRaises(release.ReleaseError):
@@ -321,10 +321,10 @@ class ReleasePRTests(unittest.TestCase):
             subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
 
             def commit(name):
-                (repo / "f.txt").write_text(name + "\n")
+                (repo / "f.txt").write_text(name + "\n", encoding="utf-8")
                 subprocess.run(["git", "add", "f.txt"], cwd=repo, check=True)
                 subprocess.run(["git", "commit", "-m", name], cwd=repo, env=env, check=True, capture_output=True)
-                return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+                return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True, encoding="utf-8").strip()
 
             green = commit("green")
             merge = commit("merge")
@@ -343,7 +343,7 @@ class ReleasePRTests(unittest.TestCase):
                 "commit": green,
                 "ci_run_id": 123456,
                 "channel": "beta",
-            }))
+            }), encoding="utf-8")
             self.assertEqual(
                 release.resolve_target_commit(plan_dir, "0.9.1-beta.3", "beta", merge, cwd=repo),
                 green,
@@ -355,7 +355,7 @@ class ReleasePRTests(unittest.TestCase):
                 "commit": merge,
                 "ci_run_id": 123456,
                 "channel": "beta",
-            }))
+            }), encoding="utf-8")
             with self.assertRaises(release.ReleaseError):
                 release.resolve_target_commit(plan_dir, "0.9.1-beta.3", "beta", green, cwd=repo)
 
@@ -367,7 +367,7 @@ class ReleasePRTests(unittest.TestCase):
                 {"version": "0.9.1-beta.3", "commit": green, "channel": "beta", "ci_run_id": 0},
                 {"version": "0.9.1-beta.3", "commit": green, "channel": "beta", "ci_run_id": "123"},
             ):
-                descriptor.write_text(json.dumps(bad))
+                descriptor.write_text(json.dumps(bad), encoding="utf-8")
                 with self.subTest(bad=bad), self.assertRaises(release.ReleaseError):
                     release.resolve_target_commit(plan_dir, "0.9.1-beta.3", "beta", merge, cwd=repo)
 
@@ -384,7 +384,7 @@ class ReleasePRTests(unittest.TestCase):
                 "--build", "202612151000", "--out", str(output), "--commit"]
         for target, wrong in ((OTHER, COMMIT), (COMMIT, OTHER)):
             if target == COMMIT:
-                descriptor.write_text(json.dumps(dict(version="0.9.2-beta.1", channel="beta", commit=target)))
+                descriptor.write_text(json.dumps(dict(version="0.9.2-beta.1", channel="beta", commit=target)), encoding="utf-8")
             with self.subTest(target=target), patch.object(release, "snapshot", return_value=b"policy") as snapshot:
                 with self.assertRaises(release.ReleaseError):
                     release.main(args + [wrong])
@@ -408,7 +408,7 @@ class ReleasePRTests(unittest.TestCase):
             invalid_roles = [json.dumps(dict(version="0.9.2", channel="release", commit=OTHER, bridge=value))
                              for value in ("", None, "auto", "unknown")]
             for raw in ("", "null", "[]", "{", *invalid_roles):
-                path.write_text(raw)
+                path.write_text(raw, encoding="utf-8")
                 with self.subTest(raw=raw), self.assertRaises(ValueError):
                     release.resolve_target_commit(*args)
             with patch.object(Path, "lstat", side_effect=PermissionError), self.assertRaises(PermissionError):
@@ -419,7 +419,7 @@ class ReleasePRTests(unittest.TestCase):
             root = Path(directory)
             artifacts = root / "artifacts"
             artifacts.mkdir()
-            (artifacts / "latest.json").write_text('{"version":"0.9.1-beta.3"}')
+            (artifacts / "latest.json").write_text('{"version":"0.9.1-beta.3"}', encoding="utf-8")
             plan = root / "plan.json"
             release.write_plan(plan, "nwverse/persona", "beta", "0.9.1-beta.3", COMMIT, 12, OTHER, build=202611191200)
             # Without merge_commit, mismatch fails closed (backward-compatible default).
@@ -504,6 +504,144 @@ class ReleasePRTests(unittest.TestCase):
         with self.assertRaisesRegex(release.ReleaseError, "multiple"):
             release.find_release_pr("nwverse/persona", "v0.9.2", COMMIT, runner=runner)
 
+    def test_dispatch_version_derives_channel_from_bare_semver(self):
+        self.assertEqual(release.dispatch_version("1.2.3"), ("1.2.3", "release"))
+        self.assertEqual(release.dispatch_version("0.10.1-beta.2"), ("0.10.1-beta.2", "beta"))
+        for version in ("v1.2.3", "1.2", "1.2.3.4", "1.2.3-beta.0", "1.2.3-beta",
+                        "1.2.3-rc.1", "01.2.3", "1.02.3", "1.2.03", "", None):
+            with self.subTest(version=version), self.assertRaises(release.ReleaseError):
+                release.dispatch_version(version)
+
+    def test_dispatch_plan_without_descriptor_reuses_publication_plan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "plan.json"
+            with patch.object(release, "publication_plan", wraps=release.publication_plan) as publish, \
+                    patch.object(release, "snapshot", return_value=b"policy"), \
+                    patch.object(release, "stable_baseline", return_value=("v1.1.0", OTHER, b"previous")):
+                plan = release.dispatch_plan(out, "example/project", "1.2.3", COMMIT, 202612151001, root)
+                # The dispatch has no PR and no separate merge result: publication_plan receives pr=0 and
+                # commit as both merge and head, so the exact dispatch source is bound everywhere.
+                publish.assert_called_once_with(
+                    out, "example/project",
+                    {"version": "1.2.3", "channel": "release", "commit": COMMIT, "bridge": "none"},
+                    202612151001, 0, COMMIT, COMMIT, "gh")
+                self.assertEqual(plan["channel"], "release")
+                self.assertEqual(plan["tag"], "v1.2.3")
+                self.assertEqual(plan["bridge"], "none")
+                self.assertEqual(plan["commit"], COMMIT)
+            with patch.object(release, "publication_plan", wraps=release.publication_plan) as publish, \
+                    patch.object(release, "snapshot", return_value=b"policy"):
+                plan = release.dispatch_plan(out, "example/project", "1.2.3-beta.2", COMMIT, 202612151001,
+                                             root, bridge="none")
+                publish.assert_called_once()
+                self.assertEqual(publish.call_args.args[2]["channel"], "beta")
+                self.assertEqual(plan["channel"], "beta")
+
+    def test_dispatch_plan_reads_descriptor_and_rejects_conflicts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            descriptors = root / ".github" / "release-prs"
+            descriptors.mkdir(parents=True)
+            out = root / "plan.json"
+            descriptor = {"version": "1.2.3", "channel": "release", "commit": COMMIT,
+                          "bridge": "self", "notes": "User changelog"}
+            (descriptors / "1.2.3.json").write_text(json.dumps(descriptor))
+            with patch.object(release, "snapshot", return_value=b"policy"), \
+                    patch.object(release, "stable_baseline", return_value=("v1.1.0", OTHER, b"previous")):
+                plan = release.dispatch_plan(out, "example/project", "1.2.3", COMMIT, 202612151001, root)
+                self.assertEqual(plan["bridge"], "self")
+                self.assertEqual(plan["changelog"], "User changelog")
+                # An explicit matching role is accepted.
+                release.dispatch_plan(out, "example/project", "1.2.3", COMMIT, 202612151001,
+                                       root, bridge="self")
+                for bridge in ("none", "required"):
+                    with self.subTest(bridge=bridge), self.assertRaisesRegex(release.ReleaseError, "conflicts"):
+                        release.dispatch_plan(out, "example/project", "1.2.3", COMMIT, 202612151001,
+                                              root, bridge=bridge)
+            # A descriptor pinning another commit or disagreeing on version/channel is refused.
+            (descriptors / "1.2.3.json").write_text(json.dumps({**descriptor, "commit": OTHER}))
+            with self.assertRaisesRegex(release.ReleaseError, "commit"):
+                release.dispatch_plan(out, "example/project", "1.2.3", COMMIT, 202612151001, root)
+            (descriptors / "1.2.3.json").write_text(json.dumps({**descriptor, "version": "1.2.4"}))
+            with self.assertRaises(release.ReleaseError):
+                release.dispatch_plan(out, "example/project", "1.2.3", COMMIT, 202612151001, root)
+            (descriptors / "1.2.3.json").write_text(json.dumps({**descriptor, "channel": "beta"}))
+            with self.assertRaises(release.ReleaseError):
+                release.dispatch_plan(out, "example/project", "1.2.3", COMMIT, 202612151001, root)
+            # A malformed descriptor is never treated as absent.
+            (descriptors / "1.2.3.json").write_text("{not json")
+            with self.assertRaises(ValueError):
+                release.dispatch_plan(out, "example/project", "1.2.3", COMMIT, 202612151001, root)
+
+    def test_dispatch_plan_auto_adopts_descriptor_or_falls_back_to_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            descriptors = root / ".github" / "release-prs"
+            descriptors.mkdir(parents=True)
+            out = root / "plan.json"
+            # No descriptor: auto behaves like "not supplied" and falls back to none.
+            with patch.object(release, "publication_plan", wraps=release.publication_plan) as publish, \
+                    patch.object(release, "snapshot", return_value=b"policy"), \
+                    patch.object(release, "stable_baseline", return_value=("v1.1.0", OTHER, b"previous")):
+                plan = release.dispatch_plan(out, "example/project", "1.2.3", COMMIT, 202612151001,
+                                             root, bridge="auto")
+                self.assertEqual(plan["bridge"], "none")
+                self.assertEqual(publish.call_args.args[2]["bridge"], "none")
+            # A self/required descriptor is adopted by auto without a conflict, the default
+            # workflow path must stay reachable for descriptor-backed dispatches (#32401 rework).
+            for role in ("self", "required"):
+                (descriptors / "1.2.3.json").write_text(json.dumps(
+                    {"version": "1.2.3", "channel": "release", "commit": COMMIT, "bridge": role}))
+                with patch.object(release, "publication_plan", wraps=release.publication_plan), \
+                        patch.object(release, "snapshot", return_value=b"policy"), \
+                        patch.object(release, "stable_baseline", return_value=("v1.1.0", OTHER, b"previous")):
+                    plan = release.dispatch_plan(out, "example/project", "1.2.3", COMMIT, 202612151001,
+                                                 root, bridge="auto")
+                    self.assertEqual(plan["bridge"], role)
+                # An explicit role still conflicts fail-closed with the descriptor.
+                with self.assertRaisesRegex(release.ReleaseError, "conflicts"):
+                    release.dispatch_plan(out, "example/project", "1.2.3", COMMIT, 202612151001,
+                                          root, bridge="none")
+
+    def test_dispatch_plan_rejects_invalid_bridge_roles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "plan.json"
+            for bridge in ("bogus", "REQUIRED", "manual"):
+                with self.subTest(bridge=bridge), self.assertRaises(release.ReleaseError):
+                    release.dispatch_plan(out, "example/project", "1.2.3", COMMIT, 202612151001,
+                                          root, bridge=bridge)
+            # An empty role and auto mean "not supplied"; both fall back to none without a descriptor.
+            for bridge in ("", "auto"):
+                with self.subTest(bridge=bridge), patch.object(
+                        release, "publication_plan", wraps=release.publication_plan), \
+                        patch.object(release, "snapshot", return_value=b"policy"), \
+                        patch.object(release, "stable_baseline", return_value=("v1.1.0", OTHER, b"previous")):
+                    plan = release.dispatch_plan(out, "example/project", "1.2.3", COMMIT, 202612151001,
+                                                  root, bridge=bridge)
+                    self.assertEqual(plan["bridge"], "none")
+            # self is a stable-only role.
+            with self.assertRaises(release.ReleaseError):
+                release.dispatch_plan(out, "example/project", "1.2.3-beta.2", COMMIT, 202612151001,
+                                       root, bridge="self")
+
+    def test_dispatch_plan_cli_subcommand_derives_channel_without_global_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "plan.json"
+            args = ["--repository", "example/project", "dispatch-plan", "--version", "1.2.3-beta.2",
+                    "--commit", COMMIT, "--build", "202612151001", "--root", str(root),
+                    "--out", str(out)]
+            with patch.object(release, "publication_plan", return_value={"tag": "v1.2.3-beta.2"}) as plan:
+                release.main(args)
+                descriptor = plan.call_args.args[2]
+                self.assertEqual((descriptor["version"], descriptor["channel"]),
+                                 ("1.2.3-beta.2", "beta"))
+            # Every other command still requires the global channel.
+            with self.assertRaises(SystemExit):
+                release.main(["--repository", "example/project", "next-version", "--version", "1.2.3"])
+
     def test_policy_is_pinned_to_the_actual_stable_release_and_the_target(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "plan.json"
@@ -532,7 +670,7 @@ class ReleasePRTests(unittest.TestCase):
             path, state = root / "plan.json", root / "resume.json"
             owner = root / ".github/release-prs/1.2.0.json"
             owner.parent.mkdir(parents=True)
-            owner.write_text(json.dumps(dict(version="1.2.0", channel="release", bridge="self", notes="Changes")))
+            owner.write_text(json.dumps(dict(version="1.2.0", channel="release", bridge="self", notes="Changes")), encoding="utf-8")
             manifest = json.dumps(dict(commit=COMMIT, build=202612151000, version="1.2.0", channel="release",
                                        notes="Instructions\n\n升级说明\n\nChanges")).encode()  # i18n-ignore
             args = ("example/project", "v1.2.0")
@@ -651,7 +789,7 @@ class ReleasePRTests(unittest.TestCase):
             build_manifest(signed_raw)
             manifest_path = downloads / "latest.json"
             signed = manifest_path.read_bytes()
-            manifest_path.write_text(json.dumps(dict(json.loads(signed), notes="Changes")))
+            manifest_path.write_text(json.dumps(dict(json.loads(signed), notes="Changes")), encoding="utf-8")
             with self.assertRaisesRegex(release.ReleaseError, "changed the verified release notes"):
                 release.rebind_signed_darwin(plan_path, downloads, "nwverse/persona", "release", COMMIT, OTHER)
             manifest_path.write_bytes(signed)

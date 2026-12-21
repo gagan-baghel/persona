@@ -60,7 +60,9 @@ type Client struct {
 
 	nextID atomic.Int64
 
-	writeMu sync.Mutex
+	writeMu     sync.Mutex
+	trCloseOnce sync.Once
+	trCloseErr  error
 
 	mu       sync.Mutex
 	closed   bool
@@ -116,10 +118,18 @@ func (c *Client) Run() error {
 	}
 }
 
-// Close closes the transport and fails pending calls.
+// Close closes the transport once, fails pending calls, and returns the
+// transport's close error.
 func (c *Client) Close() error {
 	c.close(ErrClosed)
-	return c.tr.Close()
+	return c.closeTransport()
+}
+
+func (c *Client) closeTransport() error {
+	c.trCloseOnce.Do(func() {
+		c.trCloseErr = c.tr.Close()
+	})
+	return c.trCloseErr
 }
 
 // Done is closed when the client has shut down.
@@ -203,7 +213,12 @@ func (c *Client) handleServerRequest(req *ServerRequest) {
 			_ = c.sendError(req.ID, CodeInternalError, fmt.Sprintf("appserver: encode approval result: %v", mErr))
 			return
 		}
-		_ = c.sendRawResult(req.ID, raw)
+		if sErr := c.sendRawResult(req.ID, raw); sErr != nil {
+			var tooLarge frameTooLargeError
+			if errors.As(sErr, &tooLarge) {
+				_ = c.sendError(req.ID, CodeInternalError, sErr.Error())
+			}
+		}
 	}()
 }
 
@@ -223,6 +238,9 @@ func (c *Client) Call(ctx context.Context, method string, params any, resultOut 
 	if err != nil {
 		return err
 	}
+	if err := c.checkFrameSize(line); err != nil {
+		return err
+	}
 	ch := make(chan callResult, 1)
 	key := id.String()
 
@@ -238,6 +256,10 @@ func (c *Client) Call(ctx context.Context, method string, params any, resultOut 
 		c.mu.Lock()
 		delete(c.pending, key)
 		c.mu.Unlock()
+		var tooLarge frameTooLargeError
+		if errors.As(err, &tooLarge) {
+			return err
+		}
 		c.close(err)
 		return ErrClosed
 	}
@@ -297,16 +319,36 @@ func (c *Client) sendError(id ID, code int, message string) error {
 	return c.writeLine(line)
 }
 
+func (c *Client) checkFrameSize(line []byte) error {
+	if c.maxFrame > 0 && len(line) > c.maxFrame {
+		return frameTooLargeError{limit: c.maxFrame}
+	}
+	return nil
+}
+
 func (c *Client) writeLine(line []byte) error {
+	if err := c.checkFrameSize(line); err != nil {
+		return err
+	}
 	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
 	c.mu.Lock()
 	closed := c.closed
 	c.mu.Unlock()
 	if closed {
+		c.writeMu.Unlock()
 		return ErrClosed
 	}
-	return c.tr.WriteFrame(line)
+	err := c.tr.WriteFrame(line)
+	c.writeMu.Unlock()
+	if err != nil {
+		var tooLarge frameTooLargeError
+		if errors.As(err, &tooLarge) {
+			return err
+		}
+		c.close(err)
+		return ErrClosed
+	}
+	return nil
 }
 
 func (c *Client) close(cause error) {
@@ -325,7 +367,7 @@ func (c *Client) close(cause error) {
 	c.mu.Unlock()
 
 	c.cancel()
-	_ = c.tr.Close()
+	_ = c.closeTransport()
 	for _, ch := range pending {
 		select {
 		case ch <- callResult{err: ErrClosed}:

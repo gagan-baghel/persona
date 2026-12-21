@@ -599,6 +599,7 @@ export function createManagedAgentsRuntime(o = {}) {
     let metas = []
     let complete = true
     let listed = false
+    let transientFailure = false
     if (p.listEnabled && !pr.listUnsupported) {
       try {
         const res = await pr.client.listAllSessions()
@@ -612,6 +613,7 @@ export function createManagedAgentsRuntime(o = {}) {
           pr.listUnsupported = true
           warnOnce(`list:${p.id}`, `${p.id}: the server has no session list at ${p.prefix}${p.listPath}; history lists only the sessions in "sessions" and those started from Persona`)
         } else {
+          transientFailure = true
           warnOnce(`histlist:${p.id}:${err.code}`, `${p.id}: listing history sessions: ${err.message}`)
         }
         complete = false
@@ -639,6 +641,7 @@ export function createManagedAgentsRuntime(o = {}) {
         if (stopped || profiles.get(p.id) !== pr) return
         warnOnce(`histget:${p.id}:${id}:${err.code}`, `${p.id}: history session ${id}: ${err.message}`)
         if (err instanceof ApiError && err.status === 404) return
+        transientFailure = true
         complete = false
         const had = pr.rows.get(id)
         if (had && !known.has(had.id)) {
@@ -649,7 +652,8 @@ export function createManagedAgentsRuntime(o = {}) {
     }))
     if (stopped || profiles.get(p.id) !== pr) return null
     const entry = { at: Date.now(), metas, complete }
-    historyCatalogs.set(p.id, entry)
+    if (transientFailure) historyCatalogs.delete(p.id)
+    else historyCatalogs.set(p.id, entry)
     return entry
   }
 

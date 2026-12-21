@@ -230,10 +230,20 @@ func (d *Driver) handleSend(ctx context.Context, req runtimesdk.SendRequest) (ru
 	threadID := d.identity.ResolveThread(sid)
 
 	st := d.resolveState(sid)
-	if st == nil {
-		// A send may target a discovered on-disk session: attach it lazily via
-		// resume so the message continues the Codex thread. Persona taking the
-		// session over marks it owned for started_by_persona.
+	var owned bool
+	if st != nil {
+		d.mu.Lock()
+		owned = st.owned
+		if st.AppThread != "" {
+			threadID = st.AppThread
+		}
+		d.mu.Unlock()
+	}
+	if st == nil || !owned {
+		// A send may target a discovered on-disk session (including one whose
+		// unowned sessionState was created by tailDisk or handleModes) or a
+		// persisted session after a driver restart: attach it lazily via resume
+		// so the message continues the thread, and mark Persona ownership.
 		app, err := d.ensureApp(ctx)
 		if err != nil {
 			return runtimesdk.SendResult{}, err
@@ -244,19 +254,19 @@ func (d *Driver) handleSend(ctx context.Context, req runtimesdk.SendRequest) (ru
 				"session not resumable: "+err.Error(), nil)
 		}
 		threadID = res.Thread.ID
-		d.identity.Bind(sid, threadID, true, ownedAdopted)
-		st = d.stateFor(sid)
+		nodeSID := sid
+		if st != nil && st.ID != "" {
+			nodeSID = st.ID
+		}
+		d.identity.Bind(nodeSID, threadID, true, ownedAdopted)
+		if st == nil {
+			st = d.stateFor(sid)
+		}
 		d.mu.Lock()
 		st.AppThread = threadID
 		st.owned = true
 		d.mu.Unlock()
 		_ = d.seedStateFromDisk(st, threadID)
-	} else {
-		d.mu.Lock()
-		if st.AppThread != "" {
-			threadID = st.AppThread
-		}
-		d.mu.Unlock()
 	}
 
 	if err := d.startTurn(ctx, sid, threadID, turnOptions{

@@ -83,10 +83,13 @@ export function cursorHerdrCoreTerminal(socketPath) {
     }
   }
 
-  async function get(address, signal) {
+  async function get(address, signal, { allowGone = false } = {}) {
     try {
       return await call('terminal.get', { terminal: address }, undefined, signal)
-    } catch {
+    } catch (error) {
+      if (allowGone && (error?.data?.kind === 'not_found' || error?.data?.kind === 'finished')) {
+        return null
+      }
       throw refused('Persona could not recheck the Cursor terminal', 'cursor_terminal_unavailable')
     }
   }
@@ -164,7 +167,7 @@ export function cursorHerdrCoreTerminal(socketPath) {
         .map(async ([id, candidates]) => {
           const verified = []
           for (const { terminal, nativeId } of candidates) {
-            const current = await get(terminal.address)
+            const current = await get(terminal.address, undefined, { allowGone: true })
             if (current?.address === terminal.address && current.created_ms === terminal.created_ms &&
                 boundTo(current, nativeId)) {
               verified.push({ current, nativeId })
@@ -188,7 +191,7 @@ export function cursorHerdrCoreTerminal(socketPath) {
       })
       if (!matches.length) return undefined
       const checked = await Promise.all(matches.map(async ({ address, created_ms: createdMs }) => {
-        const current = await get(address)
+        const current = await get(address, undefined, { allowGone: true })
         return current?.address === address && current.created_ms === createdMs && boundTo(current, nativeId)
           ? { address, nativeId, createdMs, pid: current.foreground.pid }
           : null

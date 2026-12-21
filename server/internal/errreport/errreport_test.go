@@ -973,3 +973,99 @@ func TestStderrFollowsOsStderr(t *testing.T) {
 		t.Errorf("os.Stderr got %q", got)
 	}
 }
+
+func TestScrubIPv6EmbeddedIPv4AndLeadingDoubleColon(t *testing.T) {
+	s := NewScrubber()
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "nat64_bracketed_with_port",
+			in:   "dial tcp [64:ff9b::198.51.100.20]:443: i/o timeout",
+			want: "dial tcp <ip>:443: i/o timeout",
+		},
+		{
+			name: "nat64_unbracketed",
+			in:   "dial tcp 64:ff9b::198.51.100.20: i/o timeout",
+			want: "dial tcp <ip>: i/o timeout",
+		},
+		{
+			name: "compressed_ipv4_embedded_bracketed",
+			in:   "connect [2001:db8::192.0.2.5]:8443 failed",
+			want: "connect <ip>:8443 failed",
+		},
+		{
+			name: "full_six_group_ipv4_embedded",
+			in:   "peer 2001:db8:0:0:0:ffff:198.51.100.20 refused",
+			want: "peer <ip> refused",
+		},
+		{
+			name: "ipv4_translated_leading_double_colon",
+			in:   "dial [::ffff:0:198.51.100.20]:443 failed",
+			want: "dial <ip>:443 failed",
+		},
+		{
+			name: "ipv4_compatible_leading_double_colon",
+			in:   "peer ::198.51.100.20 refused",
+			want: "peer <ip> refused",
+		},
+		{
+			name: "leading_double_colon_bracketed_with_port",
+			in:   "dial tcp [::2001:db8:1]:443: connection refused",
+			want: "dial tcp <ip>:443: connection refused",
+		},
+		{
+			name: "leading_double_colon_unbracketed",
+			in:   "peer ::2001:db8:1 refused",
+			want: "peer <ip> refused",
+		},
+		{
+			name: "unspecified_bracketed_with_port",
+			in:   "listen tcp [::]:5180: address already in use",
+			want: "listen tcp <ip>:5180: address already in use",
+		},
+		{
+			name: "loopback_unbracketed",
+			in:   "dial tcp ::1: connection refused and peer=::1 failed",
+			want: "dial tcp <ip>: connection refused and peer=<ip> failed",
+		},
+		{
+			name: "cpp_and_rust_scopes_untouched",
+			in:   "std::bad_alloc in foo::dead:beef and foo::1 via ::std::io ::cafe at 12:30:45",
+			want: "std::bad_alloc in foo::dead:beef and foo::1 via ::std::io ::cafe at 12:30:45",
+		},
+		{
+			name: "surrounding_brackets_preserved",
+			in:   "[note 2001:db8::1]",
+			want: "[note <ip>]",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := s.Text(tc.in); got != tc.want {
+				t.Errorf("Text(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestScrubHostnameFirstLabelGenericAndRuneMinimum(t *testing.T) {
+	s := NewScrubber("iPhone.local", "iPad.lan", "\u2603.local", "åä.local", "åäö.local")
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"crash on iPhone and iPad", "crash on iPhone and iPad"},
+		{"peer iPhone.local and iPad.lan", "peer <machine> and <machine>"},
+		{"\u2603 and åä stayed", "\u2603 and åä stayed"},
+		{"host \u2603.local and åä.local", "host <machine> and <machine>"},
+		{"host åäö.local and åäö", "host <machine> and <machine>"},
+	}
+	for _, tc := range cases {
+		if got := s.Text(tc.in); got != tc.want {
+			t.Errorf("Text(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

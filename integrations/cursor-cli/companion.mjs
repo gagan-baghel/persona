@@ -110,8 +110,9 @@ export function createCursorRuntime({
             rt.append(id, { toSeq: now.toSeq, history: now.history })
           }
         } catch (err) {
-          if (err.code === 'not_found' || err.code === 'ENOENT') watched.delete(id)
-          else log(`Cursor CLI snapshot: ${err.code ?? err.name}`)
+          if (err.code !== 'not_found' && err.code !== 'ENOENT') {
+            log(`Cursor CLI snapshot: ${err.code ?? err.name}`)
+          }
         }
       }
     } catch (err) {

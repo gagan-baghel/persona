@@ -46,8 +46,12 @@ var claudeTaskRowRe = lazyre.New(`(?m)^\s*[◐◓◑◒]\s+(.+?)\s*$`)
 // ("✻ Brewed for 4s · done 2:14 AM").
 var ClaudeSpinnerRunning = lazyre.New(`(?m)^\s*[·✢✳✶✻✽*]\s+\S[^\n]*…`)
 
+// maxClaudeBackgroundTasks bounds the task list returned by ClaudeBackgroundTasks so
+// large or overflowing numbers in captured terminal text cannot panic or exhaust memory.
+const maxClaudeBackgroundTasks = 64
+
 // ClaudeBackgroundTasks reads the running background work off a plain screen,
-// nil when the screen shows no mode line.
+// empty when the screen shows no mode line.
 func ClaudeBackgroundTasks(plain string) []string {
 	footer := plain
 	if prompts := claudePromptRe.FindAllStringIndex(plain, -1); len(prompts) > 0 {
@@ -56,10 +60,27 @@ func ClaudeBackgroundTasks(plain string) []string {
 	}
 	count := 0
 	for _, m := range claudeTasksRe.FindAllStringSubmatch(footer, -1) {
-		n, _ := strconv.Atoi(m[1])
+		n, err := strconv.Atoi(m[1])
+		if err != nil {
+			if strings.TrimLeft(m[1], "0") != "" {
+				count = maxClaudeBackgroundTasks
+				break
+			}
+			continue
+		}
+		if n <= 0 {
+			continue
+		}
+		if n >= maxClaudeBackgroundTasks-count {
+			count = maxClaudeBackgroundTasks
+			break
+		}
 		count += n
 	}
 	rows := claudeTaskRowRe.FindAllStringSubmatch(plain, -1)
+	if len(rows) > count {
+		rows = rows[len(rows)-count:]
+	}
 	tasks := make([]string, 0, count)
 	for i := range count {
 		desc := "background task"

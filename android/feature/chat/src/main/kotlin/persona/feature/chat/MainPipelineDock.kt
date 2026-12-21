@@ -71,6 +71,17 @@ internal object MainPipelineDockLogic {
     fun isActiveState(state: RolePipelineState): Boolean =
         state != RolePipelineState.Completed && state != RolePipelineState.Cancelled
 
+    /** Matches server/internal/assistant/rolepipeline/rules.go:367-380. */
+    fun canHotSwap(summary: RolePipelineSummary): Boolean {
+        if (summary.state != RolePipelineState.Running &&
+            summary.state != RolePipelineState.Rework &&
+            summary.state != RolePipelineState.Ready
+        ) {
+            return false
+        }
+        return currentStage(summary)?.verifySeats.orEmpty().isEmpty()
+    }
+
     fun stoppedState(state: RolePipelineState, taskStatus: TriageStatus?): RolePipelineStop? {
         if (state != RolePipelineState.Ready && state != RolePipelineState.Running && state != RolePipelineState.Rework) {
             return null
@@ -562,7 +573,9 @@ private fun SinglePipelineBody(
                 modifier = Modifier.testTag("pipeline-dock-details"),
             )
             if (MainPipelineDockLogic.isActiveState(summary.state) && catalog.isNotEmpty()) {
-                val options = remember(catalog, currentStage?.role?.raw) {
+                val canSwap = MainPipelineDockLogic.canHotSwap(summary)
+                val currentHandle = currentStage?.role?.raw?.let(MainPipelineDockLogic::roleTag).orEmpty()
+                val options = remember(catalog, currentHandle) {
                     catalog.entries
                         .filter { it.key != SUPERVISE_ROLE }
                         .sortedBy { it.key }
@@ -571,20 +584,22 @@ private fun SinglePipelineBody(
                     Box {
                         JChip(
                             text = stringResource(R.string.chat_pipeline_dock_swap),
-                            onClick = { swapMenuOpen = true },
+                            onClick = if (canSwap) ({ swapMenuOpen = true }) else null,
+                            muted = !canSwap,
                             modifier = Modifier.testTag("pipeline-dock-swap"),
                         )
                         JMenu(
-                            expanded = swapMenuOpen,
+                            expanded = canSwap && swapMenuOpen,
                             onDismiss = { swapMenuOpen = false },
                             actions = options.map { (id, role) ->
+                                val handle = MainPipelineDockLogic.roleTag(id)
                                 val name = role.tier.displayName?.trim()?.takeIf(String::isNotEmpty) ?: id
                                 JAction(
                                     label = MainPipelineDockLogic.roleTag(name),
-                                    enabled = id != currentStage?.role?.raw,
+                                    enabled = canSwap && !handle.equals(currentHandle, ignoreCase = true),
                                     onClick = {
                                         swapMenuOpen = false
-                                        onSwapRole(item.todo, id)
+                                        onSwapRole(item.todo, handle)
                                     },
                                 )
                             },

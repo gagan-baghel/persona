@@ -20,6 +20,7 @@ PR = ROOT / ".github/workflows/release-pr.yml"
 IOS_RELEASE = ROOT / ".github/workflows/ios-release.yml"
 PUBLISH = ROOT / ".github/workflows/release-publish.yml"
 SCHEDULE = ROOT / ".github/workflows/release-schedule.yml"
+CLI_WEB_RELEASE = ROOT / ".github/workflows/cli-web-release.yml"
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
@@ -906,6 +907,10 @@ else:
         for env in (dict(VERSION="v1.2.3"), dict(VERSION="v1.2.3-beta.2"),
                     dict(VERSION="v1.2.3-beta.2", NO_DEPLOY="1"),
                     dict(VERSION="1.2.3"), dict(VERSION="1.2.3-beta.2"),
+                    # The independent cli-web dispatch passes a bare semver with NO_DEPLOY=1: it must still
+                    # supply the verified plan rather than riding the old deploy exemption (#32401).
+                    dict(VERSION="1.2.3", NO_DEPLOY="1"),
+                    dict(VERSION="1.2.3-beta.2", NO_DEPLOY="1"),
                     dict(PERSONA_RELEASE_TAG="v1.2.3", NO_DEPLOY="1"),
                     dict(PERSONA_RELEASE_VERSION="1.2.3", NO_DEPLOY="1")):
             with self.subTest(env=env):
@@ -916,12 +921,43 @@ else:
 
         for env, version in (({}, "v1.2.3-202612151001"),
                              (dict(VERSION="v1.2.3-4-gabcdef0-123"), "v1.2.3-4-gabcdef0-123"),
-                             (dict(VERSION="1.2.3", NO_DEPLOY="1"), "1.2.3"),
-                             (dict(VERSION="1.2.3-beta.2", NO_DEPLOY="1"), "1.2.3-beta.2")):
+                             # Build-suffixed local/site versions stay plan-free even with NO_DEPLOY=1.
+                             (dict(VERSION="v1.2.3-202612151001", NO_DEPLOY="1"), "v1.2.3-202612151001"),
+                             (dict(VERSION="v1.2.3-4-gabcdef0-123", NO_DEPLOY="1"), "v1.2.3-4-gabcdef0-123")):
             with self.subTest(env=env):
                 result = run(**env)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), version)
+
+    def test_cli_web_release_dispatches_a_plan_and_passes_it_to_publish(self):
+        workflow = yaml.load(CLI_WEB_RELEASE.read_text(), Loader=yaml.BaseLoader)
+        inputs = workflow["on"]["workflow_dispatch"]["inputs"]
+        # The existing source_ref/version inputs stay compatible; bridge is an optional constrained choice.
+        self.assertEqual(inputs["source_ref"]["required"], "true")
+        self.assertEqual(inputs["version"]["required"], "true")
+        bridge = inputs["bridge"]
+        self.assertEqual(bridge["type"], "choice")
+        self.assertEqual(bridge["options"], ["auto", "none", "self", "required"])
+        self.assertEqual(bridge["default"], "auto")
+        steps = workflow["jobs"]["cli-web-build"]["steps"]
+        build = next(i for i, step in enumerate(steps)
+                     if step.get("name") == "Resolve the 12-digit UTC build number")
+        plan_step = steps[build + 1]
+        self.assertIn("dispatch-plan", plan_step["run"])
+        self.assertIn("--version \"${{ inputs.version }}\"", plan_step["run"])
+        self.assertIn("--commit \"$(git rev-parse HEAD)\"", plan_step["run"])
+        self.assertIn("--build \"${{ steps.build.outputs.build }}\"", plan_step["run"])
+        self.assertIn("--root \"$GITHUB_WORKSPACE\"", plan_step["run"])
+        self.assertIn("--bridge \"${{ inputs.bridge }}\"", plan_step["run"])
+        self.assertIn("--out \"$RUNNER_TEMP/plan.json\"", plan_step["run"])
+        self.assertEqual(plan_step["env"]["GH_TOKEN"], "${{ secrets.GITHUB_TOKEN }}")
+        publish = next(step for step in steps if step.get("run") == "scripts/release/publish.sh")
+        self.assertEqual(publish["env"]["VERSION"], "${{ inputs.version }}")
+        self.assertEqual(publish["env"]["NO_DEPLOY"], "1")
+        self.assertEqual(publish["env"]["PERSONA_RELEASE_PLAN"], "${{ runner.temp }}/plan.json")
+        # The old exemption wording is gone.
+        text = (ROOT / ".github/workflows/cli-web-release.yml").read_text()
+        self.assertNotIn("passes no --plan", text)
 
     def test_full_core_darwin_and_served_retry_pass_one_plan_and_raw_changelog(self):
         """Execute the manifest commands with a recording personad on the runner's PATH."""
@@ -989,7 +1025,8 @@ else:
         self.assertIn("release-evidence/asc-upload.log", paths)
 
     def test_workflows_lint(self):
-        result = subprocess.run(["actionlint", str(PR), str(IOS_RELEASE), str(PUBLISH), str(SCHEDULE)], capture_output=True, text=True)
+        result = subprocess.run(["actionlint", str(PR), str(IOS_RELEASE), str(PUBLISH), str(SCHEDULE),
+                                 str(CLI_WEB_RELEASE)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 

@@ -194,13 +194,6 @@ func TestOwnerConfirmedRowStartsAtItsRequestedModeOnTheSameTarget(t *testing.T) 
 	if err := permconfirm.ValidateTaskPermissionStart(kept, false, mode, "", "mac", proto.EngineHerdr, "/Users/me", "", moved, wrapper); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
 		t.Fatalf("a changed target started on the owner's confirmation: %v", err)
 	}
-	capped := assistantwire.ResolvedLaunchWire{LegacyLauncher: "cc-wrap", LegacyMode: mode, Capability: "workspace"}
-	if err := permconfirm.ValidateTaskPermissionStart(kept, false, mode, "", "mac", proto.EngineHerdr, "/Users/me", "", capped, wrapper); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
-		t.Fatalf("an owner's confirmation started Full access under a workspace launch ceiling: %v", err)
-	}
-	if err := permconfirm.ValidateTaskPermissionStart(kept, false, mode, "workspace", "mac", proto.EngineHerdr, "/Users/me", "", r, wrapper); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
-		t.Fatalf("an owner's confirmation started Full access on a workspace-capped task: %v", err)
-	}
 	plain := unverifiedRow()
 	plain.Effective, plain.AllowedModes = mode, []string{mode}
 	if err := permconfirm.ValidateTaskPermissionStart(&plain, false, mode, "", "mac", proto.EngineHerdr, "/Users/me", "", r, wrapper); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {

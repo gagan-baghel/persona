@@ -155,7 +155,7 @@ export const register: Register = on => {
           ? activeTurn.session
           : await $.session.id().catch(() => '')
       if (session !== '') activeTurn = { session, turnId: e.turnId }
-      if (override !== undefined) {
+      if (override !== undefined && session !== '') {
         const sessionModel = override.model !== undefined ? await $.session.model().catch(() => undefined) : undefined
         const applied = applyStepOverride(e, override, session, sessionModel)
         override = applied.nextOverride
@@ -444,6 +444,20 @@ export const register: Register = on => {
     // detected inside poll (see the loop comment above); bumping the generation here would kill
     // polling and the permission/question bridge until the plugin is reloaded (ARK P1 on #24299).
     const terminal = e.reason === 'other' || e.reason === 'logout' || e.reason === 'prompt_input_exit'
+    const rec = asRecord(e)
+    const endedSession = typeof rec?.sessionId === 'string'
+      ? rec.sessionId
+      : typeof rec?.session_id === 'string'
+        ? rec.session_id
+        : ''
+    try {
+      handleSessionEnd($, activePerms, endedSession, terminal)
+    } catch {
+      // Session cleanup never blocks session end.
+    }
+    if (terminal || endedSession === '' || permissionAuth?.session === endedSession) {
+      permissionAuth = undefined
+    }
     if (terminal) {
       // The detached poll loop started in session.start is inside a 25 s held /poll and is not
       // awaited by the session-end chain. Bump the generation so the while-loop guard exits once
@@ -550,6 +564,36 @@ function handleTurnDone(
   }
 }
 
+function handleSessionEnd(
+  $: Engine,
+  activePerms: Map<string, ActivePerm>,
+  endedSession: string,
+  terminal: boolean,
+): void {
+  if (activePerms.size === 0) return
+  const byTarget = new Map<string, { sock: string; sessionId: string; reqIds: string[] }>()
+  for (const entry of [...activePerms.values()]) {
+    if (!terminal && endedSession !== '' && entry.sessionId !== endedSession) continue
+    entry.cancel()
+    activePerms.delete(entry.reqId)
+    if (entry.sock === '' || entry.sessionId === '') continue
+    const targetKey = `${entry.sock}\0${entry.sessionId}`
+    let group = byTarget.get(targetKey)
+    if (group === undefined) {
+      group = { sock: entry.sock, sessionId: entry.sessionId, reqIds: [] }
+      byTarget.set(targetKey, group)
+    }
+    group.reqIds.push(entry.reqId)
+  }
+  for (const group of byTarget.values()) {
+    void notifyPermissionDone($, group.sock, {
+      session_id: group.sessionId,
+      req_ids: group.reqIds,
+      reason: 'session_end',
+    })
+  }
+}
+
 async function run(
   $: Engine,
   current: () => boolean,
@@ -612,24 +656,26 @@ async function run(
     }
     const receivedAt = await $.clock.now().catch(() => undefined)
     if (!current()) return
-    if (revision === wakeRevision) updatePermissionAuth(sock, session, answer, receivedAt)
+    const fresh = revision === wakeRevision
+    if (fresh) updatePermissionAuth(sock, session, answer, receivedAt)
     const now = answer.kind === 'messages'
-    if (now !== reachable) {
+    if (fresh && now !== reachable) {
       reachable = now
       $.ui.log(now ? 'Persona node reached' : `Persona node not reachable (${answer.kind})`, { to: 'debug' })
     }
     if (answer.kind !== 'messages') {
+      if (!fresh) return
       backoff = answer.kind === 'refused' ? answer.retryMs : nextBackoff(backoff)
       if (waitMs === POLL_WAIT_MS) await sleep($, backoff)
       return
     }
-    backoff = 0
+    if (fresh) backoff = 0
     if (answer.interrupt !== undefined) {
       await applyInterrupt($, sock, session, answer.interrupt, getActiveTurn, clearActiveTurn)
     }
     if (answer.settings !== undefined) await applySettings($, sock, session, answer.settings, onSettings)
     for (const m of answer.messages) await deliver($, sock, session, m)
-    if (waitMs === POLL_WAIT_MS && answer.retryMs > 0) await sleep($, answer.retryMs)
+    if (fresh && waitMs === POLL_WAIT_MS && answer.retryMs > 0) await sleep($, answer.retryMs)
   }
   setWakePoll(() => {
     // A response from the previous hook state can still carry messages, but its authorization is stale.

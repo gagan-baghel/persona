@@ -48,6 +48,9 @@ func (s *Service) AppendDay(ctx context.Context, req AppendDayRequest) (*WriteOu
 		if cur.Kind != KindDay {
 			return kbdoc.Commit{}, ErrNotDay
 		}
+		if cur.Trimmed() {
+			return kbdoc.Commit{}, ErrTranscriptExpired
+		}
 		if cur.Base != a.Base {
 			return kbdoc.Commit{}, BaseChangedError{Base: cur.Base, Next: cur.Next}
 		}
@@ -137,6 +140,8 @@ func (s *Service) AppendDay(ctx context.Context, req AppendDayRequest) (*WriteOu
 			out.Base = m.Base
 			out.Next = m.Next
 			out.Complete = m.Complete
+			out.Stopped = m.Stopped()
+			out.DayRecapDue = false
 			out.Changed = false
 			return kbdoc.Commit{}, errAppendNoop
 		}

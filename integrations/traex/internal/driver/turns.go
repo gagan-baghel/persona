@@ -66,6 +66,28 @@ func (t *turnTracker) complete(turnID string) {
 	})
 }
 
+// completeAll closes every currently registered turn signal. Used when the
+// app-server subprocess exits or crashes without sending turn/completed so
+// waiters unblock and quiet() does not stay wedged at false.
+func (t *turnTracker) completeAll() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	sigs := make([]*turnSignal, 0, len(t.signals))
+	for _, sig := range t.signals {
+		sigs = append(sigs, sig)
+	}
+	t.mu.Unlock()
+	now := time.Now()
+	for _, sig := range sigs {
+		sig.once.Do(func() {
+			sig.closedAt = now
+			close(sig.done)
+		})
+	}
+}
+
 // wait blocks until the turn completes, the context ends, or the timeout
 // elapses. It reports whether the turn completed. A turn with no signal is
 // treated as already settled (nothing is running).

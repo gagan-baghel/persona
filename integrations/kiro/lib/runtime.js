@@ -444,14 +444,14 @@ export function createKiroRuntime({
   }
 
   function scheduleIdle(s) {
-    if (!s.acp || !s.persisted || s.turn || s.pendingPermissions || s.loading || s.starting || s.idleTimer || stopped) return
+    if (!s.acp || !s.persisted || s.turn || s.pendingPermissions || s.loading || s.starting || s.modeChange || s.idleTimer || stopped) return
     const target = s.acp
     // An assistant conversation keeps its dedicated worker warm for five minutes; an
     // active turn or an unanswered permission keeps it alive regardless.
     const wait = s.assistant ? assistantIdleMs : idleMs
     s.idleTimer = setTimeout(() => {
       s.idleTimer = undefined
-      if (s.acp === target && !s.turn && !s.pendingPermissions && !s.loading && !s.starting && !stopped) discardWorker(s, target)
+      if (s.acp === target && !s.turn && !s.pendingPermissions && !s.loading && !s.starting && !s.modeChange && !stopped) discardWorker(s, target)
     }, wait)
     s.idleTimer.unref()
   }
@@ -536,7 +536,10 @@ export function createKiroRuntime({
         adoptModels(s, result.models)
         restoreContextUsage(s, await savedContextUsage(s.raw))
         flush(s.replay)
-        if (insertCreditNotices(s.replay, await turnCredits(s.raw)) === false) {
+        const credits = await turnCredits(s.raw)
+        if (stopped) throw new Error('Kiro runtime has stopped')
+        if (!acp.writable || s.acp !== acp) throw new Error('Kiro ACP disconnected')
+        if (insertCreditNotices(s.replay, credits) === false) {
           log('Kiro skipped credit notices: the saved turn count does not match the native transcript')
         }
         const previous = s.content
@@ -552,6 +555,8 @@ export function createKiroRuntime({
             !(await applyModel(s, acp, s.wantedModel))) {
           log('Kiro could not restore the selected model')
         }
+        if (stopped) throw new Error('Kiro runtime has stopped')
+        if (!acp.writable || s.acp !== acp) throw new Error('Kiro ACP disconnected')
         s.effort = effectiveEffort(s.model, s.effort)
         return acp
       } catch (error) {
@@ -801,6 +806,7 @@ export function createKiroRuntime({
         if (await applyModel(s, acp, wanted)) s.wantedModel = wanted
         else log('Kiro does not offer the requested model; using its default')
       }
+      if (stopped || !acp.writable || s.acp !== acp) throw new Error('Kiro ACP disconnected during startup')
       // A model that cannot switch leaves the session on Kiro's default, whose
       // efforts may differ from the requested model's.
       if (s.effort && !effortsFor(s.wantedModel || s.model)?.includes(s.effort)) s.effort = ''
@@ -820,9 +826,12 @@ export function createKiroRuntime({
       return { session: row(s) }
     } catch (error) {
       keepWorker(s)
-      if (sessions.get(s.id) === s) sessions.delete(s.id)
+      const hadSession = sessions.get(s.id) === s
+      const wasPublished = hadSession && !s.starting
+      if (hadSession) sessions.delete(s.id)
       if (nativeSessions.get(s.raw) === s) nativeSessions.delete(s.raw)
       if (s.assistant && s.id) rt.assistantPid(s.id, 0)
+      if (wasPublished && !stopped) rt.sessionsChanged()
       await acp.stop()
       throw error
     }
@@ -864,6 +873,7 @@ export function createKiroRuntime({
   // change it in a running chat is refused rather than silently ignored.
   async function modes({ session_id, permission_mode, model, effort }) {
     const s = await requireSession(session_id)
+    if (stopped) throw new Error('Kiro runtime has stopped')
     if (s.turn) throw new RpcError('Kiro is processing a message', 'turn_running')
     // Validate everything before changing anything, so a refused request leaves the session as it was.
     if (effort && effort !== sessionEffort(s)) {
@@ -879,13 +889,33 @@ export function createKiroRuntime({
     }
     if (typeof model === 'string' && model) {
       const acp = await loaded(s)
-      if (!(await applyModel(s, acp, model))) {
-        throw new RpcError('Kiro does not offer this model', 'invalid_params')
+      while (s.modeChange) await s.modeChange
+      if (stopped) throw new Error('Kiro runtime has stopped')
+      if (s.turn) throw new RpcError('Kiro is processing a message', 'turn_running')
+      if (!acp.writable || s.acp !== acp) throw new Error('Kiro ACP disconnected')
+      keepWorker(s)
+      let finishMode
+      const switching = new Promise((resolve) => { finishMode = resolve })
+      s.modeChange = switching
+      try {
+        if (!(await applyModel(s, acp, model))) {
+          throw new RpcError('Kiro does not offer this model', 'invalid_params')
+        }
+        if (stopped) throw new Error('Kiro runtime has stopped')
+        s.wantedModel = model
+        s.effort = effectiveEffort(s.model, s.effort)
+        if (permission_mode) s.mode = permission_mode
+      } finally {
+        if (s.modeChange === switching) s.modeChange = undefined
+        finishMode()
+        scheduleIdle(s)
       }
-      s.wantedModel = model
-      s.effort = effectiveEffort(s.model, s.effort)
+    } else if (permission_mode) {
+      while (s.modeChange) await s.modeChange
+      if (stopped) throw new Error('Kiro runtime has stopped')
+      if (s.turn) throw new RpcError('Kiro is processing a message', 'turn_running')
+      s.mode = permission_mode
     }
-    if (permission_mode) s.mode = permission_mode
     rt.sessionsChanged()
     scheduleIdle(s)
   }
@@ -938,13 +968,9 @@ export function createKiroRuntime({
     const prompt = [...(context ? [{ type: 'text', text: context }] : []), ...(text ? [{ type: 'text', text }] : []), ...blocks]
     if (prompt.length === 0) throw new RpcError('A message is required', 'invalid_params')
     if (s.turn) throw new RpcError('Kiro is already processing a message', 'turn_running', { delivered: 'none' })
-    if (options.mode) {
-      if (!(s.assistant ? ASSISTANT_MODES : PERMISSION_MODES).includes(options.mode)) {
-        throw new RpcError('Kiro does not support this permission mode', 'invalid_params')
-      }
-      s.mode = options.mode
+    if (options.mode && !(s.assistant ? ASSISTANT_MODES : PERMISSION_MODES).includes(options.mode)) {
+      throw new RpcError('Kiro does not support this permission mode', 'invalid_params')
     }
-    if (options.memoryDir) s.memoryDir = options.memoryDir
     keepWorker(s)
     let settle
     const turn = { key: key || randomUUID(), abort: new AbortController(), livePrefix: '',
@@ -966,6 +992,10 @@ export function createKiroRuntime({
       settle()
     }
     try {
+      while (s.modeChange) {
+        await Promise.race([s.modeChange, interrupted])
+        if (signal.aborted || stopped) throw notDelivered()
+      }
       turn.acp = await Promise.race([loaded(s), interrupted])
       if (signal.aborted || !turn.acp.writable || stopped) throw notDelivered()
       // Loading may have restored the ID from a previously failed turn.
@@ -974,6 +1004,8 @@ export function createKiroRuntime({
       // notice can show the session total without double counting the current turn.
       turn.creditBefore = await previousCredits(s.raw)
       if (signal.aborted || !turn.acp.writable || stopped) throw notDelivered()
+      if (options.mode) s.mode = options.mode
+      if (options.memoryDir) s.memoryDir = options.memoryDir
       if (key) s.seen.add(key)
       if (s.seen.size > 500) s.seen.delete(s.seen.values().next().value)
       const from = s.content.items.length

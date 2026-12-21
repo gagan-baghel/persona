@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ensureTodo, getState, reset, subscribe, updateTodoCache } from "./store";
 import { LOOKUP_CONCURRENCY, LOOKUP_REMEMBER_MS, lookUpTodo, resetTodoLookups } from "./todo-lookup";
-import { isSupersededFailedStart, type Todo } from "./todos";
+import { isCancelled, isClosedForHistory, isSupersededFailedStart, type Todo } from "./todos";
 
 describe("lookUpTodo", () => {
   let rowReads: string[] = [];
@@ -104,7 +104,10 @@ describe("lookUpTodo", () => {
     expect(getState().todos.some((x) => x.id === cancelledFailedStart.id)).toBe(true);
     lookUpTodo(cancelledFailedStart.id);
     await settle();
-    expect(rowReads).toEqual([cancelledFailedStart.id]);
+    // This pre-#5322 row has no done_by/cancelled_at, so the web's isCancelled does not recognize it (#24264): the
+    // corrected predicate therefore takes the one legacy view supplement (which returns no view here). The repeat
+    // ask is served from the minute cache and adds no further read.
+    expect(rowReads).toEqual([cancelledFailedStart.id, cancelledFailedStart.id]);
   });
 
   it("puts back a row read in the last minute without reading it again, and reads it once the minute is over", async () => {
@@ -241,6 +244,66 @@ describe("lookUpTodo", () => {
     const row = getState().olderClosedTodos.find((x) => x.id === "todo_failed_start_cold");
     expect(row?.view).toEqual(supersededView);
     expect(isSupersededFailedStart(row!)).toBe(true);
+  });
+
+  it("supplements the view for a done_at failed-start cold row so a ProjectStartFailure closes as superseded", async () => {
+    const paths: string[] = [];
+    // The server stamps a ProjectStartFailure start with both done_at and start_error and no cancellation mark.
+    const failedStartDoneAt: Todo = {
+      id: "todo_failed_start_done_at", title: "Failed start stamped done_at, superseded later",
+      done_at: "2026-12-16T09:00:00Z", start_error: "agent did not start",
+      created_at: "2026-11-01T10:00:00Z", updated_at: "2026-12-16T09:00:00Z", agents: [],
+    };
+    const supersededView = { reason: "superseded" as const, line: { key: "superseded" as const } };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const path = new URL(url, "http://hub.example").pathname;
+      if (path === "/api/v1/tasks/todo_failed_start_done_at") {
+        paths.push(path);
+        return json({ task: failedStartDoneAt });
+      }
+      if (path === "/api/v1/todos/todo_failed_start_done_at") {
+        paths.push(path);
+        return json({ todo: { ...failedStartDoneAt, view: supersededView } });
+      }
+      return json({});
+    }));
+    lookUpTodo("todo_failed_start_done_at");
+    await settle();
+    expect(paths).toEqual([
+      "/api/v1/tasks/todo_failed_start_done_at",
+      "/api/v1/todos/todo_failed_start_done_at",
+    ]);
+    const row = getState().olderClosedTodos.find((x) => x.id === "todo_failed_start_done_at");
+    expect(row?.view).toEqual(supersededView);
+    expect(isSupersededFailedStart(row!)).toBe(true);
+    expect(isClosedForHistory(row!)).toBe(true);
+  });
+
+  it.each([
+    { id: "todo_cancelled_at", cancel: { cancelled_at: "2026-12-16T09:05:00Z" } },
+    { id: "todo_cancelled_by", cancel: { done_by: "cancelled" } },
+  ] as const)("reads a cancelled start_error cold row ($id) only via /tasks and closes it for history", async ({ id, cancel }) => {
+    const paths: string[] = [];
+    const cancelled: Todo = {
+      id, title: "Failed start then cancelled", done_at: "2026-12-16T09:00:00Z", start_error: "agent did not start",
+      created_at: "2026-11-01T10:00:00Z", updated_at: "2026-12-16T09:05:00Z", agents: [], ...cancel,
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const path = new URL(url, "http://hub.example").pathname;
+      if (path === `/api/v1/tasks/${id}`) {
+        paths.push(path);
+        return json({ task: cancelled });
+      }
+      if (path === `/api/v1/todos/${id}`) paths.push(path);
+      return json({});
+    }));
+    lookUpTodo(id);
+    await settle();
+    expect(paths).toEqual([`/api/v1/tasks/${id}`]);
+    const row = getState().olderClosedTodos.find((x) => x.id === id);
+    expect(row).toBeDefined();
+    expect(isCancelled(row!)).toBe(true);
+    expect(isClosedForHistory(row!)).toBe(true);
   });
 
   it("fails safe and keeps the /tasks row when the legacy view supplement is 404 or errors", async () => {

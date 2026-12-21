@@ -1747,4 +1747,99 @@ test('interrupt exits settle-poll immediately when config reload drops the sessi
   assert.ok(elapsed < 1000, `interrupt should exit immediately after dropSession, took ${elapsed}ms`)
 })
 
+test('sessions.history does not cache transient listAllSessions or extra getSession failures', async (t) => {
+  const ma = await startFakeMA({ list: true })
+  t.after(() => ma.close())
+  const listed = pinSession(ma, ma.create({ title: 'Listed history session' }), '2026-05-01T00:00:00.000Z')
+  const extraOnly = pinSession(ma, ma.create({ title: 'Extra history session' }), '2026-05-02T00:00:00.000Z')
+
+  let failList = false
+  let failExtra = false
+  let listCalls = 0
+  let extraCalls = 0
+  const customFetch = async (url, init) => {
+    const u = String(url)
+    if ((!init?.method || init.method === 'GET') && (u.endsWith('/api/v3/sessions') || u.includes('/api/v3/sessions?'))) {
+      listCalls++
+      if (failList) {
+        return new Response(JSON.stringify({ error: { code: 'ServiceUnavailable', message: 'temporary outage' } }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      const res = await fetch(url, init)
+      const json = await res.json()
+      json.data = (json.data ?? []).filter((m) => m.id !== extraOnly.id)
+      return new Response(JSON.stringify(json), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    if (u.endsWith(`/api/v3/sessions/${extraOnly.id}`)) {
+      extraCalls++
+      if (failExtra) {
+        return new Response(JSON.stringify({ error: { code: 'InternalError', message: 'temporary error' } }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+    }
+    return fetch(url, init)
+  }
+
+  const node = await startFakeNode(t, { strict: true })
+  const dir = await mkdtemp(join(tmpdir(), 'ma-hist-retry-'))
+  const config = parseConfig({
+    profiles: [{
+      id: 'cloud',
+      mode: 'self',
+      base_url: ma.url,
+      api_key: 'env:MA_KEY',
+      sessions: [extraOnly.id],
+      poll_seconds: 60,
+      stream: false,
+    }],
+  })
+  const rt = createManagedAgentsRuntime({
+    config,
+    statePath: join(dir, 'state.json'),
+    env: { MA_KEY: ma.key },
+    fetch: customFetch,
+    pollScale: 0.05,
+    runtimeOptions: { socketPath: node.path, retryMs: 50, pushDelayMs: 10 },
+  })
+  await rt.start()
+  t.after(() => rt.stop())
+  await node.ready
+
+  listCalls = 0
+  extraCalls = 0
+
+  // 1. Transient listAllSessions 503 must report incomplete and must not cache.
+  failList = true
+  const firstFail = await historyCall(node)
+  assert.equal(firstFail.complete, false)
+  assert.equal(listCalls, 1)
+
+  // 2. Immediate retry hits the server again; a transient extra getSession 500 must also not cache.
+  failList = false
+  failExtra = true
+  const secondFail = await historyCall(node)
+  assert.equal(secondFail.complete, false)
+  assert.equal(listCalls, 2, 'retry after transient listAllSessions failure must re-query list route')
+  assert.equal(extraCalls, 1)
+
+  // 3. Immediate retry after extra getSession recovers must return complete: true with both sessions.
+  failExtra = false
+  const recovered = await historyCall(node)
+  assert.equal(recovered.complete, true, 'retry after transient extra getSession failure must re-query and succeed')
+  assert.equal(listCalls, 3)
+  assert.equal(extraCalls, 2)
+  assert.ok(recovered.rows.some((r) => r.session_id === `cloud.${listed.id}`))
+  assert.ok(recovered.rows.some((r) => r.session_id === `cloud.${extraOnly.id}`))
+
+  // 4. Successful result IS cached for the TTL window.
+  const cached = await historyCall(node)
+  assert.equal(cached.complete, true)
+  assert.equal(listCalls, 3, 'successful catalog should remain cached within TTL')
+})
+
+
 

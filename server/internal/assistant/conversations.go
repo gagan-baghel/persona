@@ -1303,7 +1303,7 @@ func (s *Service) conversationsInScope(ctx context.Context, withArchived bool, c
 				continue
 			}
 			targetSpace := spaceOf(c)
-			if s.crossSpaceDenied(ctx, callerSpace, targetSpace) || !listScopeIncludes(scope, targetSpace) {
+			if s.crossSpaceDenied(ctx, callerSpace, targetSpace) || spaceprofileadapt.CheckListScope(scope, targetSpace) != nil {
 				continue
 			}
 			c.MachineID = cmp.Or(c.MachineID, machine)
@@ -1319,17 +1319,22 @@ func (s *Service) conversationsInScope(ctx context.Context, withArchived bool, c
 			continue // never let a DB placeholder replace a row a computer actually listed
 		}
 		targetSpace := spaceOf(c)
-		if s.crossSpaceDenied(ctx, callerSpace, targetSpace) || !listScopeIncludes(scope, targetSpace) {
+		if s.crossSpaceDenied(ctx, callerSpace, targetSpace) || spaceprofileadapt.CheckListScope(scope, targetSpace) != nil {
 			continue
 		}
 		list = append(list, c)
 	}
+	if !s.crossSpaceDenied(ctx, callerSpace, "") && spaceprofileadapt.CheckListScope(scope, "") == nil {
+		list = s.preserveOfflineConversations(ctx, here, "", list)
+	}
 	return s.dedupeAssistantConversations(here, list), here.Main
 }
-func listScopeIncludes(scope spaceprofile.ListScope, raw string) bool {
-	slug, f := kitoutcome.Unpack(spaceprofileadapt.SlugOf(raw))
-	return f == nil && scope.Includes(slug)
+
+// ListScopeIncludes lets the schedule host share the conversation tool's scope validation.
+func (scheduleHost) ListScopeIncludes(scope spaceprofile.ListScope, raw string) bool {
+	return spaceprofileadapt.CheckListScope(scope, raw) == nil
 }
+
 func (s *Service) resolveListScopeJSON(ctx context.Context, self string, raw json.RawMessage) (string, spaceprofile.ListScope, error) {
 	callerSpace, _ := s.knownSpace(ctx, self)
 	resolved, f := kitoutcome.Unpack(spaceprofileadapt.ResolveListScopeJSON(callerSpace, string(raw)))

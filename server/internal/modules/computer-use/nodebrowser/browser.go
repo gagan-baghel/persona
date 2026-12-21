@@ -356,18 +356,29 @@ func probeEgo(ctx context.Context) (bool, string) {
 	if time.Since(egoProbe.at) < time.Minute {
 		return egoProbe.ok, egoProbe.note
 	}
+	if ctx.Err() != nil {
+		return false, ""
+	}
 	pctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(pctx, egoBin(), "nodejs", "-e", `console.log("ready " + (await listTaskSpaces()).length)`)
 	out, err := cmd.CombinedOutput()
-	egoProbe.at, egoProbe.ok, egoProbe.note = time.Now(), err == nil && bytes.Contains(out, []byte("ready ")), ""
-	if !egoProbe.ok {
-		egoProbe.note = "ego-browser 没跑通：" + nodekit.OneLine(string(out), 2)
+	ok := err == nil && bytes.Contains(out, []byte("ready "))
+	if !ok && ctx.Err() != nil {
+		return false, ""
+	}
+	note := ""
+	if !ok {
+		note = "ego-browser 没跑通：" + nodekit.OneLine(string(out), 2)
 		timedOut := errors.Is(pctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil && strings.TrimSpace(string(out)) == ""
 		if why := egoUnreachable(ctx, string(out), timedOut); why != "" {
-			egoProbe.note = why
+			note = why
+		}
+		if ctx.Err() != nil {
+			return false, ""
 		}
 	}
+	egoProbe.at, egoProbe.ok, egoProbe.note = time.Now(), ok, note
 	return egoProbe.ok, egoProbe.note
 }
 

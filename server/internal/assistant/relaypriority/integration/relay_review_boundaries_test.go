@@ -64,6 +64,55 @@ func TestRelayDigestBudgetMatchesReceiverExpandAccess(t *testing.T) {
 	}
 }
 
+func TestActionableDigestStaysCompleteWithoutExpandAccess(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		reportKind string
+		signals    string
+		noStore    bool
+	}{
+		{name: "question denied expand access", reportKind: "question"},
+		{name: "actionable signal without event store", signals: `[{"Kind":"needs_you"}]`, noStore: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				st := newPriorityRelayStore()
+				const mainID = "main-conv"
+				st.seedSetting("assistant", map[string]any{"machine_id": "server", "main": mainID})
+				if !tc.noStore {
+					st.seedSetting("assistant.tool_visibility", assistantwire.ToolVisibilityPolicies{
+						Roles: map[assistantwire.ToolVisibilityRole]assistantwire.ToolVisibilityRule{
+							assistantwire.ToolRoleMain: {Denylist: []string{assistantwire.ExpandEventTool}},
+						},
+					})
+				}
+				text := prompts.RenderSupervise(prompts.Supervise{Fresh: true, Entries: []prompts.SuperviseEntry{{
+					Title: "Approval", Kind: "needs_you", Ask: strings.Repeat("Review approval details.\n", 400) + "Final question",
+					Decision: &prompts.SuperviseDecision{Options: []prompts.SuperviseOption{{Label: "Approve with rollback"}, {Label: "Reject deployment"}}},
+				}}})
+				st.seedSetting(relayPrioritySettingKey, map[string]any{"queue": map[string]any{mainID: []any{map[string]any{
+					"once_id": "actionable-notice", "tool": "task_notice", "text": text, "state": "needs",
+					"from": "lead-conv", "at": time.Now().UTC(), "report_kind": tc.reportKind, "signals": tc.signals,
+				}}}})
+				var store assistant.Store = st
+				if tc.noStore {
+					store = noEventRelayStore{st}
+				}
+				svc, hub := newPriorityRelayService(store, proto.Session{SessionID: mainID, MachineID: "server", Assistant: true, Status: proto.StatusIdle})
+				drainOneTurn(svc, hub)
+				sends := hub.snapshotSends()
+				if len(sends) != 1 {
+					t.Fatalf("delivered %d actionable digests, want 1", len(sends))
+				}
+				got := sends[0].Text
+				if !strings.Contains(got, text) || !strings.Contains(got, "Final question") || !strings.Contains(got, "Approve with rollback") || !strings.Contains(got, "Reject deployment") || strings.Contains(got, `"event_id"`) {
+					t.Fatalf("actionable digest was clipped or replaced: %d bytes", len(got))
+				}
+			})
+		})
+	}
+}
+
 func TestRelayVisibilityRecheckedAtEachHop(t *testing.T) {
 	st := newPriorityRelayStore()
 	ids := []string{"main-conv", "lead-conv", "worker-conv", "final-conv"}

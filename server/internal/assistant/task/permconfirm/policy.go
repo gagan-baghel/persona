@@ -278,10 +278,16 @@ func ValidateTaskPermissionStart(p *assistantwire.TaskPermissionPreview, readonl
 	}
 	if readonly || r.Capability == "readonly" || r.LegacyMode != permission ||
 		!SupportsConfirmedMode(machineEngine, r, fit, permission) && !(ownerConfirmed(*p) && fit.SupportsPermissionMode(permission)) ||
-		ownerConfirmed(*p) && (capability == "workspace" || r.Capability == "workspace") && dispatchcap.ModeRequiredCeiling(permission) == "full" {
+		ownerConfirmed(*p) && overWorkspaceCeiling(permission, capability, r) {
 		return ErrExecutionPermissionChanged
 	}
 	return nil
+}
+
+// overWorkspaceCeiling says mode needs more than a workspace ceiling the task or its resolved launch has: the owner's
+// confirmation of an unverified row never lifts the ceiling, as a verified row leaves such a mode out of its choices.
+func overWorkspaceCeiling(mode, capability string, r assistantwire.ResolvedLaunchWire) bool {
+	return (capability == "workspace" || r.Capability == "workspace") && dispatchcap.ModeRequiredCeiling(mode) == "full"
 }
 
 // MatchesWorkerMode checks a node observation against a confirmed launch.
@@ -333,7 +339,7 @@ func EvaluateResolvedPermission(
 		// A mode no start would take reads unsupported, as on the verified path below, so the owner is never offered a
 		// confirmation that cannot launch: one above a workspace task's ceiling, one the launcher's agent does not take,
 		// or any on a continuation bound to an execution grant (its start needs a proven agent, ValidateExecutionStart).
-		if p.Requested != "" && !readonlyIntent && (taskCap == "workspace" && dispatchcap.ModeRequiredCeiling(p.Requested) == "full" ||
+		if p.Requested != "" && !readonlyIntent && (overWorkspaceCeiling(p.Requested, taskCap, r) ||
 			fit.Agent != "" && !fit.SupportsPermissionMode(p.Requested) || execDecisionID != "") {
 			p.Reason = "unsupported"
 		}

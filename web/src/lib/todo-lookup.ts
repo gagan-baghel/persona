@@ -16,7 +16,7 @@ import { noteItemManager } from "./manager-choice";
 import { getState, updateTodoCache } from "./store";
 import { apiTaskTwin, taskOwnerHeaders } from "./task-twin";
 import type { TaskDetailsResponse } from "../features/tasks/types";
-import type { Todo } from "./todos";
+import { isCancelled, type Todo } from "./todos";
 
 /** Row reads out at once. */
 export const LOOKUP_CONCURRENCY = 4;
@@ -85,7 +85,9 @@ function openBatch(owner: string): Batch {
  * it onto a Todo so every field the hand-off card/status derivation reads is present. The detail has no legacy
  * `view`/board projection, and a cold row outside the list's closed window is not reconciled by later list reads
  * (`applyTodos` keeps olderClosedTodos rows as fetched), so the caller supplements `view` on the one boundary that
- * needs it: a failed-start cold row without `done_at`. See {@link supplementSupersededView}.
+ * needs it: an uncancelled `start_error` cold row missing `view`. A hub `ProjectStartFailure` stamps the failed
+ * start with both `done_at` and `start_error` (without a cancellation mark), so the row may carry `done_at`; the
+ * predicate must not exclude it on that basis. See {@link supplementSupersededView}.
  */
 function taskDetailToTodo(detail: TaskDetailsResponse): Todo | undefined {
   const row = detail?.task as (Todo & { agents?: Todo["agents"] }) | undefined;
@@ -94,12 +96,15 @@ function taskDetailToTodo(detail: TaskDetailsResponse): Todo | undefined {
 }
 
 /**
- * The only cold row whose missing legacy `view` changes a derived status: a start that failed and has no `done_at`
- * yet, which `isSupersededFailedStart` recognizes solely from `view`. Completed rows and rows already carrying a
- * `view` are settled by the `/tasks/{id}` read alone and never trigger another request.
+ * Whether the cold `/tasks/{id}` row needs one legacy `GET /todos/{id}` read for its board `view`. This mirrors the
+ * open half of {@link isClosedForHistory}: a normal completed row (no `start_error`) and a cancelled failed start
+ * ({@link isCancelled}) are already settled by the `/tasks/{id}` read alone, as is any row that already carries a
+ * `view`. Only an uncancelled `start_error` cold row missing `view` — whether or not the hub stamped it with
+ * `done_at`, as `ProjectStartFailure` does — is ambiguous until its `view` is read: `isSupersededFailedStart`
+ * recognizes closure solely from `view`.
  */
 function needsSupersededView(todo: Todo, fromTaskDetail: boolean): boolean {
-  return fromTaskDetail && Boolean(todo.start_error) && !todo.done_at && !todo.view;
+  return fromTaskDetail && Boolean(todo.start_error) && !isCancelled(todo) && !todo.view;
 }
 
 /**
