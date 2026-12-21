@@ -330,8 +330,12 @@ func EvaluateResolvedPermission(
 		if p.Reason = "unverified"; !readonlyIntent {
 			p.Requested = cmp.Or(taskPerm, dispatchcap.TaskWorkspaceMode(taskCap, r, callerPerm, false), r.ConfiguredLegacyMode())
 		}
-		if taskCap == "workspace" && dispatchcap.ModeRequiredCeiling(p.Requested) == "full" {
-			p.Reason = "unsupported" // above the task's ceiling, as on the verified path below: nothing the owner confirms
+		// A mode no start would take reads unsupported, as on the verified path below, so the owner is never offered a
+		// confirmation that cannot launch: one above a workspace task's ceiling, one the launcher's agent does not take,
+		// or any on a continuation bound to an execution grant (its start needs a proven agent, ValidateExecutionStart).
+		if p.Requested != "" && !readonlyIntent && (taskCap == "workspace" && dispatchcap.ModeRequiredCeiling(p.Requested) == "full" ||
+			fit.Agent != "" && !fit.SupportsPermissionMode(p.Requested) || execDecisionID != "") {
+			p.Reason = "unsupported"
 		}
 		return
 	}
