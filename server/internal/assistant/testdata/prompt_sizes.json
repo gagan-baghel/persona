@@ -48,7 +48,7 @@
   "mcp_tools.assistant#cancel_followup": 209,
   "mcp_tools.assistant#concern_report": 951,
   "mcp_tools.assistant#conversation_archive": 519,
-  "mcp_tools.assistant#conversation_new": 764,
+  "mcp_tools.assistant#conversation_new": 1055,
   "mcp_tools.assistant#conversation_read": 426,
   "mcp_tools.assistant#conversation_rename": 833,
   "mcp_tools.assistant#conversation_send": 763,
@@ -177,5 +177,5 @@
   "supervise.review_rework": 555,
   "supervise.rework": 396,
   "supervise.task_goal": 111,
-  "supervision_instructions": 14086
+  "supervision_instructions": 13008
 }
