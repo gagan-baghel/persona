@@ -388,6 +388,8 @@ func (c OutboundChecks) CheckTaskRelays(t *testing.T, ctx context.Context, bind 
 	}
 	c.Main(t, "qa-main")
 	t.Run("descendant_keeps_existing_policy", func(t *testing.T) {
+		c.Main(t, "task-parent")
+		defer c.Main(t, "qa-main")
 		if !bind("qa-machine", "task-parent", "health", "") || !bind("box", "task-child", "restricted", "") {
 			t.Fatal("missing task links for the custody check")
 		}
