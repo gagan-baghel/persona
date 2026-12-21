@@ -441,6 +441,18 @@ class ManualWorkflowTests(unittest.TestCase):
             ]}},
             # #27133: every PR, so the check can be required; PRs without Android changes skip the compile job.
             'android-release-compile.yml': {'pull_request': ''},
+            # #35566: the formal upgrade proof is path-gated to the controlled cutover sources.
+            'upgrade-formal.yml': {'pull_request': {'paths': [
+                'server/internal/upgrade/**',
+                'server/internal/update/**',
+                'server/internal/hub/selfupdate*.go',
+                'server/internal/hubcli/**',
+                'server/internal/managerupdate/**',
+                'server/go.mod',
+                'server/go.sum',
+                'scripts/ci/upgrade_formal.sh',
+                '.github/workflows/upgrade-formal.yml',
+            ]}},
         }
         for workflow in workflows:
             with self.subTest(workflow=workflow.name):
@@ -715,6 +727,7 @@ class ManualWorkflowTests(unittest.TestCase):
             git(base_dir, 'init', '-q', str(clone))
             git(clone, 'remote', 'add', 'origin', origin.as_uri())
             git(clone, 'config', 'core.sparseCheckout', 'true')
+            (clone / '.git/info').mkdir(parents=True, exist_ok=True)
             (clone / '.git/info/sparse-checkout').write_text('/scripts/privacy_check.py\n', encoding='utf-8')
             git(clone, 'fetch', '-q', '--no-tags', '--filter=blob:none', '--depth=2',
                 'origin', '+refs/pull/1/merge:refs/remotes/pull/1/merge')

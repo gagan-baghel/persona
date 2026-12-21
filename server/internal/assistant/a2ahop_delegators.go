@@ -95,9 +95,6 @@ func (s *Service) a2aDeliver(ctx context.Context, st a2aStore, cfg assistantwire
 func (s *Service) budgetA2AReceipt(ctx context.Context, t *a2aTask, e *a2aEvent, to a2aRef, from a2aRef) (string, error) {
 	return s.a2aHop.BudgetA2AReceipt(ctx, t, e, to, from)
 }
-func (s *Service) a2aSessionExecutable(ctx context.Context, machine string, sess proto.Session) string {
-	return s.a2aHop.A2ASessionExecutable(ctx, machine, sess)
-}
 func (s *Service) a2aLaunchExecutable(ctx context.Context, dev Device, params map[string]any) string {
 	return s.a2aHop.A2ALaunchExecutable(ctx, dev, params)
 }
@@ -113,9 +110,6 @@ func (s *Service) a2aReceipt(ctx context.Context, st a2aStore, id string, seq in
 func (s *Service) a2aTargetMachineOffline(ctx context.Context, to a2aRef) bool {
 	return s.a2aHop.A2ATargetMachineOffline(ctx, to)
 }
-func (s *Service) a2aEndpointRefusal(ctx context.Context, cfg assistantwire.A2AConfig, to a2aRef) error {
-	return s.a2aHop.A2AEndpointRefusal(ctx, cfg, to)
-}
 func (s *Service) a2aPlanDelivery(ctx context.Context, t *a2aTask, sess proto.Session, now time.Time) (string, bool, error) {
 	return s.a2aHop.A2APlanDelivery(ctx, t, sess, now)
 }
@@ -124,9 +118,6 @@ func (s *Service) a2aOwnerTurnActive(sessionID string, now time.Time) bool {
 }
 func (s *Service) a2aCheckHop(ctx context.Context, from a2aRef, to a2aRef) (int, bool, error) {
 	return s.a2aHop.A2ACheckHop(ctx, from, to)
-}
-func (s *Service) a2aRecordDeliveredHop(ctx context.Context, t *a2aTask, e a2aEvent) {
-	s.a2aHop.A2ARecordDeliveredHop(ctx, t, e)
 }
 func (s *Service) a2aAssistantWakeModel(ctx context.Context, machine string, sid string, params map[string]any) error {
 	return s.a2aHop.A2AAssistantWakeModel(ctx, machine, sid, params)

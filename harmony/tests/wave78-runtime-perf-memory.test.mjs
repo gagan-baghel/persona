@@ -482,9 +482,13 @@ test('MarkdownRenderQueue guards stale entries (F05), oversized/NaN completions 
         OpenMode: { READ_ONLY: 0, CREATE: 1, WRITE_ONLY: 2, TRUNC: 4 },
         accessSync(p) { return globalThis.__wave78DiskFiles.has(p); },
         mkdirSync() {},
-        openSync(p) {
+        openSync(p, mode = 0) {
           globalThis.__wave78IoStats.openSync++;
-          if (!globalThis.__wave78DiskFiles.has(p)) throw new Error('no-disk');
+          const files = globalThis.__wave78DiskFiles;
+          if (!files.has(p)) {
+            if (!(mode & 1)) throw new Error('no-disk');
+            files.set(p, new Uint8Array(0));
+          }
           return { fd: p };
         },
         readSync(fd, buf) {
@@ -753,6 +757,7 @@ test('MarkdownRenderQueue guards stale entries (F05), oversized/NaN completions 
     await new Promise((r) => setTimeout(r, 0));
     payResolvers.shift()({ key: renderCacheKey('inlineMath', 'empty-no-svg', false, 14), kind: 'inlineMath', widthVp: 14, heightVp: 14, pngBytes: new Uint8Array([5, 6, 7]).buffer });
     assert.equal((await pEmptyRetry).widthVp, 14);
+    assert.ok(ioStats.writeSync > 0, 'valid admitted PNG must exercise the disk write path');
 
     // R2-F03: mismatched executor key or kind must reject A cleanly, NOT poison B, and advance queue to B
     const qMis = new MarkdownRenderQueue();

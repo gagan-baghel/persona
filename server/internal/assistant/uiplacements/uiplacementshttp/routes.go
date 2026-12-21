@@ -123,35 +123,146 @@ func (view placementView) record(raw json.RawMessage) uiplacementsadapt.Record {
 	return uiplacementsadapt.Record{Stored: raw, EntryPresentation: view.unified}
 }
 
-// committedBackgroundVisibility resolves the managed leaf's effective visibility from a committed placement row with
-// the same adapter projection the read path uses. The fold toggle is one global product decision, so the global sheet
-// is authoritative; a form-factor sheet is only a fallback for rows that project no global bucket. ok is false when
-// the row cannot be read or the leaf is absent from every projection. This reads the stored placement result only: it
-// deliberately does not apply canonical reconciliation, so callers can diff two committed placement states.
-func committedBackgroundVisibility(raw json.RawMessage, view placementView) (assistantwire.UIPlacementVisibility, bool) {
+// backgroundScopeVisibilityMap resolves the managed leaf's effective visibility in a committed placement row for
+// every scope the adapter projects, keyed by wire scope. It applies the same projection the read path uses but
+// deliberately does not run canonical reconciliation, so two committed rows can be diffed as stored. ok is false
+// when the row cannot be read.
+func backgroundScopeVisibilityMap(raw json.RawMessage, view placementView) (map[assistantwire.UIPlacementScope]assistantwire.UIPlacementVisibility, bool) {
 	state, err := uiplacementsadapt.Read(view.record(raw), view.recommendation)
 	if err != nil {
-		return "", false
+		return nil, false
 	}
-	var fallback assistantwire.UIPlacementVisibility
-	var haveFallback bool
+	vis := make(map[assistantwire.UIPlacementScope]assistantwire.UIPlacementVisibility)
 	for _, bucket := range state.Effective {
 		if bucket.RegionID != messageProcessBlocks {
 			continue
 		}
 		for _, entry := range bucket.Entries {
-			if entry.ID != messageBackgroundActivity {
-				continue
-			}
-			if bucket.Scope == "global" {
-				return entry.Visibility, true
-			}
-			if !haveFallback {
-				fallback, haveFallback = entry.Visibility, true
+			if entry.ID == messageBackgroundActivity {
+				vis[bucket.Scope] = entry.Visibility
 			}
 		}
 	}
-	return fallback, haveFallback
+	return vis, true
+}
+
+// resolveBackgroundScopeVisibility returns the leaf visibility for scope, falling back through the ancestor chain
+// host:formFactor -> formFactor -> global when a narrower scope is absent from the projection. A scope can disappear
+// from projection after its sole override is cleared (the layout/recommendation no longer names it), and the restored
+// image can bring it back; the ancestor fallback keeps that move visible on both sides of the diff.
+func resolveBackgroundScopeVisibility(vis map[assistantwire.UIPlacementScope]assistantwire.UIPlacementVisibility, scope assistantwire.UIPlacementScope) (assistantwire.UIPlacementVisibility, bool) {
+	if v, ok := vis[scope]; ok {
+		return v, true
+	}
+	if _, formFactor, ok := strings.Cut(scope.String(), ":"); ok && formFactor != "" {
+		if v, ok := vis[assistantwire.UIPlacementScope(formFactor)]; ok {
+			return v, true
+		}
+	}
+	if v, ok := vis[assistantwire.UIPlacementScope("global")]; ok {
+		return v, true
+	}
+	return "", false
+}
+
+// backgroundExplicitSetTarget returns the target scope of the last explicit set_visibility operation on the managed
+// leaf. A batch sends one edit per leaf; the last write wins, matching sequential adapter application.
+func backgroundExplicitSetTarget(ops []assistantwire.UIPlacementOp) (assistantwire.UIPlacementScope, bool) {
+	var scope assistantwire.UIPlacementScope
+	found := false
+	for _, op := range ops {
+		if op.Op != assistantwire.UIPlacementOpSetVisibility || op.Target == nil || op.Target.ID != messageBackgroundActivity {
+			continue
+		}
+		scope = op.Target.Scope
+		found = true
+	}
+	return scope, found
+}
+
+// backgroundCommittedSync resolves the canonical fold visibility a committed placement batch must write after a PATCH
+// or persona_settings restore. It diffs the leaf across the union of projected scopes in the before and after rows, so
+// a move confined to a legacy narrower scope (clear/restore of ios:compact, harmony:compact, android:compact) is
+// detected even when the global sheet never changes. The target rule is:
+//
+//  1. global moved (beforeGlobal != afterGlobal): target afterGlobal;
+//  2. otherwise one or more narrower scopes moved: if every moved narrow scope's post visibility agrees on one
+//     supported value, target that value; otherwise fall back to afterGlobal;
+//  3. nothing moved: sync only when the batch explicitly targets the leaf. An explicit set_visibility resolves the
+//     committed after value at its own target scope (so a same-value rewrite on a legacy narrow scope still expresses
+//     intent); any other touched batch uses afterGlobal. An unrelated edit (move_before, order/slot clear) returns
+//     sync=false and never clobbers a canonical value changed out of band.
+func backgroundCommittedSync(beforeRaw, afterRaw json.RawMessage, view placementView, ops []assistantwire.UIPlacementOp) (assistantwire.UIPlacementVisibility, bool) {
+	after, afterOK := backgroundScopeVisibilityMap(afterRaw, view)
+	if !afterOK {
+		return "", false
+	}
+	before, beforeOK := backgroundScopeVisibilityMap(beforeRaw, view)
+	target := backgroundSyncDecision(before, beforeOK, after, afterOK, ops)
+	return target, target != ""
+}
+
+// backgroundSyncDecision applies the three-tier target rule to two already-projected scope visibility maps. It is
+// separated from row loading so the absent-scope ancestor fallback and disagreement paths can be pinned with synthetic
+// projections.
+func backgroundSyncDecision(before map[assistantwire.UIPlacementScope]assistantwire.UIPlacementVisibility, beforeOK bool, after map[assistantwire.UIPlacementScope]assistantwire.UIPlacementVisibility, afterOK bool, ops []assistantwire.UIPlacementOp) assistantwire.UIPlacementVisibility {
+	afterGlobal, afterGlobalOK := resolveBackgroundScopeVisibility(after, "global")
+	beforeGlobal, beforeGlobalOK := resolveBackgroundScopeVisibility(before, "global")
+	if beforeOK && afterGlobalOK && beforeGlobalOK && beforeGlobal != afterGlobal {
+		return afterGlobal
+	}
+
+	scopes := make(map[assistantwire.UIPlacementScope]struct{})
+	for scope := range before {
+		scopes[scope] = struct{}{}
+	}
+	for scope := range after {
+		scopes[scope] = struct{}{}
+	}
+	var movedAfter []assistantwire.UIPlacementVisibility
+	for scope := range scopes {
+		if scope == "global" {
+			continue
+		}
+		beforeVis, beforePresent := resolveBackgroundScopeVisibility(before, scope)
+		afterVis, afterPresent := resolveBackgroundScopeVisibility(after, scope)
+		if !beforePresent || !afterPresent || beforeVis == afterVis {
+			continue
+		}
+		movedAfter = append(movedAfter, afterVis)
+	}
+	if len(movedAfter) > 0 {
+		target := movedAfter[0]
+		unanimous := true
+		for _, vis := range movedAfter[1:] {
+			if vis != target {
+				unanimous = false
+				break
+			}
+		}
+		if unanimous {
+			if _, supported := BackgroundActivityFolded(target); supported {
+				return target
+			}
+		}
+		if afterGlobalOK {
+			return afterGlobal
+		}
+		return target
+	}
+
+	if !backgroundActivityVisibilityTouched(ops) {
+		return ""
+	}
+	if scope, explicit := backgroundExplicitSetTarget(ops); explicit {
+		if target, ok := resolveBackgroundScopeVisibility(after, scope); ok {
+			return target
+		}
+	}
+	if afterGlobalOK {
+		return afterGlobal
+	}
+	return ""
 }
 
 // A Manager can be rebound to another Hub. A previously accepted layout belongs to its original complete owner.
@@ -218,8 +329,7 @@ func (h handler) patch(w http.ResponseWriter, r *http.Request, st Store, owner a
 		return
 	}
 	var result uiplacementsadapt.Record
-	var beforeVis assistantwire.UIPlacementVisibility
-	var beforeOK bool
+	var beforeRaw json.RawMessage
 	_, err = st.UpdateSetting(r.Context(), settingKey(owner), func(current json.RawMessage) (json.RawMessage, error) {
 		switch {
 		case req.Owner != owner:
@@ -229,9 +339,9 @@ func (h handler) patch(w http.ResponseWriter, r *http.Request, st Store, owner a
 		case len(current) == 0:
 			result.Rejection = &assistantwire.UIPlacementRejection{Code: assistantwire.UIPlacementRejectCodeRevisionConflict, Reread: true}
 		default:
-			// Capture the pre-commit placement visibility from the same row the adapter patches, so the post-commit
-			// sync can tell a leaf move (clear/adopt/undo) from an unrelated edit.
-			beforeVis, beforeOK = committedBackgroundVisibility(current, view)
+			// Capture the pre-commit row bytes the adapter patches, so the post-commit sync can diff every scope
+			// (including legacy narrower sheets) and tell a leaf move (clear/adopt/undo) from an unrelated edit.
+			beforeRaw = append(json.RawMessage(nil), current...)
 			update, err := uiplacementsadapt.Patch(view.record(current), view.recommendation, req, newRevision())
 			if err != nil {
 				return nil, err
@@ -258,19 +368,17 @@ func (h handler) patch(w http.ResponseWriter, r *http.Request, st Store, owner a
 		// Converge the canonical profile bool with the committed placement leaf on both wire views. The placement
 		// row remains the generic layout/revision record; read-side reconciliation makes the bool authoritative.
 		//
-		// Sync from the committed result rather than the request op: clear_override, adopt_recommendation and
-		// undo_grouped_adoption do not carry the final visibility, and the adapter resolves it. An explicit leaf
-		// set always expresses intent (including a same-value rewrite that must win over an out-of-band canonical
-		// change); every other batch syncs only when the committed leaf actually moved, so an unrelated layout edit
-		// never clobbers a fold value changed from another surface.
+		// Sync from the committed before/after rows rather than the request op: clear_override, adopt_recommendation
+		// and undo_grouped_adoption do not carry the final visibility, and the adapter resolves it. The diff covers
+		// every scope so a move confined to a legacy narrower sheet is not missed. An explicit leaf set always
+		// expresses intent (including a same-value rewrite that must win over an out-of-band canonical change); every
+		// other batch syncs only when a committed leaf actually moved, so an unrelated layout edit never clobbers a
+		// fold value changed from another surface.
 		if h.backgroundActivity != nil && owner.Kind == assistantwire.UIPlacementOwnerKindHubPublic {
-			afterVis, afterOK := committedBackgroundVisibility(result.Stored, view)
+			targetVis, sync := backgroundCommittedSync(beforeRaw, result.Stored, view, req.Operations)
 			requestedVis, explicitSet := backgroundActivityVisibility(req.Operations)
-			touched := backgroundActivityVisibilityTouched(req.Operations)
-			moved := afterOK && beforeOK && beforeVis != afterVis
-			// Explicit leaf edits always express intent; target-less grouped undo is caught by the move diff.
-			if (touched || moved) && afterOK {
-				if err := h.backgroundActivity.SetVisibility(r.Context(), afterVis); err != nil {
+			if sync {
+				if err := h.backgroundActivity.SetVisibility(r.Context(), targetVis); err != nil {
 					unavailable(w)
 					return
 				}

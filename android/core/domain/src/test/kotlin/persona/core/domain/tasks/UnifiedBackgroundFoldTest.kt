@@ -523,6 +523,11 @@ class UnifiedBackgroundFoldTest {
         assertEquals("owner", signalFor(buildJsonObject {
             put("verdict", "accepted"); put("user_check", "true")
         }))
+        // Round-2 P2: the discriminating quoted value is "false". kotlinx booleanOrNull leniently parses it to false,
+        // which would fold the round; Go json.Unmarshal rejects the string for a bool field and fails closed owner.
+        assertEquals("owner", signalFor(buildJsonObject {
+            put("verdict", "accepted"); put("user_check", "false")
+        }))
         assertEquals("owner", signalFor(buildJsonObject {
             put("verdict", "accepted"); put("user_check", 1)
         }))
@@ -534,6 +539,15 @@ class UnifiedBackgroundFoldTest {
         )
         val stringCheckResults = stringCheck.filter { it.kind == "tool_result" }.associateBy { it.toolUseId!! }
         assertTrue(supervisionVisible(stringCheck, stringCheckResults, live = false))
+
+        // Quoted "false" must likewise stay owner-visible through the legacy scan (not fold as a false boolean).
+        val quotedFalseCheck = listOf(
+            user(53, "supervise", conv),
+            use(54, "task_review", buildJsonObject { put("verdict", "accepted"); put("user_check", "false") }),
+            result(55, 54, "Accepted."),
+        )
+        val quotedFalseResults = quotedFalseCheck.filter { it.kind == "tool_result" }.associateBy { it.toolUseId!! }
+        assertTrue(supervisionVisible(quotedFalseCheck, quotedFalseResults, live = false))
 
         // Missing / null fields keep Go zero values: verdict "" falls to default (fold), user_check false folds.
         assertNull(signalFor(buildJsonObject { }))
@@ -563,6 +577,10 @@ class UnifiedBackgroundFoldTest {
             """{"message":"1 card went up the chain."}""",
             """{"background":"true"}""",
             """{"background":true,}""",
+            // Round-2 P3: a literal (unescaped) C0 control inside a string is invalid JSON for Go's decoder.
+            "{\"background\":true,\"message\":\"a\nb\"}",
+            "{\"background\":true,\"message\":\"a\tb\"}",
+            "{\"background\":true,\"message\":\"a\u0000b\"}",
         )
         failClosed.forEach { body ->
             assertFalse("expected fail-closed for $body", parseInternalAskEscalateJSON(body))
@@ -573,6 +591,8 @@ class UnifiedBackgroundFoldTest {
         // The canonical minimal and message-bearing receipts remain internal (folded).
         assertTrue(parseInternalAskEscalateJSON("""{"background":true}"""))
         assertTrue(parseInternalAskEscalateJSON("""{"background":true,"message":"climbed to main"}"""))
+        // Escaped control sequences are valid JSON and decode to the control character; only raw ones are rejected.
+        assertTrue(parseInternalAskEscalateJSON("{\"background\":true,\"message\":\"a\\nb\"}"))
 
         // An escaped key that is NOT a duplicate is an ordinary valid key only when it is one of the allowed names;
         // an escaped "message" decodes to message and is accepted with a string value.

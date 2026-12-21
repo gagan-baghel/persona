@@ -50,7 +50,7 @@ func TestCodedPrefersThePlanTasksCode(t *testing.T) {
 
 // Retry is offered for a failed start from a conversation whose code a plain retry can get past.
 func TestRetryHelpsOnlyWhereItCan(t *testing.T) {
-	for _, code := range []string{DirectoryMissing, proto.CodeClaudeNotLoggedIn, proto.CodeCodexNotLoggedIn, proto.CodeLauncherMissing} {
+	for _, code := range []string{DirectoryMissing, proto.CodeDirectoryUnavailable, proto.CodeDirectoryUntypable, proto.CodeClaudeNotLoggedIn, proto.CodeCodexNotLoggedIn, proto.CodeLauncherMissing} {
 		if RetryHelps(true, true, code) {
 			t.Errorf("%s offers Retry", code)
 		}

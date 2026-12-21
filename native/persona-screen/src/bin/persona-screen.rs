@@ -46,6 +46,14 @@ fn run(argv: &[String]) -> i32 {
             parsed.codec.as_deref(),
             parsed.window,
         ),
+        Mode::Version => {
+            println!(
+                "persona-screen {} (wire {})",
+                env!("CARGO_PKG_VERSION"),
+                persona_screen::wire::PROTOCOL_VERSION
+            );
+            0
+        }
         Mode::Stream { endpoint, token } => match run_stream(endpoint, &token, parsed.fake) {
             Ok(()) => 0,
             Err(e) => {

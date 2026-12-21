@@ -330006,6 +330006,75 @@
         }
       }
     },
+    "Persona can’t confirm which Agent will run on this computer. If you confirm, it starts with the selected permission. [Agent Permissions]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona can’t confirm which Agent will run on this computer. If you confirm, it starts with the selected permission."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このコンピュータで実際にどの Agent が動くか、Persona では確認できません。確認すると、選択した権限で開始します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona 无法确认这台电脑上实际会运行哪个 Agent。你确认后，会按所选权限启动。"
+          }
+        }
+      }
+    },
+    "I confirm — start with %@ [Agent Permissions]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I confirm — start with %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確認して%@で開始"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我确认，用%@启动"
+          }
+        }
+      }
+    },
+    "Confirmed: starts with %@ [Agent Permissions]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirmed: starts with %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確認済み：%@で開始します"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已确认：开始时用%@启动"
+          }
+        }
+      }
+    },
     "Start 1 ready task [Agent Permissions]": {
       "extractionState": "manual",
       "localizations": {

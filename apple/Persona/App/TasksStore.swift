@@ -906,7 +906,7 @@ final class TasksStore {
 
     @discardableResult
     func start(_ plan: TaskPlan, edits: [PlanTask]? = nil, remember: Bool = false, scheduleGrant: Bool = false,
-               permissions: [TaskPermissionPreview]? = nil, startReadyOnly: Bool = false,
+               permissions: [TaskPermissionPreview]? = nil, startReadyOnly: Bool = false, confirmUnverified: [Int] = [],
                api injected: APIClient? = nil) async -> PlanStartResult {
         guard let api = injected ?? client(for: plan), !busyPlans.contains(plan.id) else { return .failed }
         let ticket = generation
@@ -915,7 +915,8 @@ final class TasksStore {
         defer { if generation == ticket { busyPlans.remove(plan.id) } }
         do {
             let started = try await api.startPlan(plan.id, edits: edits, remember: remember, scheduleGrant: scheduleGrant,
-                                                  permissions: permissions, startReadyOnly: startReadyOnly)
+                                                  permissions: permissions, startReadyOnly: startReadyOnly,
+                                                  confirmUnverified: confirmUnverified)
             guard generation == ticket else { return .failed }
             received(started)
             reloadTodos(api: injected)

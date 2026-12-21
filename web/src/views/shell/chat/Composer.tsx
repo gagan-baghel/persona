@@ -805,22 +805,26 @@ function ComposerBody({
     // grows by the box's height for that layout, the browser clamps the chat's scroll offset to the taller view, and
     // with the box back the chat sits that much above its newest line (#5375). Under the cap the chat's own
     // ResizeObserver brought the end back; at the cap the chat's height no longer changes, so every key left it there.
+    // Every read comes before the first write, so they share one layout; the collapse costs one more. Read after a
+    // write, each read laid the page out again: four layouts per measure, on every switch of conversation (#36378).
     const holder = el.parentElement;
     const held = holder?.style.minHeight ?? "";
-    if (holder) holder.style.minHeight = `${holder.getBoundingClientRect().height}px`;
-    sizedFor.current = { draft, compact, imageExpanded, el, key: draftKey };
+    const holderHeight = holder?.getBoundingClientRect().height;
     // the collapse resets the box's own scroll: put it back, or a long draft jumps to its first line on every key
     const top = el.scrollTop;
+    const css = getComputedStyle(el);
+    const line = parseFloat(css.lineHeight) || 24;
+    const pad = (parseFloat(css.paddingTop) || 0) + (parseFloat(css.paddingBottom) || 0);
+    if (holder) holder.style.minHeight = `${holderHeight}px`;
+    sizedFor.current = { draft, compact, imageExpanded, el, key: draftKey };
     el.style.height = "0px";
     const h = el.scrollHeight;
     // Both widths use the measured six-line cap before paint; CSS leaves room for Send in very short viewports.
     // Longer drafts scroll inside the same native textarea.
     el.style.height = `${Math.max(h, 24)}px`;
-    el.scrollTop = top;
+    // writing a scroll offset lays the page out: a box at its top keeps it without one
+    if (top) el.scrollTop = top;
     if (holder) holder.style.minHeight = held;
-    const css = getComputedStyle(el);
-    const line = parseFloat(css.lineHeight) || 24;
-    const pad = (parseFloat(css.paddingTop) || 0) + (parseFloat(css.paddingBottom) || 0);
     const cap = COMPOSER_LINES * line + pad;
     const over = offersExpand(lineCount(h - pad, line), COMPOSER_LINES);
     setGrow((g) => (g.cap === cap && g.over === over ? g : { cap, over }));

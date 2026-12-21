@@ -1234,6 +1234,7 @@ data class SpatialUiState(
     val extensionMarkets: SpatialExtensionMarketsState = SpatialExtensionMarketsState(),
     val todosWorkbench: SpatialTodosWorkbenchState = SpatialTodosWorkbenchState(),
     val sessionFilesBySession: Map<SessionKey, SpatialSessionFilesState> = emptyMap(),
+    val transcriptMutationsBySession: Map<SessionKey, SpatialTranscriptMutationState> = emptyMap(),
     val secondOpinions: Map<String, SpatialSecondOpinionState> = emptyMap(),
     val savedPrompts: SpatialSavedPromptsState = SpatialSavedPromptsState(),
     val starredMessages: SpatialStarredMessagesState = SpatialStarredMessagesState(),
@@ -1282,6 +1283,10 @@ data class SpatialUiState(
     val swarmBoard: SpatialSwarmBoardState = SpatialSwarmBoardState(),
     val machineTelemetry: SpatialMachineTelemetryState = SpatialMachineTelemetryState(),
     val serverSettings: SpatialServerSettingsState = SpatialServerSettingsState(),
+    val assistantThreads: SpatialAssistantThreadsState = SpatialAssistantThreadsState(),
+    val assistantMemory: SpatialAssistantMemoryState = SpatialAssistantMemoryState(),
+    val assistantRoutines: SpatialAssistantRoutinesState = SpatialAssistantRoutinesState(),
+    val assistantModels: SpatialAssistantModelsState = SpatialAssistantModelsState(),
     /**
      * Value-transparent cross-copy memo preserving derived session/machine/interaction projections
      * across high-frequency `copy(...)` mutations (`terminalSnapshots`, `drafts`, `voiceState`, notices).

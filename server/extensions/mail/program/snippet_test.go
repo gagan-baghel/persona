@@ -278,3 +278,15 @@ func TestIMAPWrongBoundaryWithLongBody(t *testing.T) {
 		t.Errorf("full snippet=%q body=%q", msg.Snippet, msg.Text)
 	}
 }
+
+func TestIMAPNestedBrokenBoundaries(t *testing.T) {
+	const header = "Content-Type: multipart/mixed; boundary=wrong\r\n\r\n"
+	const body = "--outer\r\nContent-Type: multipart/alternative; boundary=also-wrong\r\n\r\n--inner\r\nContent-Type: text/plain\r\n\r\nRead me\r\n--inner--\r\n--outer--\r\n"
+	if got := snippetOf(listSections(header, body)); got != "Read me" {
+		t.Errorf("list preview=%q", got)
+	}
+	msg := messageFrom(&MailAccount{}, "INBOX", &imapclient.FetchMessageBuffer{Envelope: &imap.Envelope{}, UID: 7, BodySection: []imapclient.FetchBodySectionBuffer{{Section: &imap.FetchItemBodySection{}, Bytes: []byte(header + body)}}})
+	if msg.Snippet != "Read me" || strings.TrimSpace(msg.Text) != "Read me" {
+		t.Errorf("message preview=%q body=%q", msg.Snippet, msg.Text)
+	}
+}

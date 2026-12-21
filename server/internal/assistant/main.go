@@ -50,6 +50,7 @@ import (
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/spendcap"
+	"github.com/nwverse/persona/server/internal/stoploss"
 	"github.com/nwverse/persona/server/internal/update"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -348,17 +349,11 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		database.Close()
 	}()
 	poolLimits.CheckCapacity(ctx, database, logf)
-	// Acquire the single-writer manager lease with a strictly monotonic epoch before starting background loops or
-	// state writers; fence every manager setting write against this epoch and release it after in-flight work drains.
-	writerLease, err := acquireManagerWriterLease(ctx, database, writerLeaseHolderID(o.ID), defaultWriterLeaseTTL, defaultWriterLeaseRetry, logf)
+	leaseSession, err := dbpools.StartWriterLeaseSession(ctx, database, writerLeaseHolderID(o.ID), defaultWriterLeaseTTL, defaultWriterLeaseRetry, defaultWriterLeaseReleaseTimeout, stop, logf)
 	if err != nil {
 		return fmt.Errorf("writer lease: %w", err)
 	}
-	stopWriterLease, leaseFence := startWriterLeaseRenewal(ctx, database, writerLease, defaultWriterLeaseTTL, stop, logf)
-	defer func() {
-		stopWriterLease()
-		releaseManagerWriterLease(database, writerLease, logf)
-	}()
+	defer leaseSession.StopAndRelease()
 	defer func() {
 		_ = spendcap.Default().ShutdownWithTimeout(3 * time.Second)
 		spendcap.Default().Configure(spendcap.WithWindowStore(nil))
@@ -400,6 +395,12 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		UsageOwners:    func(ctx context.Context) (devices.UsageOwnerLookup, error) { return svc.usageOwners(ctx) },
 		OnSessionUsage: func(ctx context.Context, machine wireids.MachineID, session wireids.SessionID, _ string, byModel map[string]proto.UsageCounts, incremental bool) {
 			budgetRuntime(svc).RecordSessionUsage(ctx, machine, session, byModel, incremental)
+		},
+		StopLossSnapshot: func(ctx context.Context) (proto.StopLossSnapshot, error) {
+			return stopLossCtrl(svc).Hydrate(ctx)
+		},
+		StopLossCheck: func(ctx context.Context, target stoploss.Target) stoploss.Decision {
+			return evalStopLossTarget(svc, ctx, target)
 		},
 		Logf:         log.New(stderr, "devices: ", log.LstdFlags).Printf,
 		ProjectState: func(st devicewire.States) devicewire.States { return svc.logicalHistory().LogicalProjectStates(st) },
@@ -452,8 +453,11 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		DialRelay: dialRelay,
 		Connected: func() bool { return bh.Client().Peer() != nil },
 		// The official DeepSeek launchers' prepaid balances (#11825): the manager holds their sealed keys.
-		LauncherBalances: func(ctx context.Context) ([]proto.UsageAccount, bool) { return svc.models().LauncherBalances(ctx) },
-		Hub:              lazyHost{c: func() *bus.Client { return bh.Client() }, devicesChanged: func() { svc.invalidateDevicesList() }}}, report)
+		LauncherBalances:    func(ctx context.Context) ([]proto.UsageAccount, bool) { return svc.models().LauncherBalances(ctx) },
+		WriterEpoch:         leaseSession.Epoch,
+		SideEffectGate:      leaseSession.Gate(),
+		OnStaleManagerEpoch: func() { svc.observeStoreWriteErr(db.ErrWriterLeaseLost) },
+		Hub:                 lazyHost{c: func() *bus.Client { return bh.Client() }, devicesChanged: func() { svc.invalidateDevicesList() }}}, report)
 	// The run-time module switch (the modules settings row), read once here, before the extensions: the kernel and every
 	// provider seam (moduleswitch) get the same list, so a module switched off is absent as one built out.
 	assistantStore := repositorystore.New(database)
@@ -465,7 +469,7 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 	bh = NewBusHub(BusOptions{ID: o.ID, Hub: hub, Token: token, HTTPClient: httpClient, OnHubPins: onHubPins, Version: version, Deploy: deploy,
 		HostDataDir: o.HostDataDir, ConfigFile: o.ConfigFile, Outbox: database,
 		Logf: logf, Devices: devs, StopWhenRevoked: o.StopWhenRevoked, StopWhenRejected: o.TokenFirst,
-		StopForRestart: stopForRestart})
+		StopForRestart: stopForRestart, OnWake: leaseSession.VerifyWake, SideEffectGate: leaseSession.Gate()})
 	bh.initDRQuarantine(ctx)
 	svc = New(Options{Hub: bh, Store: func() Store { return assistantStore }, Logf: logf, Devices: devs,
 		ModulesOff: modulesOff,
@@ -475,6 +479,7 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		HealthCatalogDir: filepath.Join(home, "health-assets", "catalog")})
 	// Bind document delivery before exposing the service to requests or reconnects.
 	svc.initSpaceDocs(ctx)
+	_ = stopLossCtrl(svc)
 	// The assistant's pages (Dashboards, #15017) are the built-in manager's: the hub relays the extensions' routes to
 	// the default manager, and no other has pages (views/pages_ui.go).
 	var pages extmgr.Pages
@@ -535,8 +540,18 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		svc.decisionScratchRoot = filepath.Join(o.HostDataDir, "assistant", ".scratch")
 	}
 	svc.running.Store(&ctx)
-	svc.setWriterLeaseLostHandler(stop)
-	svc.writerLease.SetFence(leaseFence) // its sends stop when the lease is no longer certainly its own
+	svc.setWriterLeaseLostHandler(leaseSession.TriggerLost)
+	svc.writerLease.SetFence(leaseSession.Fence()) // its sends stop when the lease is no longer certainly its own
+	if gen, rerr := RestoreHandoverSnapshot(ctx, svc); rerr != nil {
+		logf("handover snapshot restore skipped: %v", rerr)
+	} else if gen > 0 {
+		logf("handover snapshot restored (generation %d)", gen)
+		if l := database.WriterLease(); l == nil || !l.Probation {
+			if cerr := ConfirmHandoverSnapshot(ctx, svc, gen); cerr != nil {
+				logf("handover snapshot confirm (generation %d): %v", gen, cerr)
+			}
+		}
+	}
 	// When the north star's recording began (northstar/north_star.go).
 	go svc.northStar().RecordingStarted(ctx)
 	if o.Ready != nil {
@@ -569,6 +584,11 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		}()
 	}
 	err = peers.Run(ctx, stop, func(ctx context.Context) error { return bh.Run(ctx, svc) })
+	snapCtx, snapCancel := context.WithTimeout(db.Control(context.Background()), defaultWriterLeaseReleaseTimeout)
+	if _, serr := CaptureHandoverSnapshot(snapCtx, svc); serr != nil {
+		logf("handover snapshot capture on stop: %v", serr)
+	}
+	snapCancel()
 	if developmentDone != nil {
 		if image := <-developmentDone; image != nil {
 			return image
@@ -603,7 +623,7 @@ func (l lazyHost) Call(ctx context.Context, method string, params, out any) erro
 func (l lazyHost) Notify(event string, params any) error {
 	if bc, ok := params.(Broadcast); ok && event == assistantwire.EventBroadcast && l.b != nil {
 		if bh := l.b(); bh != nil && bh.out != nil {
-			return bh.sendBroadcast(context.Background(), bc)
+			return bh.sendBroadcast(bh.serveCtx(), bc)
 		}
 	}
 	return l.c().Notify(event, params)

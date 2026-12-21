@@ -1,5 +1,14 @@
 # Lessons: Claude Code, Codex, and herdr
 
+## An Antigravity input box can follow an eligibility refusal (#36447)
+
+Check a fresh terminal start separately from a working ACP session. A resident terminal server has its own
+environment. The companion can discover a system proxy even when the shell has none. Apply a system default only
+to the plain command in its private start file and respect explicit choices, including an empty proxy variable.
+The CLI can still refuse access and paint its usual footer. Look for the current warning before typing and while
+confirming an unacknowledged submission. A refused start and an uncertain paste need different recovery text.
+Never include the account diagnostic in that text.
+
 ## Run companion fixtures with and without the runtime package (#34520)
 
 An empty package hash can pass in a source checkout and fail during the handshake after packaging.

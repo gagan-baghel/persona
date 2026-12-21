@@ -1,3 +1,4 @@
+// Universal re-exec child entry for -test.run=^TestAgyWarmFakeACPHelper$; keep this file out of node_shard tags (Refs #33387).
 package node
 
 import (
@@ -26,7 +27,6 @@ import (
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 // TestAgyWarmFakeACPHelper is re-executed as a subprocess by the warm-pool tests to emulate both
@@ -37,6 +37,34 @@ func TestAgyWarmFakeACPHelper(t *testing.T) {
 		return
 	}
 	os.Exit(runFakeAgyHelper(os.Args[1:]))
+}
+
+// soleWorkerLocked is the worker of the pool's only process key, nil when it has none; the caller holds p.Lock().
+// Tests that run a single launcher use it.
+func (p *agyModelRunPool) soleWorkerLocked() *agyWarmWorker {
+	return agyWarmWorkerFromMP(p.SoleWorkerLocked())
+}
+
+func setAgyWarmManaged(n *Node, launchers ...proto.ManagedLauncher) {
+	n.managed.mu.Lock()
+	defer n.managed.mu.Unlock()
+	if n.managed.byID == nil {
+		n.managed.byID = map[string]proto.ManagedLauncher{}
+	}
+	for _, l := range launchers {
+		n.managed.byID[l.Name] = l
+	}
+}
+
+func warmWorkerPID(t *testing.T, fx *fakeAgyWarmFixture) int {
+	t.Helper()
+	pool := fx.node.agyPool()
+	pool.Lock()
+	defer pool.Unlock()
+	if pool.soleWorkerLocked() == nil {
+		return 0
+	}
+	return pool.soleWorkerLocked().PID()
 }
 
 type fakeAgyTraceEvent struct {
@@ -792,88 +820,6 @@ func runFakeAgyHelper(args []string) int {
 
 func bytesTrimSpace(b []byte) []byte {
 	return []byte(strings.TrimSpace(string(b)))
-}
-
-type fakeAgyWarmFixture struct {
-	home      string
-	realAgy   string
-	tracePath string
-	node      *Node
-	exePath   string
-}
-
-func setupFakeAgyWarm(t *testing.T, extraEnv map[string]string) *fakeAgyWarmFixture {
-	t.Helper()
-	sh := loginShellProgram()
-	if sh == "" {
-		t.Skip("no supported login shell")
-	}
-	if _, err := exec.LookPath(sh); err != nil {
-		t.Skipf("login shell %q unavailable: %v", sh, err)
-	}
-	testBin, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	tracePath := filepath.Join(t.TempDir(), "trace.ndjson")
-	var envLines strings.Builder
-	envLines.WriteString("export PERSONA_FAKE_ACP_HELPER=1\n")
-	envLines.WriteString("export FAKE_ACP_TRACE=" + shellQuote(tracePath) + "\n")
-	for k, v := range extraEnv {
-		envLines.WriteString("export " + k + "=" + shellQuote(v) + "\n")
-	}
-	script := "#!/bin/sh\n" + envLines.String() + `exec ` + shellQuote(testBin) + ` -test.run=^TestAgyWarmFakeACPHelper$ -- "$@"` + "\n"
-	home := t.TempDir()
-	binDir := filepath.Join(home, "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	exe := fakeexe.Write(t, filepath.Join(binDir, "agy"), script) // agy.exe on Windows (#32726)
-	rcLine := "export PATH=" + scriptPath(binDir) + ":$PATH\n"
-	for _, rc := range []string{".zshrc", ".bashrc", ".bash_profile"} {
-		if err := os.WriteFile(filepath.Join(home, rc), []byte(rcLine), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("HOME", home)
-	clearPersonaHome(t)
-	t.Setenv("SHELL", sh)
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	agygeminidir.ForgetAll() // fixtures reuse launcher names
-	t.Cleanup(agygeminidir.ForgetAll)
-	withShellLaunchers(t)
-	launcherCache.Lock()
-	launcherCache.list = []proto.Launcher{{Name: "agy", Source: "zshrc", Agent: "agy"}}
-	launcherCache.Unlock()
-	probeCache.Lock()
-	oldAt, oldGot := probeCache.at, probeCache.got
-	probeCache.at = map[string]time.Time{"agy": time.Now()}
-	probeCache.got = map[string]proto.LauncherDetail{"agy": {Agent: "agy"}}
-	probeCache.Unlock()
-	t.Cleanup(func() {
-		probeCache.Lock()
-		probeCache.at, probeCache.got = oldAt, oldGot
-		probeCache.Unlock()
-	})
-	realAgy := filepath.Join(home, ".gemini", "antigravity-cli")
-	if err := os.MkdirAll(realAgy, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(realAgy, "antigravity-oauth-token"), []byte("tok-v1"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(realAgy, "settings.json"), []byte(`{"modelProvider":"oauth"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	n := &Node{home: home, dir: filepath.Join(home, ".persona"), logger: log.New(io.Discard, "", 0)}
-	t.Cleanup(n.closeAgyModelRunPool)
-	return &fakeAgyWarmFixture{
-		home:      home,
-		realAgy:   realAgy,
-		tracePath: tracePath,
-		node:      n,
-		exePath:   exe,
-	}
 }
 
 func readFakeTrace(t *testing.T, path string) []fakeAgyTraceEvent {

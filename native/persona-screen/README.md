@@ -24,7 +24,7 @@ pair's screen session (`server/internal/modules/screen-share/nodescreen/screenhe
 | `capture` | The capture trait, a synthetic source for tests, and `capture::dxgi`, `capture::wgc` and `capture::gdi` for Windows (tried in that order). |
 | `encode` | The encoder trait, a fake encoder for tests, and `encode::mf` for Windows. |
 | `annexb` | Annex B to length-prefixed NAL units; parameter sets. |
-| `args` | Command line: `--connect <host:port> --token <t>`, `--preflight`, `--diagnose`, `--bench <seconds>`, `--codec <name>`, `--window`, `--display <n>`, `--fake`. |
+| `args` | Command line: `--connect <host:port> --token <t>`, `--preflight`, `--diagnose`, `--bench <seconds>`, `--codec <name>`, `--window`, `--display <n>`, `--fake`, `version`. |
 | `bench` | `--bench`: capture and encode for a while on this machine and print codec, size, frames, bitrate, the capture and encode medians and whether it paused. The one-command check on a real Windows machine. |
 
 Everything except `capture::dxgi` and `encode::mf` is portable and has no clock or I/O of its own, so the tests drive
@@ -56,6 +56,33 @@ cargo build --release --target x86_64-pc-windows-msvc   # the binary (needs the 
 
 The node looks for `persona-screen.exe` next to its own executable and in `~/.persona/bin`; `PERSONA_SCREEN_HELPER`
 names one explicitly. Without it `screen.dial` answers `video_unavailable` and the client keeps the VNC picture.
+
+## The `version` subcommand
+
+`persona-screen version` prints one line and exits 0:
+
+```sh
+persona-screen.exe version     # persona-screen 0.1.0 (wire 1)
+```
+
+The version is the crate's own (`CARGO_PKG_VERSION`) and the number in parentheses is
+`persona_screen::wire::PROTOCOL_VERSION` (`src/wire.rs`), the video wire this build speaks. The node runs it on a freshly
+downloaded binary before swapping it in (`server/internal/modules/screen-share/nodescreen/screenhelper_install.go`):
+the line must name `persona-screen` and carry the wire number that node speaks, or the build is refused as a
+`bad_helper`.
+
+## The release script
+
+`release.sh <out dir> [<os>/<arch> ...]` writes `<out dir>/persona-screen-windows-amd64.exe` for
+`scripts/release/publish.sh`, which gzips it into the release as `persona-screen-windows-amd64.exe.gz`. The default
+platform is `windows/amd64`; another platform is skipped with a `note:` line. The build needs cargo, the Rust target
+`x86_64-pc-windows-gnu` and the mingw-w64 linker `x86_64-w64-mingw32-gcc`; a machine without them skips the platform
+with a `note:` line and exits 0, so a release is never blocked by a missing helper toolchain. The last line is
+`SCREEN-RELEASE: <n> built, <m> skipped`, with `, <k> failed` appended when a build failed; a run that ends before the
+builds prints no such line at all, and the caller must treat a missing one as a failure. A build that could run and
+failed exits 1, and the caller must not swallow that. The build goes to a target directory outside the checkout and
+outside `$HOME`, and this computer's paths are remapped out of the binary
+(`scripts/release/check_bundle_privacy.py` scans the release for them).
 
 ## Status
 

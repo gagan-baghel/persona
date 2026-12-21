@@ -5,15 +5,20 @@
 // the page has neither its address nor its key, only a placeholder DSN the server drops.
 //
 // It traces page loads, navigations, the app's own API requests (with `traceparent`, so the server continues the same
-// trace), Web Vitals, interactions (INP), long tasks and long animation frames, at the server's own trace ratio. It
-// takes the page's errors from lib/error-hook.ts's listeners (lib/error-reports.ts hands them over while it runs), so
-// they are reported once, here, and not to the server's error reports. It records a masked replay of the whole page
-// (lib/sentry/sentry-replay.ts, its own chunk) and, where the hub's Document-Policy allows the JS Self-Profiling API
-// (Chromium), profiles the page from the start until it closes, slow or not, inside a trace or not. Everything passes
-// lib/sentry/scrub.ts first.
+// trace), Web Vitals, interactions (INP), long tasks and long animation frames, every resource the page loads, user
+// timing marks and element timing, back/forward cache restores, and a streamed response until its body is in, at the
+// server's own trace ratio. Each request span and each trace's root span carries the connection as the browser says it,
+// and a request its sizes and two response headers (lib/sentry/net.ts). It reports an API request the server answered
+// with a 5xx, and the browser's own reports (deprecations, interventions, crashes). It takes the page's errors from
+// lib/error-hook.ts's listeners (lib/error-reports.ts hands them over while it runs), so they are reported once, here,
+// and not to the server's error reports. It records a masked replay of the whole page (lib/sentry/sentry-replay.ts, its
+// own chunk) and, where the hub's Document-Policy allows the JS Self-Profiling API (Chromium), profiles the page from the
+// start until it closes, slow or not, inside a trace or not. Everything passes lib/sentry/scrub.ts first: no body, no
+// cookie, a header only from REQUEST_HEADERS and RESPONSE_HEADERS, every URL as its template.
 // Never throws.
 import {
   addBreadcrumb,
+  bfcacheMetricsIntegration,
   breadcrumbsIntegration,
   browserProfilingIntegration,
   browserSessionIntegration,
@@ -22,11 +27,19 @@ import {
   close,
   createTransport,
   dedupeIntegration,
+  elementTimingIntegration,
   eventFiltersIntegration,
+  fetchStreamPerformanceIntegration,
   functionToStringIntegration,
+  getClient,
+  getRootSpan,
+  httpClientIntegration,
+  httpContextIntegration,
   init,
   linkedErrorsIntegration,
+  reportingObserverIntegration,
   uiProfiler,
+  userTimingIntegration,
   type BrowserOptions,
   type SeverityLevel,
 } from "@sentry/react";
@@ -35,7 +48,8 @@ import { api, ApiError } from "../api";
 import { BASE, stripBase } from "../base";
 import { parse } from "../router";
 import { entryBuild, pageType, regionOf, testidOp } from "../rum/names";
-import { scrubBreadcrumb, scrubEnvelope, scrubEvent, scrubSpan, type Scrubbers } from "./scrub";
+import { connectionAttributes, ResourceSizes, responseHeaderAttributes } from "./net";
+import { REQUEST_HEADERS, RESPONSE_HEADERS, scrubBreadcrumb, scrubEnvelope, scrubEvent, scrubSpan, type Scrubbers } from "./scrub";
 
 export const SDK_FEATURE = "telemetry_sdk";
 /** The forwarding route, under the API (api() adds /api/v1). */
@@ -44,6 +58,8 @@ export const TUNNEL_PATH = "/telemetry/envelope";
 export const PLACEHOLDER_DSN = "https://web@persona.invalid/1";
 /** The page's own reports are no request of the app's. */
 const OWN_REPORTS = /\/api\/v1\/(?:telemetry\/|error-reports)/;
+/** The app's own API requests, its reports left out: what is traced, and a 5xx of which is reported. */
+const apiRequests = () => new RegExp(`^(?:${escapeRegExp(location.origin)})?${escapeRegExp(BASE)}/api/v1/(?!telemetry/|error-reports)`);
 /** A body this big or smaller may go with keepalive as the page is hidden (the browser's limit is 64 KB in all). */
 const KEEPALIVE_MOST = 60_000;
 /** A body bigger than this goes gzipped (Content-Encoding: gzip, which the server takes). */
@@ -152,9 +168,11 @@ export async function startSentry(deps: SentryDeps): Promise<SentryHandle | null
     let stopped = false;
     let stopReplay: (() => void) | null = null;
     let rotate: ReturnType<typeof setInterval> | undefined;
+    const sizes = new ResourceSizes();
     const stop = () => {
       if (stopped) return;
       stopped = true;
+      sizes.stop();
       // the profiler and the recorder outlive close(), and the recorder sends past it: both are stopped first
       clearInterval(rotate);
       uiProfiler.stopProfiler();
@@ -167,8 +185,16 @@ export async function startSentry(deps: SentryDeps): Promise<SentryHandle | null
       transport: apiTransport(stop, scrubbers),
       release: build ? `persona-web@${build}` : undefined,
       environment: "production",
-      // nothing about the user, their cookies, headers, bodies or queries
-      dataCollection: { userInfo: false, cookies: false, httpHeaders: false, httpBodies: [], urlQueryParams: false, graphQL: { document: false, variables: false }, genAI: { inputs: false, outputs: false } },
+      // nothing about the user, their cookies, bodies or queries; only the headers listed (scrub.ts)
+      dataCollection: {
+        userInfo: false,
+        cookies: false,
+        httpHeaders: { request: { allow: REQUEST_HEADERS }, response: { allow: RESPONSE_HEADERS } },
+        httpBodies: [],
+        urlQueryParams: false,
+        graphQL: { document: false, variables: false },
+        genAI: { inputs: false, outputs: false },
+      },
       defaultIntegrations: false,
       integrations: [
         eventFiltersIntegration(),
@@ -182,12 +208,26 @@ export async function startSentry(deps: SentryDeps): Promise<SentryHandle | null
         browserTracingIntegration({
           beforeStartSpan: (options) => ({ ...options, name: pageOf(location.href) }),
           shouldCreateSpanForRequest: (url) => !OWN_REPORTS.test(url),
+          onRequestSpanStart: (span) => span.setAttributes(connectionAttributes()),
+          onRequestSpanEnd: (span, info) => span.setAttributes(responseHeaderAttributes(info.headers)),
           enableInp: true,
           enableLongTask: true,
           enableLongAnimationFrame: true,
-          ignoreResourceSpans: ["resource.img", "resource.other", "resource.media"],
+          // every resource: images and media too, each by its URL's template (scrub.ts)
+          ignoreResourceSpans: [],
+          instrumentBfcacheRestore: true,
           linkPreviousTrace: "in-memory",
         }),
+        // an API request the server answered with a 5xx, as an event with its route, status and listed headers
+        httpClientIntegration({ failedRequestStatusCodes: [[500, 599]], failedRequestTargets: [apiRequests()] }),
+        // the browser's own reports: deprecations, interventions, crashes
+        reportingObserverIntegration(),
+        // the page's URL (as its template) and the browser's user agent on events
+        httpContextIntegration(),
+        fetchStreamPerformanceIntegration(),
+        bfcacheMetricsIntegration(),
+        userTimingIntegration(),
+        elementTimingIntegration(),
       ],
       // every error; traces at the server's own ratio
       sampleRate: 1,
@@ -199,12 +239,19 @@ export async function startSentry(deps: SentryDeps): Promise<SentryHandle | null
       // PROFILE_CHUNK_MS
       profileSessionSampleRate: 1,
       profileLifecycle: "manual",
-      tracePropagationTargets: [new RegExp(`^${escapeRegExp(BASE)}/api/v1/(?!telemetry/|error-reports)`)],
+      tracePropagationTargets: [apiRequests()],
       propagateTraceparent: true,
       maxBreadcrumbs: 50,
       beforeBreadcrumb: (crumb, hint) => scrubBreadcrumb(crumb, hint, scrubbers),
       beforeSend: (event) => scrubEvent(event, scrubbers),
-      beforeSendSpan: (span) => scrubSpan(span, scrubbers),
+      beforeSendSpan: (span) => {
+        sizes.fill(span.attributes as Record<string, unknown>, span.start_timestamp, location.origin);
+        return scrubSpan(span, scrubbers);
+      },
+    });
+    // a trace's root span (a page load, a navigation, an interaction) carries the connection as it started
+    getClient()?.on("spanStart", (span) => {
+      if (getRootSpan(span) === span) span.setAttributes(connectionAttributes());
     });
     uiProfiler.startProfiler();
     if (typeof (globalThis as { Profiler?: unknown }).Profiler === "function") {

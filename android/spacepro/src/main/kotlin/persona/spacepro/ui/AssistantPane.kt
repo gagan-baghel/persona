@@ -1,8 +1,5 @@
 package persona.spacepro.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.view.View
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -312,7 +309,10 @@ fun ConversationPane(
     }
     var lightboxBitmap by remember(hubGen, session.key) { mutableStateOf<ImageBitmap?>(null) }
     var copiedRowId by remember(hubGen, session.key) { mutableStateOf<String?>(null) }
-    LaunchedEffect(copiedRowId) {
+    var copiedBadgeNonce by remember(hubGen, session.key) { mutableIntStateOf(0) }
+    val copyClipLabel = stringResource(R.string.spacepro_chat_copy_clip_label)
+    val truncatedCopyNotice = stringResource(R.string.spacepro_chat_export_truncated_warning)
+    LaunchedEffect(copiedRowId, copiedBadgeNonce) {
         if (copiedRowId != null) {
             kotlinx.coroutines.delay(2_500L)
             copiedRowId = null
@@ -564,15 +564,13 @@ fun ConversationPane(
                                         copied = copiedRowId == item.row.stableId,
                                         onCopyMessage = if (item.row.optimisticStatus == null && item.row.text.isNotBlank()) {
                                             {
-                                                val safeCopy = SpatialTranscriptActionsModel.prepareCopyText(item.row)
-                                                if (safeCopy.isNotEmpty()) {
-                                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                    val ok = clipboard != null && runCatching {
-                                                        clipboard.setPrimaryClip(ClipData.newPlainText("message", safeCopy))
-                                                    }.isSuccess
-                                                    if (ok) {
-                                                        copiedRowId = item.row.stableId
-                                                    }
+                                                val safeCopy = SpatialTranscriptActionsModel.prepareCopyText(
+                                                    row = item.row,
+                                                    truncatedNotice = truncatedCopyNotice,
+                                                )
+                                                if (copySensitiveToClipboard(context, copyClipLabel, safeCopy)) {
+                                                    copiedRowId = item.row.stableId
+                                                    copiedBadgeNonce++
                                                 }
                                             }
                                         } else {

@@ -1,6 +1,9 @@
 import {
   askHasExecutionOffer,
+  computePlanStartReadiness,
   ExecutionPermissionChoice,
+  isOwnerConfirmablePreview,
+  ownerConfirmModeForRow,
   parseExecutionPermission,
   parsePlanPermissionReview,
   permissionBlockedReasonKey,
@@ -9,7 +12,8 @@ import {
   permissionSourceKey,
   previewToOffer,
   previewToWireObject,
-  resolveExecutionChoice
+  resolveExecutionChoice,
+  TaskPermissionPreview
 } from '../core/ExecutionPermission';
 import { directUserRequest, interactionIsDelegated, interactionPermissionSubject } from '../models/InteractionDecision';
 import { IconActions } from '../design/IconActions';
@@ -1589,9 +1593,60 @@ export struct AssistantCards {
       Wire.text(visible.data,'conversation')!==Wire.text(entry.data,'conversation')) return;
     if (action==='edit' && this.feed.planCanEdit(entry.id)) this.feed.editPlan(entry.id);
     if (action==='start' && this.feed.planCanStart(entry.id) && Wire.rows(entry.data,'tasks').length) {
-      this.feed.startPlan(entry.id,this.feed.rememberPlan(entry.id),undefined,JSON.stringify(entry.data));
+      if (this.feed.supportsPlanPermissionPreview && this.feed.supportsPlanPermissionPreview()) {
+        this.startReviewedPlan(entry.id, entry.data);
+      } else {
+        this.feed.startPlan(entry.id,this.feed.rememberPlan(entry.id),undefined,JSON.stringify(entry.data));
+      }
     }
     if (action==='dismiss' && this.feed.planCanDismiss(entry.id)) this.feed.dismissPlan(entry.id,JSON.stringify(entry.data));
+  }
+  private startReviewedPlan(pid: string, planData: Record<string, Object>): void {
+    if (this.feed.planPermissionLoading[pid] === true || !!this.feed.planPermissionErrors[pid]) return;
+    const review = this.planReviewFor(pid);
+    if (!review) return;
+    const tasks = Wire.rows(planData, 'tasks');
+    if (tasks.length === 0) return;
+    const readiness = computePlanStartReadiness(review, tasks.length, this.feed.planOwnerConfirmedFor(pid));
+    if (readiness.allBlocked) return;
+    const snapshot = review.permissions.map((entry: TaskPermissionPreview) => previewToWireObject(entry));
+    const edits = this.feed.planPermissionTaskEdits(pid);
+    const readyOnly = readiness.readyCount > 0 && readiness.blockedCount > 0;
+    void this.feed.startPlan(pid, this.feed.rememberPlan(pid), edits, JSON.stringify(planData), snapshot, readyOnly, readiness.confirmedIndices);
+  }
+  private trayPlanAllBlocked(entry: TaskTrayRow): boolean {
+    if (!(this.feed.supportsPlanPermissionPreview && this.feed.supportsPlanPermissionPreview())) return false;
+    const review = this.planReviewFor(entry.id);
+    if (review === null) return false;
+    return computePlanStartReadiness(review, Wire.rows(entry.data, 'tasks').length, this.feed.planOwnerConfirmedFor(entry.id)).allBlocked;
+  }
+  private trayPlanCanStart(entry: TaskTrayRow): boolean {
+    const tasks = Wire.rows(entry.data, 'tasks');
+    if (!this.feed.planCanStart(entry.id) || tasks.length === 0) return false;
+    if (!(this.feed.supportsPlanPermissionPreview && this.feed.supportsPlanPermissionPreview())) return true;
+    if (this.feed.planPermissionLoading[entry.id] === true || !!this.feed.planPermissionErrors[entry.id]) return false;
+    const review = this.planReviewFor(entry.id);
+    if (review === null) return false;
+    return !computePlanStartReadiness(review, tasks.length, this.feed.planOwnerConfirmedFor(entry.id)).allBlocked;
+  }
+  private trayPlanStartLabel(entry: TaskTrayRow): string {
+    const tasks = Wire.rows(entry.data, 'tasks');
+    if (this.feed.supportsPlanPermissionPreview && this.feed.supportsPlanPermissionPreview()) {
+      const review = this.planReviewFor(entry.id);
+      if (review !== null) {
+        const readiness = computePlanStartReadiness(review, tasks.length, this.feed.planOwnerConfirmedFor(entry.id));
+        if (readiness.readyCount > 0 && readiness.blockedCount > 0) {
+          return tr('perm_start_ready_only').replace('{n}', String(readiness.readyCount));
+        }
+      }
+    }
+    if (this.feed.planHasDeferredTasks(entry.id)) {
+      const deferredCount = tasks.filter((t: Record<string, Object>) =>
+        t['permission_deferred'] === true && !Wire.text(t, 'todo_id').trim()
+      ).length;
+      return tr('perm_resume_button').replace('{n}', String(deferredCount));
+    }
+    return tasks.length > 1 ? tr('tray_plan_start_many').replace('{count}', String(tasks.length)) : tr('tray_plan_start');
   }
   private rowState(entry:TaskTrayRow):string {
     if (entry.kind==='plan' || entry.kind==='message') return tr('assistant_feed_'+entry.kind);
@@ -1868,35 +1923,68 @@ export struct AssistantCards {
     return [tr('workflow_kind_investigate'), tr('workflow_kind_implement'), tr('workflow_kind_review')].join(' › ');
   }
 
-  private planTaskExecChoice(item: Record<string, Object>, index: number): ExecutionPermissionChoice | null {
+  private planTaskPreview(item: Record<string, Object>, index: number): TaskPermissionPreview | null {
     const pid = this.planId(item);
     const review = this.planReviewFor(pid);
     if (!review || index < 0 || index >= review.permissions.length) return null;
     const p = review.permissions[index];
     if (!p.revision && !p.reason && !p.effective) return null;
+    return p;
+  }
+  private planTaskExecChoice(item: Record<string, Object>, index: number): ExecutionPermissionChoice | null {
+    const p = this.planTaskPreview(item, index);
+    if (!p) return null;
     return resolveExecutionChoice(previewToOffer(p), this.machineLabel(p.machine), '');
   }
-  private planReadyCount(item: Record<string, Object>): number {
-    const tasks = this.planTasks(item);
-    let ready = 0;
-    for (let i = 0; i < tasks.length; i++) {
-      const c = this.planTaskExecChoice(item, i);
-      if (c && !c.isBlocked) ready++;
+  private planReadinessFor(item: Record<string, Object>) {
+    const pid = this.planId(item);
+    const review = this.planReviewFor(pid);
+    return computePlanStartReadiness(review, this.planTasks(item).length, this.feed.planOwnerConfirmedFor(pid));
+  }
+  private planTaskOwnerConfirmed(item: Record<string, Object>, index: number): boolean {
+    const p = this.planTaskPreview(item, index);
+    if (!p || !isOwnerConfirmablePreview(p)) return false;
+    return this.feed.planOwnerConfirmedFor(this.planId(item))[String(index)] === p.revision;
+  }
+  private planTaskConfirmModeLabel(item: Record<string, Object>, index: number): string {
+    const p = this.planTaskPreview(item, index);
+    if (!p) return '';
+    const rawMode = ownerConfirmModeForRow(p);
+    const key = permissionModeKey(rawMode);
+    return key ? tr(key) : rawMode;
+  }
+  private planTaskMachineText(item: Record<string, Object>, index: number): string {
+    const p = this.planTaskPreview(item, index);
+    const machine = p ? (p.machine || '') : '';
+    return this.machineLabel(machine) || machine || tr('assistant_feed_machine');
+  }
+  private canConfirmPlanTask(item: Record<string, Object>): boolean {
+    const pid = this.planId(item);
+    return this.feed.planCanStart(pid) && this.feed.planPermissionLoading[pid] !== true && !this.feed.planPermissionErrors[pid];
+  }
+  private confirm(item: Record<string, Object>, index: number): void {
+    const p = this.planTaskPreview(item, index);
+    if (!p || !isOwnerConfirmablePreview(p) || !this.canConfirmPlanTask(item)) return;
+    const pid = this.planId(item);
+    this.feed.setPlanOwnerConfirmed(pid, index, p.revision);
+    if (this.planTasks(item).length === 1) {
+      this.startReviewedPlan(pid, this.plan(item));
     }
-    return ready;
+  }
+  private cancel(item: Record<string, Object>, index: number): void {
+    const pid = this.planId(item);
+    if (this.feed.planBusy(pid)) return;
+    this.feed.setPlanOwnerConfirmed(pid, index, '');
+  }
+  private planReadyCount(item: Record<string, Object>): number {
+    return this.planReadinessFor(item).readyCount;
   }
   private planBlockedCount(item: Record<string, Object>): number {
-    const tasks = this.planTasks(item);
-    let blocked = 0;
-    for (let i = 0; i < tasks.length; i++) {
-      const c = this.planTaskExecChoice(item, i);
-      if (c && c.isBlocked) blocked++;
-    }
-    return blocked;
+    return this.planReadinessFor(item).blockedCount;
   }
   private planAllBlocked(item: Record<string, Object>): boolean {
     return this.feed.supportsPlanPermissionPreview() && this.planReviewFor(this.planId(item)) !== null &&
-      this.planReadyCount(item) === 0 && this.planBlockedCount(item) > 0;
+      this.planReadinessFor(item).allBlocked;
   }
   private planStartButtonLabel(item: Record<string, Object>): string {
     const ready = this.planReadyCount(item);
@@ -2223,8 +2311,9 @@ export struct AssistantCards {
                 if (this.feed.supportsPlanPermissionPreview() && review) {
                   const snapshot = review.permissions.map((p) => previewToWireObject(p));
                   const edits = this.feed.planPermissionTaskEdits(pid);
-                  const readyOnly = this.planReadyCount(item) > 0 && this.planBlockedCount(item) > 0;
-                  void this.feed.startPlan(pid, this.feed.rememberPlan(pid), edits, JSON.stringify(this.plan(item)), snapshot, readyOnly);
+                  const readiness = this.planReadinessFor(item);
+                  const readyOnly = readiness.readyCount > 0 && readiness.blockedCount > 0;
+                  void this.feed.startPlan(pid, this.feed.rememberPlan(pid), edits, JSON.stringify(this.plan(item)), snapshot, readyOnly, readiness.confirmedIndices);
                 } else {
                   void this.feed.startPlan(pid, this.feed.rememberPlan(pid), undefined, JSON.stringify(this.plan(item)));
                 }
@@ -2422,10 +2511,52 @@ export struct AssistantCards {
             .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
             .minFontScale(Tokens.typeMinScale('caption'))
             .maxFontScale(Tokens.typeMaxScale('caption'))
-            .fontColor(this.planTaskExecChoice(item, index)!.isBlocked ? Colors.danger : Colors.ink)
+            .fontColor(this.planTaskExecChoice(item, index)!.isBlocked && !this.planTaskOwnerConfirmed(item, index) ? Colors.danger : Colors.ink)
             .width('100%')
-          if (this.planTaskExecChoice(item, index)!.isBlocked && permissionBlockedReasonKey(this.planTaskExecChoice(item, index)!.reason)) {
-            Text(tr(permissionBlockedReasonKey(this.planTaskExecChoice(item, index)!.reason)))
+          if (isOwnerConfirmablePreview(this.planTaskPreview(item, index))) {
+            if (this.planTaskOwnerConfirmed(item, index)) {
+              Row({ space: Tokens.spaceS }) {
+                Text(tr('perm_unverified_confirmed_status').replace('{mode}', this.planTaskConfirmModeLabel(item, index)))
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .fontColor(Colors.secondary).layoutWeight(1)
+                Button(tr('undo'), { type: ButtonType.Capsule, buttonStyle: ButtonStyleMode.NORMAL })
+                  .id('plan.task.permission.confirm.undo')
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .enabled(!this.feed.planBusy(this.planId(item)))
+                  .onClick(() => this.cancel(item, index))
+              }.width('100%').alignItems(VerticalAlign.Center)
+            } else {
+              Column({ space: Tokens.spaceXs }) {
+                Text(tr('perm_reason_unverified').replace('{machine}', this.planTaskMachineText(item, index)))
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .fontColor(Colors.danger).width('100%')
+                Text(tr('perm_unverified_confirm_note'))
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .fontColor(Colors.secondary).width('100%')
+                Button(tr('perm_unverified_confirm_action').replace('{mode}', this.planTaskConfirmModeLabel(item, index)), {
+                  type: ButtonType.Capsule,
+                  buttonStyle: ButtonStyleMode.EMPHASIZED
+                })
+                  .id('plan.task.permission.confirm')
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .enabled(this.canConfirmPlanTask(item))
+                  .onClick(() => this.confirm(item, index))
+              }.width('100%').alignItems(HorizontalAlign.Start)
+            }
+          } else if (this.planTaskExecChoice(item, index)!.isBlocked && permissionBlockedReasonKey(this.planTaskExecChoice(item, index)!.reason)) {
+            Text((this.planTaskExecChoice(item, index)!.reason || '').trim() === 'unverified'
+              ? tr('perm_reason_unverified').replace('{machine}', this.planTaskMachineText(item, index))
+              : tr(permissionBlockedReasonKey(this.planTaskExecChoice(item, index)!.reason)))
               .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
               .minFontScale(Tokens.typeMinScale('caption'))
               .maxFontScale(Tokens.typeMaxScale('caption'))
@@ -4144,10 +4275,19 @@ export struct AssistantCards {
   @Builder pinnedPlanActions(entry:TaskTrayRow, owner:string) {
     Column() {
       Divider().strokeWidth(Tokens.hairline).color(Colors.divider).padding({left:12,right:12})
+      if (this.trayPlanAllBlocked(entry)) {
+        Text(tr('perm_all_blocked'))
+          .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption'))
+          .maxFontScale(Tokens.typeMaxScale('caption'))
+          .fontColor(Colors.danger)
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 6 })
+      }
       Flex({wrap:FlexWrap.Wrap,alignItems:ItemAlign.Center,alignContent:FlexAlign.Center,space:{main:LengthMetrics.vp(8),cross:LengthMetrics.vp(8)}}) {
-        Button(Wire.rows(entry.data,'tasks').length>1 ? tr('tray_plan_start_many').replace('{count}',String(Wire.rows(entry.data,'tasks').length)) : tr('tray_plan_start'))
+        Button(this.trayPlanStartLabel(entry))
           .attributeModifier(ButtonStyles.primary).flexGrow(1).flexShrink(0).id('tray.plan.start')
-          .enabled(this.feed.planCanStart(entry.id) && Wire.rows(entry.data,'tasks').length>0)
+          .enabled(this.trayPlanCanStart(entry))
           .onClick(() => this.trayPlanAction(entry,owner,'start'))
         Row({space:8}) {
           Button(tr('tray_plan_edit')).attributeModifier(ButtonStyles.secondary).id('tray.plan.edit')

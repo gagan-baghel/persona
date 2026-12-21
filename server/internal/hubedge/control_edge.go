@@ -148,6 +148,7 @@ func (e *edge) status() Msg {
 	}
 	if p := e.active; p != nil {
 		h := p.helloMsg()
+		st.NativeIdle = h.NativeIdle
 		st.Version, st.Build, st.PID, st.Slot, st.Binary = h.Version, h.Build, h.PID, p.name, p.binary
 		if p.cmd != nil && p.cmd.Process != nil {
 			st.PID = p.cmd.Process.Pid

@@ -49,6 +49,11 @@ func TestManagerBreakerProbeAndZeroDBIO(t *testing.T) {
 	})
 	t.Cleanup(func() { SetWorkflowBudgetProbe(nil) })
 
+	SetStopLossProbe(func(time.Time) []breakerreg.Snapshot {
+		return []breakerreg.Snapshot{breakerreg.NewSnapshot("stoploss.directives", "machine:m1", breakerreg.StateOpen, t0, "incident")}
+	})
+	t.Cleanup(func() { SetStopLossProbe(nil) })
+
 	taintProbe := func(time.Time) []breakerreg.Snapshot {
 		return []breakerreg.Snapshot{breakerreg.NewSnapshot(proto.BreakerTaintExecPolicy, "m1/s-tainted", breakerreg.StateDegraded, t0, "git_push")}
 	}
@@ -85,6 +90,7 @@ func TestManagerBreakerProbeAndZeroDBIO(t *testing.T) {
 		"extension.host_restart",
 		"spendcap.global_daily",
 		"workflow.budget",
+		"stoploss.directives",
 		"softfail.progress",
 		proto.BreakerTaintExecPolicy,
 	}
@@ -119,6 +125,9 @@ func TestManagerBreakerProbeAndZeroDBIO(t *testing.T) {
 	}
 	if byName["workflow.budget"].State != assistantwire.BreakerPaused {
 		t.Fatalf("workflow.budget=%+v, want paused", byName["workflow.budget"])
+	}
+	if byName["stoploss.directives"].State != assistantwire.BreakerOpen {
+		t.Fatalf("stoploss.directives=%+v, want open", byName["stoploss.directives"])
 	}
 	if byName[proto.BreakerTaintExecPolicy].State != assistantwire.BreakerDegraded {
 		t.Fatalf("taint.execpolicy=%+v, want degraded", byName[proto.BreakerTaintExecPolicy])

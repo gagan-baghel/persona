@@ -185,7 +185,7 @@ func messageBody(raw []byte) (mailBody, bool) {
 	if e == nil || (err != nil && !gomessage.IsUnknownCharset(err)) {
 		return mailBody{}, true // what gomail.CreateReader gives up on, as the attachment walk does
 	}
-	w := bodyWalk{left: maxBodyBytes, scanLeft: min(len(raw), maxBodyBytes), degraded: err != nil}
+	w := bodyWalk{left: maxBodyBytes, scanLeft: maxBodyBytes, degraded: err != nil}
 	body := w.entity(e, 0)
 	if body.text == "" {
 		body.text = w.namedText

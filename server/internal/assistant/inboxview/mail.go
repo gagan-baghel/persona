@@ -32,6 +32,15 @@ func MailPreviewText(s string) string {
 	return s
 }
 
+// SourcePreview looks up the origin only when the text resembles a MIME part.
+// A chat message may be quoting the very same example.
+func SourcePreview(text string, fromMail func() bool) string {
+	if clean := MailPreviewText(text); clean != text && fromMail() {
+		return clean
+	}
+	return text
+}
+
 // CleanMailMessages leaves the stored batch intact and copies only when necessary.
 func CleanMailMessages(messages []assistantwire.InboxChainMessage) []assistantwire.InboxChainMessage {
 	var clean []assistantwire.InboxChainMessage
@@ -48,6 +57,15 @@ func CleanMailMessages(messages []assistantwire.InboxChainMessage) []assistantwi
 		return messages
 	}
 	return clean
+}
+
+// MailAddresses renders the recipient list used by both summary and full body context.
+func MailAddresses(addrs []assistantwire.MailAddress) string {
+	emails := make([]string, len(addrs))
+	for i, addr := range addrs {
+		emails[i] = addr.Email
+	}
+	return strings.Join(emails, ", ")
 }
 
 // MailMessages are the mails of a batch (those not in the item before) for its received entry.

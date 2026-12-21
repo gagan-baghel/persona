@@ -298,7 +298,9 @@ private fun decodeTaskReviewArgs(args: JsonObject?): TaskReviewArgs? {
     }
     val userCheck = when (val value = args["user_check"]) {
         null, JsonNull -> false
-        else -> (value as? JsonPrimitive)?.booleanOrNull ?: return null
+        // kotlinx 1.12 `booleanOrNull` also accepts quoted "true"/"false"; Go's json.Unmarshal rejects a string
+        // for a bool field, so a quoted value must fail decoding (and the round stays owner-visible) (#36137 r2).
+        else -> (value as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull ?: return null
     }
     return TaskReviewArgs(verdict, userCheck)
 }
@@ -426,6 +428,9 @@ private class StrictReceiptScanner(private val text: String) {
             val c = text[pos++]
             when {
                 c == '"' -> return out.toString()
+                // Go's encoding/json rejects unescaped U+0000-U+001F control characters inside a string literal;
+                // accepting a raw newline would let a malformed receipt smuggle background:true past fail-closed (#36137 r2).
+                c < ' ' -> return null
                 c != '\\' -> out.append(c)
                 else -> {
                     if (pos >= text.length) return null

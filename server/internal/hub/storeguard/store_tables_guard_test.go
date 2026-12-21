@@ -227,7 +227,7 @@ func tablesTouchedSkipping(funcs map[string]dbFunc, m string, all []string, skip
 	return out
 }
 
-// assertPutSettingGuardsWriterLeaseForHub verifies PutSetting still excludes HubSet before calling checkWriterLeaseTx.
+// assertPutSettingGuardsWriterLeaseForHub verifies PutSetting and TakeSetting exclude HubSet before calling checkWriterLeaseTx.
 func assertPutSettingGuardsWriterLeaseForHub(t *testing.T) {
 	t.Helper()
 	src, err := os.ReadFile(filepath.Join("..", "..", "db", "settings.go"))
@@ -239,20 +239,51 @@ func assertPutSettingGuardsWriterLeaseForHub(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	found := map[string]bool{}
 	for _, decl := range f.Decls {
 		fd, ok := decl.(*ast.FuncDecl)
-		if !ok || fd.Recv == nil || fd.Name.Name != "PutSetting" || fd.Body == nil {
+		if !ok || fd.Recv == nil || (fd.Name.Name != "PutSetting" && fd.Name.Name != "TakeSetting") || fd.Body == nil {
 			continue
 		}
+		found[fd.Name.Name] = true
 		body := string(src[fset.Position(fd.Body.Pos()).Offset:fset.Position(fd.Body.End()).Offset])
 		guardIdx := strings.Index(body, "d.sets != HubSet")
 		callIdx := strings.Index(body, "checkWriterLeaseTx")
 		if callIdx >= 0 && (guardIdx < 0 || guardIdx > callIdx) {
-			t.Fatalf("DB.PutSetting calls checkWriterLeaseTx without gating on d.sets != HubSet")
+			t.Fatalf("DB.%s calls checkWriterLeaseTx without gating on d.sets != HubSet", fd.Name.Name)
 		}
-		return
 	}
-	t.Fatal("DB.PutSetting not found in internal/db/settings.go")
+	for _, name := range []string{"PutSetting", "TakeSetting"} {
+		if !found[name] {
+			t.Fatalf("DB.%s not found in internal/db/settings.go", name)
+		}
+	}
+}
+
+// assertWriterFenceGuardsHubSet verifies fencedWrite, fencedWriteTx, and fenceWriterTx in internal/db/writer_fence.go
+// all return before reaching fenceWriterTx/checkWriterLeaseTx when d.sets == HubSet, so shared HubSet callers
+// (sent_messages writes) never touch manager_writer_leases.
+func assertWriterFenceGuardsHubSet(t *testing.T) {
+	t.Helper()
+	for _, tc := range []struct {
+		name string
+		cond string
+	}{
+		{"fencedWrite", "d.sets == HubSet"},
+		{"fencedWriteTx", "d.sets == HubSet"},
+		{"fenceWriterTx", "d == nil || d.sets == HubSet"},
+	} {
+		fn := dbDecl(t, "writer_fence.go", tc.name)
+		ok := false
+		if len(fn.Body.List) > 0 {
+			if is, isIf := fn.Body.List[0].(*ast.IfStmt); isIf && is.Init == nil && types.ExprString(is.Cond) == tc.cond {
+				_, ok = soleStmt(is.Body).(*ast.ReturnStmt)
+			}
+		}
+		if !ok {
+			t.Fatalf("DB.%s no longer starts with %q early return: hub callers could reach manager_writer_leases", tc.name, tc.cond)
+		}
+	}
 }
 
 // managerSettingsOnly reports whether cond is exactly settingmap.Split(d.settingsTable(), key), which never holds on
@@ -532,6 +563,9 @@ func TestStoresTouchTheirOwnTables(t *testing.T) {
 	// PutSetting checks the manager writer lease only when d.sets != HubSet (#34829), so the hub side never reaches
 	// manager_writer_leases through PutSetting.
 	assertPutSettingGuardsWriterLeaseForHub(t)
+	// fencedWrite / fencedWriteTx / fenceWriterTx short-circuit on d.sets == HubSet before checking the writer lease,
+	// so shared HubSet sent_messages writers never reach manager_writer_leases.
+	assertWriterFenceGuardsHubSet(t)
 	// PutSetting and TakeSetting reach the manager's split maps (settings, setting_map_entries) only under
 	// settingmap.Split(d.settingsTable(), key), which never holds on the hub's database (#35891).
 	assertSplitBranchesAreManagerOnly(t)
@@ -547,8 +581,13 @@ func TestStoresTouchTheirOwnTables(t *testing.T) {
 		for _, dir := range side.dirs {
 			for _, m := range storeMethods(t, dir) {
 				var skip map[string]bool
-				if side.set == "hub" && m == "PutSetting" {
-					skip = map[string]bool{"DB.checkWriterLeaseTx": true}
+				if side.set == "hub" {
+					switch m {
+					case "PutSetting", "TakeSetting":
+						skip = map[string]bool{"DB.checkWriterLeaseTx": true}
+					case "ClaimSend", "RecordEcho", "SettleProjectReviewOwner", "SettleSend":
+						skip = map[string]bool{"DB.fenceWriterTx": true}
+					}
 				}
 				for _, tb := range tablesTouchedSkipping(side.funcs, m, all, skip) {
 					if !slices.Contains(side.tables, tb) {

@@ -337,8 +337,16 @@ func (s *Service) resumeAndSend(ctx context.Context, self string, am Device, c p
 		startParams["client_msg_id"], startParams["message_source"] = cmp.Or(id, "agent-resume:"+randomHex(16)), params["message_source"]
 	}
 	s.autonomyEngine().ForwardContentTaintParam(startParams, params)
+	resumeTodoID := ""
 	if task != nil {
+		resumeTodoID = task.todo.ID
 		sctx = context.WithValue(sctx, placementTaskKey{}, task.todo.ID)
+	} else if t, ok := s.openTodoOfAgent(am.ID, c.SessionID); ok {
+		resumeTodoID = t.ID
+	}
+	if err := checkStopLossStart(s, sctx, resumeTodoID, am.ID, cmp.Or(c.Launcher, c.Agent), c.Model); err != nil {
+		sendNote.sent(sctx, err)
+		return "", task.sendFailed(sctx, s, err)
 	}
 	err = s.call(sctx, am.ID, DeviceSessionStart, startParams, &res)
 	if err != nil {

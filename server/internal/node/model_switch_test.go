@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -45,12 +47,6 @@ func TestShownModelHoldsThePickUntilTheTranscriptMovesOn(t *testing.T) {
 	if got := n.shownModel("b", "x"); got != "opus" {
 		t.Errorf("modes dropped the model: %q", got)
 	}
-}
-
-func setModel(t *testing.T, n *Node, id, model string) error {
-	t.Helper()
-	_, err := request(t, n, "session.modes", map[string]any{"session_id": id, "model": model})
-	return err
 }
 
 // The switch types /model <id> after the same checks as a message, reads the screen again, and reports the pick.

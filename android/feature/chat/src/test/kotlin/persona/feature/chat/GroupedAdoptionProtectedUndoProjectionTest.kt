@@ -35,7 +35,7 @@ class GroupedAdoptionProtectedUndoProjectionTest {
         val adopted = headerSnapshot(
             revision = "adopted",
             adopted = true,
-            marker = UIPlacementProtectedUndo(UIPlacementRevision("adopted"), listOf(global)),
+            marker = UIPlacementProtectedUndo(revision = UIPlacementRevision("adopted"), scopes = listOf(global)),
         )
         val undone = headerSnapshot(revision = "restored", adopted = false, marker = null)
 
@@ -100,7 +100,7 @@ class GroupedAdoptionProtectedUndoProjectionTest {
         // The server hides the marker once the revision moves; a client that still has a stale marker must not let it
         // alter the projection. Projection itself reads only layout, so the newer layout wins regardless of the marker.
         val newer = headerSnapshot(revision = "concurrent", adopted = true,
-            marker = UIPlacementProtectedUndo(UIPlacementRevision("adopted"), listOf(global)))
+            marker = UIPlacementProtectedUndo(revision = UIPlacementRevision("adopted"), scopes = listOf(global)))
         val projection = newer.project(conversationHeader, UIPlacementFormFactor.Compact)
         assertTrue(projection.entries.any { it.id == HeaderAction.Find.id })
         assertEquals(UIPlacementRevision("concurrent"), newer.layout.revision)

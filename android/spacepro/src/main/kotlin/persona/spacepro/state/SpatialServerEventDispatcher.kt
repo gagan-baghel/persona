@@ -171,17 +171,29 @@ internal class SpatialServerEventDispatcher(
                 var promotedTerminalKeys: List<SessionKey> = emptyList()
                 synchronized(runtime.hubStorageLock) {
                     if (runtime.lifecycleGen != hubGen) return
+                    val effectiveSessions = if (runtime.activeDemoHub != null && runtime.demoSessionOverrides.isNotEmpty()) {
+                        val byKey = LinkedHashMap<SessionKey, Session>(event.sessions.size + runtime.demoSessionOverrides.size)
+                        for (row in event.sessions) byKey[row.key] = row
+                        for ((key, row) in runtime.demoSessionOverrides) {
+                            if (key.machineId == event.machineId) {
+                                if (row.archived || row.deleted) byKey.remove(key) else byKey[key] = row
+                            }
+                        }
+                        byKey.values.toList()
+                    } else {
+                        event.sessions
+                    }
                     val previousSessions = state.value.sessions
-                    runtime.recordSessionsEventLocked(event.machineId, event.sessions)
+                    runtime.recordSessionsEventLocked(event.machineId, effectiveSessions)
                     val prevManager = SpatialServerEventProjection.normalizeManager(state.value.activeAssistantSession?.manager)
                     // Reconcile against raw authoritative machine rows BEFORE merging preserved search stubs so
                     // confirmed removals drop stale stubs while authoritative offline rows in event.sessions stay visible.
-                    confirmedRemovals = onReconcileSessionsLocked(event.sessions, false, event.machineId)
+                    confirmedRemovals = onReconcileSessionsLocked(effectiveSessions, false, event.machineId)
                     if (confirmedRemovals.isNotEmpty()) {
                         confirmedRemovals.forEach { runtime.searchOpenedSessions.remove(it) }
                     }
                     state.update { current ->
-                        val combined = runtime.mergeMachineSessionsEventLocked(current.sessions, event.machineId, event.sessions)
+                        val combined = runtime.mergeMachineSessionsEventLocked(current.sessions, event.machineId, effectiveSessions)
                         current.copy(sessions = combined)
                     }
                     promotedTerminalKeys = onFindPromotedStubTerminalsLocked(previousSessions)

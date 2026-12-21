@@ -1112,7 +1112,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		ctx = withRuntimeInterject(ctx, interject)
 		ctx = context.WithValue(ctx, runtimeMainConversationKey{}, isMain && guest == nil)
 		superviseRoundFrom(ctx).set(roundKept, roundWhyUnsupported) // a runtime keeps its own context (assistant_round.go)
-		return n.assistantSendRuntime(ctx, onRuntime, id, cwd, rl, text, images, mode, execution.Public, execution.Strict, callerModeExplicit, origin, originKnown, selected, previousStopAt, execution.Model, eff, policy, style)
+		return n.assistantSendRuntime(telemetry.WithNodeSend(ctx, timing), onRuntime, id, cwd, rl, text, images, mode, execution.Public, execution.Strict, callerModeExplicit, origin, originKnown, selected, previousStopAt, execution.Model, eff, policy, style)
 	}
 	if !execution.Orchestrator.Empty() {
 		return "", errors.New("orchestrator settings require an Antigravity runtime")
@@ -2995,9 +2995,9 @@ func (n *Node) notifyList(list []proto.Session, incomplete bool) {
 		return
 	}
 	list = n.visibleSessions(list)
-	n.rememberSessionProbeList(list)
 	key := nodekit.ListKeyWithCompleteness(list, 0, incomplete)
 	n.mu.Lock()
+	n.rememberSessionProbeListLocked(list, incomplete)
 	n.lastList = key
 	n.revsChanged(list)
 	n.mu.Unlock()

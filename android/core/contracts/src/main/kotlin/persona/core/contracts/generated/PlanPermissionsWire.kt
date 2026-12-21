@@ -30,6 +30,13 @@ data class TaskPermissionPreview(
      */
     val reason: String? = null,
     /**
+     * True when reason is unverified only because nothing proves what agent the resolved launcher runs (a shell
+     * wrapper of Claude Code, say) while its computer, launcher, agent, host and workspace resolved: the owner may
+     * then start this task at its requested mode by confirming it explicitly (permission-start confirm_unverified).
+     * Omitted otherwise.
+     */
+    @SerialName("owner_confirmable") val ownerConfirmable: Boolean? = null,
+    /**
      * Opaque hash of the previewed permission and execution target; echoed back to permission-start to detect drift.
      */
     val revision: String = "",

@@ -302,6 +302,22 @@ describe("supervision rounds", () => {
     expect(completeSplit.activity).toHaveLength(1);
   });
 
+  it("keeps a zz_persona_clipped task_review input visible in main triage even with a complete receipt (#36137 rework)", () => {
+    // clip_bound.go marks oversized arguments with zz_persona_clipped while leaving stored.complete and full_size
+    // empty, so the incomplete-tool guard does not fire. roundSignal already treats the input as owner-facing;
+    // supervisionDisposition must align at its `if (!input)` check.
+    const fullFold = { background: true, main: true, pushGrading: true } as const;
+    const clippedUse = call(2, "mcp__persona__task_review", {
+      verdict: "accepted",
+      zz_persona_clipped: { note: "Omitted large review payload" },
+    });
+    const lines = chatLines([user(1), clippedUse, result(3, clippedUse, "{}")], fullFold);
+    const split = splitBackgroundActivity(lines, []);
+    expect(split.activity).toEqual([]);
+    expect(split.timeline.length).toBeGreaterThan(0);
+    expect(lines.some((l) => l.kind === "supervision" && (l.activity === true || l.foldCategory !== undefined))).toBe(false);
+  });
+
   it("associates a late result with its call rather than the next real user's turn", () => {
     const use = call(2, "notify_user");
     const lines = chatLines([user(1), use, user(3, "Next real request", { queued: true }), result(4, use), answer(5)]);

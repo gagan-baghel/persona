@@ -84,16 +84,8 @@ func (s *Service) readMailBody(ctx context.Context, a assistantwire.InboxMailAcc
 	}
 	it.MailBodyTruncated = &truncated
 	it.Preview = clip(oneLine(text), 200)
-	var to []string
-	for _, t := range m.To {
-		to = append(to, t.Email)
-	}
-	var cc []string
-	for _, t := range m.Cc {
-		cc = append(cc, t.Email)
-	}
 	context := fmt.Sprintf("邮箱 %s 收到的未读邮件（共 %d 封，下面是最新一封）：\n发件人：%s <%s>\n收件人：%s\n抄送：%s\n时间：%s\n主题：%s\n\n%s",
-		a.Email, len(it.Mail.UIDs), m.From.Name, m.From.Email, strings.Join(to, ", "), strings.Join(cc, ", "), m.Date, m.Subject, body)
+		a.Email, len(it.Mail.UIDs), m.From.Name, m.From.Email, inboxview.MailAddresses(m.To), inboxview.MailAddresses(m.Cc), m.Date, m.Subject, body)
 	b.replaceContextKeepingMergedMembers(it, context)
 	return true
 }
@@ -296,18 +288,17 @@ func (m InboxMail) item(thread string, first uint32) *InboxItem {
 		Account: m.AccountID, Mail: &m}
 }
 
-// A newer member can supply the preview even when the surviving row is a chat.
+// followMerged replaces the preview only for a strictly newer member.
 func (it *InboxItem) sourcePreview() string {
-	clean := inboxview.MailPreviewText(it.Preview)
-	if clean == it.Preview || it.Mail != nil || it.Source == "mail" {
-		return clean
-	}
-	for _, e := range it.Chain {
-		if e.Kind == ChainReceived && e.Via == "mail" && !e.At.IsZero() && e.At.Equal(it.UpdatedAt) {
-			return clean
+	return inboxview.SourcePreview(it.Preview, func() bool {
+		for i := range it.Chain {
+			e := &it.Chain[i]
+			if e.Kind == ChainReceived && !e.At.IsZero() && e.At.Equal(it.UpdatedAt) {
+				return it.receivedMail(e)
+			}
 		}
-	}
-	return it.Preview
+		return it.Mail != nil || it.Source == "mail"
+	})
 }
 
 // fillMail sets what a mail item shows and holds from its mails (oldest first, at least one).
@@ -518,11 +509,7 @@ func mailContext(a assistantwire.InboxMailAccount, msgs []assistantwire.InboxMai
 	}
 	fmt.Fprintf(&b, head, a.Email)
 	for _, m := range msgs {
-		var to []string
-		for _, t := range m.To {
-			to = append(to, t.Email)
-		}
-		fmt.Fprintf(&b, "---\n发件人：%s <%s>\n收件人：%s\n时间：%s\n主题：%s\n%s\n", m.From.Name, m.From.Email, strings.Join(to, ", "),
+		fmt.Fprintf(&b, "---\n发件人：%s <%s>\n收件人：%s\n时间：%s\n主题：%s\n%s\n", m.From.Name, m.From.Email, inboxview.MailAddresses(m.To),
 			m.Date, m.Subject, clip(oneLine(inboxview.MailPreviewText(m.Snippet)), inboxText))
 	}
 	return strings.TrimSpace(b.String())

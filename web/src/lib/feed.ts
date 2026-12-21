@@ -136,6 +136,8 @@ export interface PlanStartOptions {
   allowOverlapIndices?: number[];
   permissions?: TaskPermissionPreview[];
   startReadyOnly?: boolean;
+  /** Rows the owner starts on their own confirmation although their permission is unverified (owner_confirmable). */
+  confirmUnverified?: number[];
 }
 
 import type { PlanPermissionReview, TaskPermissionPreview } from "./plan-permissions-wire";

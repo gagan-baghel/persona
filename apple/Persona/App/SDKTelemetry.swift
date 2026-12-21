@@ -166,6 +166,8 @@ nonisolated extension SDKTelemetry {
         RequestClientMetadata.traceparent = { currentTraceparent() }
         ErrorReports.handOff.take = { report in capture(report) }
         lastScreen.withLock { $0 = nil }
+        SDKLink.started()
+        SDKRequests.started()
         recordLaunch()
         let pid = getpid()
         Task.detached(priority: .utility) {
@@ -203,6 +205,8 @@ nonisolated extension SDKTelemetry {
 
     /// The server no longer offers it: the app's own reports again, and what the SDK kept to send goes too.
     @MainActor private static func stop() {
+        SDKLink.stopped()
+        SDKRequests.stopped()
         ErrorReports.handOff.take = nil
         RequestClientMetadata.traceparent = nil
         SentrySDK.close()
@@ -219,31 +223,51 @@ nonisolated extension SDKTelemetry {
         o.dist = build
         o.environment = environment
         o.urlSession = session
-        // What it records: crashes, app hangs (2 s, the SDK's default) and watchdog terminations, sessions, every screen
-        // load; MetricKit's hang, CPU, disk-write, memory and slow-launch diagnostics (its hang reports also cover a hang
-        // before the SDK started, which its own tracker cannot; one it caught may show up twice). Not taps, requests or
-        // file access (their spans name hosts and paths).
+        // What it records (#36371: everything the SDK offers that the rules below allow): crashes (C++ exceptions by
+        // the newer handler), app hangs (2 s, the SDK's default, fully blocking or not) and watchdog terminations, every
+        // thread's stack on an event, Swift async stacks, sessions, every screen load and when it is fully displayed,
+        // taps on UIKit controls, every request (`http.client`: its method, route template and status; SDKEnvelope
+        // keeps nothing else of it) with a breadcrumb (its sizes) and, for a 5xx, an event, file and Core Data access,
+        // profiles of each trace, and MetricKit's hang, CPU, disk-write, memory and slow-launch diagnostics (its hang
+        // reports also cover a hang before the SDK started, which its own tracker cannot; one it caught may show up
+        // twice). SDKLink adds the network path and the socket's drops, SDKRequests a span for every request to the hub.
         o.tracesSampleRate = NSNumber(value: tracesSampleRate)
-        o.enableUserInteractionTracing = false
-        o.enableNetworkTracking = false
-        o.enableFileIOTracing = false
-        o.enableCoreDataTracing = false
+        o.enableUserInteractionTracing = true
+        o.enableNetworkTracking = true
+        o.enableNetworkBreadcrumbs = true
+        o.enableCaptureFailedRequests = true
+        o.enableFileIOTracing = true
+        o.enableDataSwizzling = true
+        o.enableFileManagerSwizzling = true
+        o.enableCoreDataTracing = true
+        o.enableTimeToFullDisplayTracing = true
+        o.enablePreWarmedAppStartTracing = true
+        o.enableReportNonFullyBlockingAppHangs = true
+        o.attachAllThreads = true
+        o.swiftAsyncStacktraces = true
+        o.configureProfiling = { profiling in
+            profiling.lifecycle = .trace
+            profiling.sessionSampleRate = 1
+        }
         o.enableMetricKit = true
         o.experimental.metrickit.enabledDiagnosticReports = [.hang, .cpuException, .diskWriteException, .appLaunch, .memoryException]
+        o.experimental.enableUnhandledCPPExceptionsV2 = true
         // Frames are counted from the display's updates, not a CADisplayLink that wakes the main thread every frame.
         o.experimental.enableUIUpdateLinkFramesTracking = true
-        // Never: a screenshot, the view hierarchy, a session replay, the user's IP address, network breadcrumbs, an event
-        // for a failed request (it carries the URL, its query and headers), the SDK's sentry-trace and baggage headers
-        // (the hub ignores a trace that brings baggage; `traceparent` is the app's own).
+        // Never: a screenshot, the view hierarchy, a session replay (it goes as one msgpack item with the video and a
+        // recording whose breadcrumbs name the server's address and the views touched: SDKEnvelope cannot scrub it), the
+        // memory around a crash's addresses, the user's IP address, a request's or a response's headers, cookies or body,
+        // the SDK's sentry-trace and baggage headers (the hub ignores a trace that brings baggage; `traceparent` is the
+        // app's own), logs.
         o.sendDefaultPii = false
         o.attachScreenshot = false
         o.attachViewHierarchy = false
+        o.enableMemoryIntrospection = false
         o.sessionReplay.sessionSampleRate = 0
         o.sessionReplay.onErrorSampleRate = 0
-        o.enableNetworkBreadcrumbs = false
-        o.enableCaptureFailedRequests = false
         o.tracePropagationTargets = []
         o.enablePropagateTraceparent = false
+        o.enableLogs = false
         return o
     }
 
@@ -261,6 +285,9 @@ nonisolated extension SDKTelemetry {
             "propagateTraceparent": "\(o.enablePropagateTraceparent)", "urlSession": o.urlSession === session ? "app" : "other",
             "appHangTracking": "\(o.enableAppHangTracking)", "crashHandler": "\(o.enableCrashHandler)",
             "watchdogTerminations": "\(o.enableWatchdogTerminationTracking)", "sessions": "\(o.enableAutoSessionTracking)",
+            "coreDataTracing": "\(o.enableCoreDataTracing)", "fullDisplay": "\(o.enableTimeToFullDisplayTracing)",
+            "profiling": "\(o.configureProfiling != nil)", "memoryIntrospection": "\(o.enableMemoryIntrospection)",
+            "logs": "\(o.enableLogs)", "allThreads": "\(o.attachAllThreads)",
         ]
     }
 

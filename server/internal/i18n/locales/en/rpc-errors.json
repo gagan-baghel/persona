@@ -35,6 +35,7 @@
   "agy_pool_full": "Antigravity on this computer has reached its concurrent workspace limit, so nothing was started. Wait for an active task to finish, or raise the limit and try again.",
   "agy_upgrading": "Antigravity on this computer is finishing an update and restarting, so nothing was started. Try again in a moment.",
   "agy_cold_start_timeout": "Antigravity on this computer waited too long for other active work to settle before starting, so nothing was started. Try again shortly.",
+  "agy_eligibility": "Antigravity couldn’t confirm access for this account. The first message wasn’t sent. Check account and network access on the computer before trying again.",
   "agy_start_timeout": "Antigravity opened a terminal tab on this computer and the start command was typed, but its agent did not register in time, so the start failed. Check the Antigravity runtime in that terminal, then try again.",
   "agy_start_timeout_reason": "Antigravity opened a terminal tab on this computer and the start command was typed, but its agent did not register in time, so the start failed. The Antigravity runtime reported: {last_error}",
   "agy_incompatible": "The installed Antigravity CLI version on this computer failed Persona’s compatibility check, so nothing was started. Update Persona or switch to a supported Antigravity version.",

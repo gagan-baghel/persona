@@ -55,6 +55,21 @@ func Patch(current Record, recommendation assistantwire.UIPlacementRecommendatio
 	if failure != nil {
 		return Record{}, failureError("next revision", failure)
 	}
+	// A preset tag names a curated catalog this batch applies. It only labels the single-slot undo marker; the leaf
+	// writes still run through Decide unchanged. Validate it fail-closed before any write candidate is built.
+	if request.PresetID != "" {
+		// Keep owner_mismatch precedence consistent with the HTTP boundary and the protected-undo path.
+		if request.Owner != row.Value().Owner.Value() {
+			return Record{Rejection: &assistantwire.UIPlacementRejection{Code: assistantwire.UIPlacementRejectCodeOwnerMismatch}}, nil
+		}
+		if _, mixed := singletonUndo(request); mixed {
+			// A preset marker and the target-less singleton undo are two different restore intents; never mix them.
+			return Record{Rejection: &assistantwire.UIPlacementRejection{Code: assistantwire.UIPlacementRejectCodeInvalidOperation}}, nil
+		}
+		if request.Owner.Kind != assistantwire.UIPlacementOwnerKindHubPublic || !recommendationHasPreset(recommendation, request.PresetID) {
+			return Record{Rejection: &assistantwire.UIPlacementRejection{Code: assistantwire.UIPlacementRejectCodeInvalidOperation}}, nil
+		}
+	}
 	// A protected single-step undo restores a prior row image; it is not a domain layout command.
 	if op, ok := singletonUndo(request); ok {
 		return patchProtectedUndo(current, row, request, op, next)
@@ -85,7 +100,7 @@ func Patch(current Record, recommendation assistantwire.UIPlacementRecommendatio
 	} else {
 		stored = row.Value().merge(wire.value)
 	}
-	if err := maintainProtectedUndo(&stored, current.Stored, request.Operations, before.value, wire.value, next); err != nil {
+	if err := maintainProtectedUndo(&stored, current.Stored, request.Operations, request.PresetID, before.value, wire.value, next); err != nil {
 		return Record{}, err
 	}
 	encoded, err := json.Marshal(row.With(stored))
@@ -109,18 +124,20 @@ func singletonUndo(request assistantwire.UIPlacementPatch) (assistantwire.UIPlac
 	return op, true
 }
 
-// maintainProtectedUndo keeps at most the latest grouped-adoption record. An explicit adoption that actually changes
-// the layout binds the prior row image to the committed revision; every other successful write advances the revision
-// and invalidates the prior record, which is cleared to avoid residue. The captured image has its own top-level
-// protected-undo marker removed so repeated adoptions cannot nest older snapshots inside the new one.
-func maintainProtectedUndo(stored *storedLayout, previous json.RawMessage, operations []assistantwire.UIPlacementOp, before, after assistantwire.UIPlacementLayout, next assistantwire.UIPlacementRevision) error {
-	if hasGroupedAdoption(operations) && !sameLayoutSheets(before, after) {
+// maintainProtectedUndo keeps at most the latest grouped-adoption or preset record. An explicit adoption or preset tag
+// that actually changes the layout binds the prior row image to the committed revision; every other successful write
+// advances the revision and invalidates the prior record, which is cleared to avoid residue. The captured image has its
+// own top-level protected-undo marker removed so repeated adoptions/presets cannot nest older snapshots inside the new
+// one. A no-op write (sheets unchanged) leaves no undo record.
+func maintainProtectedUndo(stored *storedLayout, previous json.RawMessage, operations []assistantwire.UIPlacementOp, presetID assistantwire.UIPlacementPresetID, before, after assistantwire.UIPlacementLayout, next assistantwire.UIPlacementRevision) error {
+	if (hasGroupedAdoption(operations) || presetID != "") && !sameLayoutSheets(before, after) {
 		image, err := stripProtectedUndo(previous)
 		if err != nil {
 			return err
 		}
 		stored.ProtectedUndo = &storedProtectedUndo{
 			CommittedRevision: next,
+			PresetID:          presetID,
 			Scopes:            OperationScopes(operations),
 			Previous:          image,
 		}
@@ -128,6 +145,16 @@ func maintainProtectedUndo(stored *storedLayout, previous json.RawMessage, opera
 	}
 	stored.ProtectedUndo = nil
 	return nil
+}
+
+// recommendationHasPreset reports whether the recommendation advertises the named preset catalog.
+func recommendationHasPreset(recommendation assistantwire.UIPlacementRecommendation, id assistantwire.UIPlacementPresetID) bool {
+	for _, preset := range recommendation.Presets {
+		if preset.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // sameLayoutSheets reports whether two encoded layouts differ only in revision. Owner is fixed by the caller.

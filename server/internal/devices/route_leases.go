@@ -583,11 +583,12 @@ func (d *Devices) SetSessionRoutePin(ctx context.Context, machineID, sessionID s
 		}
 		m.sessions = updated
 	}
+	complete := m.currentConnectionListCompleteLocked(time.Now())
 	m.mu.Unlock()
 	m.lanes.observeSessions(updated)
 	m.sendRouteFences(fences)
 	if changed {
-		d.forward(m.cfg.ID, "sessions.changed", map[string]any{"sessions": updated})
+		d.forward(m.cfg.ID, "sessions.changed", sessionEventPayload(updated, complete))
 	}
 	return nil
 }

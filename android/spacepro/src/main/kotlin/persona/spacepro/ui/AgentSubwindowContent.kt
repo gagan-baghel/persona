@@ -477,14 +477,26 @@ private fun ColumnScope.AgentInspectorSubwindow(
                         if (active.assistant) stringResource(R.string.spacepro_app_name)
                         else active.agentLabel.takeIf(String::isNotBlank) ?: active.displayTitle
                     }.orEmpty()
+                    val inspectorOptimistic = state.optimisticMessages[mode.sessionKey].orEmpty()
                     SpatialSessionFilesPane(
                         sessionKey = mode.sessionKey,
                         filesState = state.sessionFilesBySession[mode.sessionKey],
                         actions = sessionFilesActions,
+                        hubGeneration = state.machineTelemetry.hubGeneration,
+                        session = session,
                         transcriptTitle = session?.displayTitle.orEmpty(),
                         transcriptSpeaker = inspectorSpeaker,
+                        transcriptComputerName = state.machines.firstOrNull { it.id == mode.sessionKey.machineId }?.displayName,
                         transcriptCanSend = session?.canSend == true,
                         transcriptItems = state.itemsBySession[mode.sessionKey].orEmpty(),
+                        transcriptItemsLoad = state.itemsLoadBySession[mode.sessionKey],
+                        transcriptLocalSending = inspectorOptimistic.any {
+                            it.status == persona.spacepro.state.OptimisticStatus.Processing
+                        },
+                        transcriptLocalQueued = inspectorOptimistic.any {
+                            it.status == persona.spacepro.state.OptimisticStatus.Held
+                        },
+                        transcriptMutationState = state.transcriptMutationsBySession[mode.sessionKey],
                     )
                 }
             }

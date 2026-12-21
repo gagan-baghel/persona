@@ -446,7 +446,7 @@ approval. Older nodes keep their ordinary per-command confirmations. No approval
   - `assistant_segments` only while the connected default manager names it in `manager.hello`; extension reports cannot add it. This enables the explicit logical assistant conversation switch operation (see "Logical assistant conversation segments"). The default-enabled switch setting controls new switches, while existing segment routing remains active for rollback.
   - After a manager reconnects, `GET /api/v1/managers` reports `assistant_segments` and `assistant_direction_clear` as booleans on each entry. Web refreshes those two hello flags from the default entry only. Absent fields on older hubs leave hello unchanged.
   - `assistant_direction_clear` only while the connected default manager names it in `manager.hello`. The direction’s active node must separately announce `assistant_segment_clear_v1`. See "Direction conversation clearing".
-  - `permissions.task-plan-preview` only while all connected managers announce it in `manager.hello` (`h.allManagersFeature(assistantwire.CapabilityPlanPermissionPreview)`). It enables `POST /api/v1/task-plans/{id}/permission-preview` and `POST /api/v1/task-plans/{id}/permission-start` so clients preview resolved per-task launch permissions, start ready tasks while deferring blocked tasks on the original plan, and reject stale confirmations with 409 `permission_preview_changed` (or `permission_preview_required`); older managers keep the existing `POST /api/v1/task-plans/{id}/start` route without silently ignoring permission confirmations.
+  - `permissions.task-plan-preview` only while all connected managers announce it in `manager.hello` (`h.allManagersFeature(assistantwire.CapabilityPlanPermissionPreview)`). It enables `POST /api/v1/task-plans/{id}/permission-preview` and `POST /api/v1/task-plans/{id}/permission-start` so clients preview resolved per-task launch permissions, start ready tasks while deferring blocked tasks on the original plan, and reject stale confirmations with 409 `permission_preview_changed` (or `permission_preview_required`); older managers keep the existing `POST /api/v1/task-plans/{id}/start` route without silently ignoring permission confirmations. A row whose preview carries `owner_confirmable` (reason `unverified` on a resolved target whose launcher's agent nothing proves, such as a shell wrapper of Claude Code) starts only when the owner confirms it explicitly with `confirm_unverified: [<row index>]` on permission-start; the started task keeps that confirmation with source `owner_confirmed` and its requested mode, and a row the owner did not confirm stays deferred.
   - Execution pools ([execution-pools.md](../assistant/execution-pools.md)): `execution_pools` (the routes under `/api/v1/execution/pools` and `/api/v1/execution/topology`, and `pool`, `allowed_machines`, `machine_dirs` and `sticky_machine` on `POST /api/v1/sessions`) and `entity_links` (the routes under `/api/v1/entities/`, and `parent` and `links` on `POST /api/v1/sessions`). The hub lists each feature only while the connected default manager names it in `manager.hello`. A session start that needs a feature its manager lacks returns 409 `manager_outdated`. A manager names `execution_pools` (and `execution_pool_reserve`) only while its opt-in `execution-pools` module is on (off on a new hub, #18707); with it off, a start that names a `pool` returns the same 409.
   - `meeting_attendance` only while the default manager (the one recording routes go to) is connected and names it in its `manager.hello` capabilities (an extension's report cannot add it): attending a recorded meeting (the `attendance` / `attending_session` upload fields, `…/live`, `…/ask` and the `meeting_attendance_default` setting, see "Recording sync"). The phone offers a role only when the hub lists it, since an older hub or manager accepts the fields and ignores them.
   - `meeting_conversation` only while the default manager names both `meeting_attendance` and `meeting_conversation` in its `manager.hello` capabilities, the same way: the meeting conversation's phase 1 (the upload's `room` and `private`, the room conversation, `…/ask` answered by it, `…/just-me`, `…/private`, `…/followup`, the origins `meeting` and `meeting_followup`, the `meeting_live` event and the fields phase 1 adds to `GET …/live` and `detail.meta`; see "Meeting conversation (#3862)").
@@ -2729,9 +2729,10 @@ request: the phone, the web; not the watch, pairing tokens or extension tokens; 
   before it is compressed. On the repository's mock data a page load's span batch was 448,630 bytes (20,121 gzipped)
   and a first replay segment 617,422 bytes (82,951 gzipped).
 - **Items forwarded**: `event`, `transaction`, `span`, `session`, `sessions`, `client_report`, `profile`,
-  `profile_chunk`, and a replay's `replay_event` and `replay_recording` (masked and scrubbed by the app).
-  Any other item (attachments such as screenshots or view hierarchies, feedback, logs,
-  metrics, check-ins) is dropped without an error; an envelope with nothing left is answered as forwarded. The
+  `profile_chunk`, a replay's `replay_event` and `replay_recording` (masked and scrubbed by the app), and
+  `trace_metric`, the SDK's own metrics (a name, a number and the few attributes the SDK
+  sets, such as the web SDK's back/forward cache restores; #36371). Any other item (attachments such as screenshots or
+  view hierarchies, feedback, logs, check-ins) is dropped without an error; an envelope with nothing left is answered as forwarded. The
   envelope header's `dsn` is dropped: the DSN an SDK needs in order to start is a placeholder of the app's own. An
   envelope over 64 KiB goes to the backend gzipped.
 - **Limits**: each device at most 120 envelopes and 24 MiB (as sent) a clock minute; beyond that `429` with
@@ -6641,6 +6642,11 @@ while it exports traces itself, about every 10 seconds.
   Claude is answered only once the node has looked for it in Claude's transcript, so its span runs on past
   `input_written` to `transcript_confirmed` (the transcript showed it) or `transcript_unconfirmed` (the look's window
   ran out without it).
+  An assistant send a runtime runs has `runtime_called` and `runtime_answered` around the node's `session.send` to it,
+  and between them the marks the runtime gave in its answer (`runtime_turn`, `runtime_credentials`, `runtime_worker`,
+  `runtime_process`, `runtime_session`, `runtime_sent`; the driver's `send` in
+  [runtimes.md](../integrations/runtimes.md)), each placed back from `runtime_answered` by how long before its answer it
+  came.
 - **Egress.** A span goes through the node's telemetry egress before it waits: an unlisted name or attribute key, or a
   value of the wrong kind, never leaves the node (`server/internal/telemetry`). The manager checks and exports what
   it takes under `persona-node`.

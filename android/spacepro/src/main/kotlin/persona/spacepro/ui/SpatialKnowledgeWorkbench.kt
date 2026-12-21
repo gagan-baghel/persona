@@ -54,8 +54,10 @@ import persona.core.contracts.api.KnowledgeDetailResponse
 import persona.core.contracts.api.KnowledgeEntry
 import persona.core.contracts.api.KnowledgeKind
 import persona.spacepro.R
+import persona.spacepro.state.SpatialAssistantMemoryState
 import persona.spacepro.state.SpatialKnowledgeFilesModel
 import persona.spacepro.state.SpatialKnowledgeNoticeKind
+import persona.spacepro.state.SpatialKnowledgeSection
 import persona.spacepro.state.SpatialKnowledgeState
 import persona.spacepro.state.SpatialKnowledgeWriteModel
 
@@ -63,6 +65,7 @@ import persona.spacepro.state.SpatialKnowledgeWriteModel
 @Composable
 internal fun SpatialKnowledgeWorkbench(
     knowledge: SpatialKnowledgeState,
+    assistantMemory: SpatialAssistantMemoryState = SpatialAssistantMemoryState(),
     badge: String?,
     canOpenWeb: Boolean,
     callbacks: KnowledgeWorkbenchCallbacks,
@@ -77,6 +80,22 @@ internal fun SpatialKnowledgeWorkbench(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
     ) {
+        KnowledgeSectionSwitcherRow(
+            activeSection = assistantMemory.activeSection,
+            onSelectSection = callbacks.assistantMemory.onSelectSection,
+        )
+
+        if (assistantMemory.activeSection != SpatialKnowledgeSection.KnowledgeBase) {
+            SpatialAssistantMemoryPane(
+                memoryState = assistantMemory,
+                badge = badge,
+                canOpenWeb = canOpenWeb,
+                actions = callbacks.assistantMemory,
+                onOpenWebView = onOpenWebView,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+            return
+        }
         WorkbenchActionToolbar(
             badge = badge,
             loading = knowledge.loading || knowledge.detailLoading || knowledge.savingEntry,

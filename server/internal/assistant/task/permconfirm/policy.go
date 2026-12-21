@@ -233,7 +233,7 @@ func CheckStartPreconditions(deferred bool, p *assistantwire.TaskPermissionPrevi
 		return ErrExecutionPermissionChanged
 	}
 	if p != nil {
-		if p.Reason != "" || p.Revision == "" || p.Effective == "" || permission != p.Effective ||
+		if p.Reason != "" && !ownerConfirmed(*p) || p.Revision == "" || p.Effective == "" || permission != p.Effective ||
 			callerPermission == nil || *callerPermission != p.Effective {
 			return ErrExecutionPermissionChanged
 		}
@@ -249,7 +249,7 @@ func ValidateTaskPermissionStart(p *assistantwire.TaskPermissionPreview, readonl
 	actual := assistantwire.TaskPermissionPreview{}
 	FillTarget(&actual, machineID, machineEngine, r, fit)
 	actual.Effective, actual.Workspace = permission, workspace
-	if p.Revision == "" || p.Reason != "" || p.Effective == "" || !SameTarget(*p, actual) || !slices.Contains(p.AllowedModes, permission) ||
+	if p.Revision == "" || p.Reason != "" && !ownerConfirmed(*p) || p.Effective == "" || !SameTarget(*p, actual) || !slices.Contains(p.AllowedModes, permission) ||
 		backendHost != "" && backendHost != p.Host {
 		return ErrExecutionPermissionChanged
 	}
@@ -260,7 +260,7 @@ func ValidateTaskPermissionStart(p *assistantwire.TaskPermissionPreview, readonl
 		return nil
 	}
 	if readonly || r.Capability == "readonly" || r.LegacyMode != permission ||
-		!SupportsConfirmedMode(machineEngine, r, fit, permission) {
+		!SupportsConfirmedMode(machineEngine, r, fit, permission) && !(ownerConfirmed(*p) && fit.SupportsPermissionMode(permission)) {
 		return ErrExecutionPermissionChanged
 	}
 	return nil
@@ -472,6 +472,9 @@ func samePreviewSlice(a, b []assistantwire.TaskPermissionPreview) bool {
 		if len(pa.AllowedModes) == 0 && len(pb.AllowedModes) == 0 {
 			pa.AllowedModes, pb.AllowedModes = nil, nil
 		}
+		if ownerConfirms(pa, pb) {
+			pa.Source = pb.Source // the owner's confirmation marks the row it confirms, nothing else differs
+		}
 		if !reflect.DeepEqual(pa, pb) {
 			return false
 		}
@@ -482,7 +485,13 @@ func samePreviewSlice(a, b []assistantwire.TaskPermissionPreview) bool {
 // CheckConfirmedReview refuses a plan start whose submitted preview drifted from the fresh review
 // or still has blocked rows when startReadyOnly is false or nothing is ready.
 func CheckConfirmedReview(submitted, fresh []assistantwire.TaskPermissionPreview, readyCount, blockedCount int, startReadyOnly bool) error {
-	if !samePreviewSlice(submitted, fresh) || blockedCount > 0 && (!startReadyOnly || readyCount == 0) {
+	ready, blocked := readyCount, blockedCount
+	for i := range min(len(submitted), len(fresh)) {
+		if ownerConfirms(submitted[i], fresh[i]) {
+			ready, blocked = ready+1, blocked-1
+		}
+	}
+	if !samePreviewSlice(submitted, fresh) || blocked > 0 && (!startReadyOnly || ready == 0) {
 		return &planPermissionConflict{review: assistantwire.PlanPermissionReview{
 			Permissions: fresh, ReadyCount: readyCount, BlockedCount: blockedCount,
 		}}

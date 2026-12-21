@@ -7,7 +7,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import persona.core.contracts.JsonCodec
@@ -269,15 +268,98 @@ class UIPlacementProjectionTest {
             target = UIPlacementTarget(global, bgRegion.id, bg), leaf = UIPlacementLeaf.Visibility)),
             clears)
 
-        // A historical android:compact override alone does not make the GLOBAL target overridden and is not cleared by
-        // the global reset: the write path stays global and never perpetuates a window-scope bucket.
+        // A historical android:compact override alone still drives the effective value, so the global target now
+        // reports an override and its edit must clear the narrow leaf atomically instead of leaving it shadowing.
         val compactOnly = preview.copy(layout = preview.layout.copy(overrides = listOf(
             UIPlacementBucket(UIPlacementScope("android:compact"), bgRegion.id, entries = listOf(
                 UIPlacementEntry(bg, visibility = UIPlacementVisibility.Pinned))))))
         val compactTarget = requireNotNull(compactOnly.globalVisibilityTarget(bgRegion, bg))
         assertEquals(global, compactTarget.target.scope)
-        assertFalse(compactTarget.hasOverride)
-        assertNull(compactOnly.restoreGlobalRegion(bgRegion))
+        assertTrue(compactTarget.hasOverride)
+        val compactWrite = compactTarget.change(UIPlacementVisibility.Hidden).patch(compactOnly)
+        assertEquals(
+            listOf(
+                UIPlacementSetVisibility(target = UIPlacementTarget(global, bgRegion.id, bg),
+                    visibility = UIPlacementVisibility.Hidden),
+                UIPlacementClearOverride(target = UIPlacementTarget(UIPlacementScope("android:compact"), bgRegion.id, bg),
+                    leaf = UIPlacementLeaf.Visibility),
+            ),
+            compactWrite.operations,
+        )
+        // The global reset is non-null even without a global bucket and clears the legacy narrow leaf.
+        val compactReset = requireNotNull(compactOnly.restoreGlobalRegion(bgRegion)).patch(compactOnly)
+        assertEquals(
+            listOf(UIPlacementClearOverride(
+                target = UIPlacementTarget(UIPlacementScope("android:compact"), bgRegion.id, bg),
+                leaf = UIPlacementLeaf.Visibility)),
+            compactReset.operations,
+        )
+    }
+
+    @Test fun backgroundActivityGlobalWriteAndResetAtomicallyClearAllLegacyWindowScopes() {
+        // Round-2 review gap #1 (P1): legacy compact/regular (shared and android client) overrides outrank a global
+        // write in project(). The global PATCH must clear every such narrow visibility leaf in the SAME atomic patch,
+        // and the committed receipt (narrow leaves gone, global set) must project the new global value immediately.
+        val bg = UIPlacementID("core/message.background-activity")
+        val bgRegion = UIPlacementRegion(UIPlacementRegionID("core/message.process-blocks"), setOf(bg))
+        val global = UIPlacementScope("global")
+        val narrowScopes = listOf(
+            UIPlacementScope("compact"), UIPlacementScope("android:compact"),
+            UIPlacementScope("regular"), UIPlacementScope("android:regular"),
+        )
+        val catalog = listOf(UIPlacementBucket(global, bgRegion.id, entries = listOf(
+            UIPlacementEntry(bg, UIPlacementBinding(hosts = listOf("android")), UIPlacementVisibility.Hidden))))
+        val legacyOverrides = narrowScopes.map { scope ->
+            UIPlacementBucket(scope, bgRegion.id, entries = listOf(
+                UIPlacementEntry(bg, visibility = UIPlacementVisibility.Pinned)))
+        }
+        val preview = UIPlacementSnapshot(
+            UIPlacementLayout(revision = UIPlacementRevision("r"), baseline = catalog, overrides = legacyOverrides),
+            UIPlacementRecommendation("digest", catalog),
+        )
+
+        // Before the fix the narrow layers win for both window forms.
+        assertEquals(UIPlacementVisibility.Pinned, preview.project(bgRegion, UIPlacementFormFactor.Compact).entries.single().visibility)
+        assertEquals(UIPlacementVisibility.Pinned, preview.project(bgRegion, UIPlacementFormFactor.Regular).entries.single().visibility)
+
+        val target = requireNotNull(preview.globalVisibilityTarget(bgRegion, bg))
+        assertTrue(target.hasOverride)
+
+        // A global switch is one patch carrying the global set plus every narrow clear.
+        val writePatch = target.change(UIPlacementVisibility.Hidden).patch(preview)
+        assertEquals(preview.layout.revision, writePatch.revision)
+        val writeOps = writePatch.operations
+        assertTrue(writeOps.contains(UIPlacementSetVisibility(
+            target = UIPlacementTarget(global, bgRegion.id, bg), visibility = UIPlacementVisibility.Hidden)))
+        for (scope in narrowScopes) {
+            assertTrue("missing atomic clear for $scope", writeOps.contains(UIPlacementClearOverride(
+                target = UIPlacementTarget(scope, bgRegion.id, bg), leaf = UIPlacementLeaf.Visibility)))
+        }
+
+        // The server commits the batch and returns its stored layout as the receipt; model that receipt by dropping
+        // the cleared narrow visibility leaves and keeping the global Hidden value. It must project Hidden on both forms.
+        val receiptAfterWrite = preview.copy(layout = preview.layout.copy(overrides = listOf(
+            UIPlacementBucket(global, bgRegion.id, entries = listOf(
+                UIPlacementEntry(bg, visibility = UIPlacementVisibility.Hidden))))))
+        assertEquals(UIPlacementVisibility.Hidden, receiptAfterWrite.project(bgRegion, UIPlacementFormFactor.Compact).entries.single().visibility)
+        assertEquals(UIPlacementVisibility.Hidden, receiptAfterWrite.project(bgRegion, UIPlacementFormFactor.Regular).entries.single().visibility)
+
+        // A global reset with both a global and legacy override clears the global leaf and every narrow leaf together.
+        val globalPinned = UIPlacementBucket(global, bgRegion.id, entries = listOf(
+            UIPlacementEntry(bg, visibility = UIPlacementVisibility.Pinned)))
+        val withGlobal = preview.copy(layout = preview.layout.copy(overrides = listOf(globalPinned) + legacyOverrides))
+        val resetOps = requireNotNull(withGlobal.restoreGlobalRegion(bgRegion)).patch(withGlobal).operations
+        assertTrue(resetOps.contains(UIPlacementClearOverride(
+            target = UIPlacementTarget(global, bgRegion.id, bg), leaf = UIPlacementLeaf.Visibility)))
+        for (scope in narrowScopes) {
+            assertTrue("missing reset clear for $scope", resetOps.contains(UIPlacementClearOverride(
+                target = UIPlacementTarget(scope, bgRegion.id, bg), leaf = UIPlacementLeaf.Visibility)))
+        }
+
+        // The reset receipt removes all override buckets; the catalog baseline (Hidden) then wins on both forms.
+        val receiptAfterReset = withGlobal.copy(layout = withGlobal.layout.copy(overrides = emptyList()))
+        assertEquals(UIPlacementVisibility.Hidden, receiptAfterReset.project(bgRegion, UIPlacementFormFactor.Compact).entries.single().visibility)
+        assertEquals(UIPlacementVisibility.Hidden, receiptAfterReset.project(bgRegion, UIPlacementFormFactor.Regular).entries.single().visibility)
     }
 
 }

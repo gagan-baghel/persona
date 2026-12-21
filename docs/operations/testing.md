@@ -696,9 +696,84 @@ The `server/internal/node` root package is split with the same opt-in shard mech
 disjoint clusters, `cursoracp` (the eight `cursoracp*_test.go` files) and `t3codebridge` (the eleven
 `t3codebridge*_test.go` files). W10-1e1 adds four re-integrated C-class clusters: `agy` (`agy*_test.go`),
 `claude` (`claude*_test.go`, `claudedesktop*_test.go`, `ccplugin*_test.go`), `larkgate` (`larkgate*_test.go`)
-and `host` (`hostorca*_test.go`, `hostherdrcore*_test.go`, `herdr*_test.go`). Each tagged file carries the
+and `host` (`hostorca*_test.go`, `hostherdrcore*_test.go`, `herdr*_test.go`). W10-1e2 adds two more
+clusters: `runtime` (the `runtime*_test.go`, `runtimes*_test.go`, `modelrun*_test.go` and
+`model*_test.go` globs, 66 files / 23,930 lines at the final W10-1e2 merge base; 65 carry the
+`node_runtime` clause) and `extgate` (the `external*_test.go`, `gateproxy*_test.go` and `worktree*_test.go`
+globs, 26 files / 10,444 lines; 23 carry the `node_extgate` clause). The runtime line total moved from
+24,096 at the original assignment base to 23,930 at the merge base because an upstream change extracted the
+`runtimeHub`/`runtimeNode*` harness into the universal `testkit_runtime_test.go`, which is outside these globs;
+the file count is unchanged. The `usagewindows*_test.go` prefix set
+stays untagged because an in-flight change edits it; note `runtime_usagewindows_test.go` does match the
+`runtime*` glob and is tagged `node_runtime` (it is a different file from the `usagewindows*` prefix
+set). Each tagged file carries the
 exclusive clause below (alone, or after its existing platform/live constraint); every other node test file stays
-untagged. Four pure platform-variant helper files, `herdrcorefake_{other,windows}_test.go` and
+untagged. Four W10-1e2 glob files stay untagged as package-wide fixtures for the same fake-tool ratchet:
+`modelrun_test.go`, `gateproxy_test.go` and `gateproxy_health_test.go` keep their pinned hand-written
+`#!` scripts (`fakeModelRunCLIHome`, `gateNode`, `fakeCodexHome` and `spaceRig.skillIn`) and are
+called by untagged `launchercheck_*` / `assistant_*` tests that compile in the empty shard, so the
+helpers must stay universal and their `#!` literals must stay in the exact file names the baseline
+pins; `external_assistant_test.go` keeps its native `!windows` constraint with no shard clause because
+its POSIX shell constants and `externalAssistantFixture` are shared by the universal testkit helper
+and the `!windows` external tests (a shard clause would drop them from the other clusters and break the
+Windows build of testkit). None of these needs a baseline edit.
+
+W10-1e3 adds the `assistant` cluster for the `assistant*_test.go` and `guest*_test.go` globs: 173 candidate
+files (168 `assistant*`, five `guest*`), of which 169 carry the `node_assistant` clause. Four stay untagged.
+`assistant_codex_test.go`, `assistant_context_rows_test.go` and `assistant_send_list_test.go` are left for the
+in-flight change that edits them (#36051); `assistant_runtime_env_test.go` is a pinned hand-written fake-tool
+fixture (four `#!` scripts in `testdata/node_hand_written_fakes.txt`) whose environment helpers
+(`prepareRuntimeAssistantEnvironment`, `runtimeAssistantEnvironment`) are consumed by universal tests, so it
+stays universal like the W10-1e2 fixture files and keeps every `#!` literal in its pinned file name; this needs
+no baseline edit and puts no `#!` in testkit. The 169 tagged files hold 52,221 lines at the assignment base and
+846 top-level `Test*` functions (plus one benchmark); after the shared helpers below move out they hold 51,371
+lines. Across every cluster the shard-tagged share rises from 301/1,361 files (93,555 lines, 23.1% of test lines)
+to 470/1,362 files (144,926 lines, 35.7%).
+
+W10-1e4 adds the `session` cluster for the `session*_test.go`, `sessions*_test.go`, `task*_test.go` and
+`inbox*_test.go` globs (74 distinct files after the `session*`/`sessions*` prefix overlap; 72 carry the
+`node_session` clause) and the `launcher` cluster for the `launcher*_test.go` prefix (which also matches the
+`launchers*_test.go` files), `usagewindows*_test.go` and `engine*_test.go` globs (54 distinct files; 50 carry
+the `node_launcher` clause). Two session-glob files stay universal because they are `-test.run=` child entries
+(re-exec section below): `task_terminal_test.go` (`TestTaskTerminalFixtureProcess`, launched by the universal
+`idleTerminalTestProcess` helper) and `inbox_agy_attestation_test.go` (`TestAgyInboxWorkerHelper`, launched by the
+universal `spawnTestWorkerChild` helper and by parent tests in the same file). In the launcher set,
+`launcher_models_test.go` stays universal: it defines `fakeCLIHome`/`claudeInitAnswer` with the pinned hand-written
+`#!` fake CLI scripts (`launcher_models_test.go 2` in `testdata/node_hand_written_fakes.txt`) and those helpers are
+consumed by untagged tests (`agent_dispatch_guard_test.go`, `omp_start_model_test.go`) and by the Windows-only
+universal `desktop_seed_windows_test.go`; moving the helpers would both drop them from the empty shard and move
+the pinned `#!` literals out of their baseline file name. `usagewindows_test.go` stays untagged because it has a
+package-level `init()` and two pinned `#!` scripts, and both `usagewindows_test.go` and
+`usagewindows_agy_cli_test.go` are left byte-for-byte untouched for the in-flight external change that edits the
+usage-windows suite (#36051). `usagewindows_agy_afteruse_test.go` already carries `node_agy` from W10-1e1 and is
+not retagged. At the W10-1e4 assignment base the prior nine clusters cover 470/1,363 files (145,357 lines, 35.7%
+of test lines); after this wave the eleven clusters cover 592/1,363 files (179,467 lines, 44.1% of test lines,
+43.4% of files). The small line-count difference from the W10-1e3 figure above is upstream node-test growth
+between the two merge bases; the node test tree is unchanged between the W10-1e4 branch point and the current
+`main`.
+
+Ninety-three shared declarations referenced from untagged or other-cluster tests move, not copied, into the
+universal helper-only testkit (roughly 1.16k lines of helper blocks; the 157 header-less tagged files gain the
+two-line shard header, so the tagged files' net total falls from 52,221 to 51,371). Eighty-seven go to
+`testkit_node_shard_test.go`; six Unix-only
+helpers (`connectionEndProcs`, `allExited`, `resultText`, `killPidFileAtCleanup`, `keptShell`,
+`shortenKeeperStop`), moved from `!windows` origin files, go to a new sibling
+`testkit_node_shard_unix_test.go` carrying `//go:build !windows`, so the Windows build never sees Unix process
+helpers while every Unix shard still links them. Both testkit files hold no `Test`/`Benchmark`/`Fuzz`/`Example`
+function and remain inside the root-size exemption.
+
+W10-1e4 moves another 107 top-level declaration nodes (functions, methods, types and grouped var/const blocks;
+about 1.57k lines, taking `testkit_node_shard_test.go` from 6,465 to 8,033 lines) out of 35 session/launcher
+source files into the same universal testkit, so the workspace fixtures (`workspaceCall`/`workspaceGit`/
+`workspacePlan`/`workspaceJournal`, `reclaimWorkspace`, `seedLegacyWorkspace` and the local-workspace plan/source
+helpers), the `setHost`/`renameHost` test hosts with all their methods, the `manualDeadlineContext` and
+`lockedLogBuffer` types with their methods, and the launcher/engine switch and inbox-attestation helpers are
+linked into every shard. The declarations move rather than copy (an AST diff of the testkit shows exactly these
+107 nodes added and none removed), and the testkit stays helper-only with no `Test`/`Benchmark`/`Fuzz`/`Example`.
+None of the W10-1e4 helpers is Unix-only, so the Windows cross-compiles of the empty, session and launcher
+shards pass without adding anything to `testkit_node_shard_unix_test.go`.
+
+Four pure platform-variant helper files, `herdrcorefake_{other,windows}_test.go` and
 `claudepeer_fake_{other,windows}_test.go`, keep their native `!windows` / `_windows` platform constraint and no
 shard clause: they define the platform-specific `listenHCTest` / `listenFakeInbox` socket implementations that
 the universal testkit calls, so they must compile in every shard on their own platform (Go cannot give one file
@@ -719,7 +794,11 @@ isolation and child-mode handling; `hostorca_test.go` therefore carries no shard
 shard. The same rule applies to package-level `init()` defaults that must hold in every binary: the no-real-herdr
 `launchHerdr` stub and `herdr.ReportSeq` default (formerly `herdrstart_test.go`) and the no-probe
 `claudeStartAuthOf` unknown-answer stub (formerly `claude_start_signin_test.go`) live in the untagged
-`testkit_node_shard_test.go`, which every shard compiles. `init` is not a `Test`/`Benchmark`/`Fuzz`/`Example`
+`testkit_node_shard_test.go`, which every shard compiles. W10-1e2 moves two more package-level hooks
+there: the `codex.exe` child-process dispatcher from `modelrun_native_windows_test.go` (a no-op unless
+the test binary is renamed `codex.exe`) and the Windows-only `makePrivateDir = EnsurePrivateDir` wiring
+from `runtimepipe_windows_test.go`, expressed through the cross-platform `prepareNodeSocketDir` helper so
+the universal init compiles on every GOOS. Neither is a `Test`/`Benchmark`/`Fuzz`/`Example`
 function, so adding these hooks keeps testkit helper-only and inside the root-size exemption; `TestMain` does
 match the test-function rule, which is why it stays in the universal harness file rather than testkit.
 `TestNodeShardTags` rejects any `func TestMain(` or top-level `func init()` in a shard-tagged file, with planted
@@ -740,12 +819,17 @@ go test -tags node_shard,node_agy -run 'TestAgy' ./internal/node
 go test -tags node_shard,node_claude -run 'TestClaude' ./internal/node
 go test -tags node_shard,node_larkgate -run 'TestLarkGate' ./internal/node
 go test -tags node_shard,node_host -run 'TestHerdr' ./internal/node
+go test -tags node_shard,node_runtime -run 'TestModel' ./internal/node
+go test -tags node_shard,node_extgate -run 'TestGateProxy' ./internal/node
+go test -tags node_shard,node_assistant -run 'Test(Assistant|Guest)' ./internal/node
+go test -tags node_shard,node_session -run 'Test(Session|Sessions|Task|Inbox)' ./internal/node
+go test -tags node_shard,node_launcher -run 'Test(Launcher|Launchers|UsageWindows|Engine)' ./internal/node
 ```
 
 Every shard is compile-checked together with the empty shard (`-tags node_shard`) and the default build:
 
 ```sh
-for s in node_cursoracp node_t3codebridge node_agy node_claude node_larkgate node_host; do
+for s in node_cursoracp node_t3codebridge node_agy node_claude node_larkgate node_host node_runtime node_extgate node_assistant node_session node_launcher; do
   go test -tags "node_shard,$s" -c -o /dev/null ./internal/node
 done
 ```
@@ -753,13 +837,45 @@ done
 Helpers shared by a cluster and an untagged test (the fake cursor ACP server and its trace/queue/peer helpers;
 the herdr/orca and Claude peer fakes and their closures; the agy clock/scale fixtures; the larkgate policy
 helpers) live in the single untagged `testkit_node_shard_test.go`, which every shard compiles and which must hold
-no Test, Benchmark, Fuzz or Example function. The declarations are moved, not copied, so no symbol is duplicated;
+no Test, Benchmark, Fuzz or Example function. W10-1e2 adds the runtime dial and call helpers and the extgate/gate
+proxy fixtures to the same file: the `fakeRuntime` dial/tap family (`dialRuntime`, `dialRuntimeAt`, `runtimeOn`,
+`dshHello`, `nodeCall`/`nodeCallRaw`/`nodeCallWithoutAttestation`, `listed`) and the test runtime host/listener
+rigs, the `fakeAPI`/`ledgerNode` gate fixtures, the `worktreeFixture`
+repository helpers and the cross-cluster model-run helpers (`runModelWithNode`, `mustAgyWarmRun`,
+`spawnedBy`, `runtimeGone`, `setModel` and the test-only methods `gateProxy.open`/`grant`,
+`Node.runtimeWorkspaces`, `scriptHub.lastCard`, `agyModelRunPool.workerPIDs`). The `gateNode`,
+`fakeCodexHome`, `fakeModelRunCLIHome` and `spaceRig.skillIn` fixtures stay in their untagged
+origin files (above) because the fake-tool baseline pins their `#!` literals to those file names. The
+`runtimeHub`/`runtimeNode`/`runtimeNodeOn`/`runtimeNodeTapped`/`lastList`/`listCount` harness is owned by the
+upstream untagged `testkit_runtime_test.go` (added independently of this shard change); W10-1e2 reuses it rather
+than declaring a second copy. The
+declarations that move into testkit are moved,
+not copied, so no symbol is duplicated;
 `TestNodeShardRefs` is the authoritative work list for that move. `TestNodeShardTags` and `TestNodeShardRefs`
 (`server/internal/archguard/node_shard_test.go`, `node_shard_refs_test.go`), with planted self-tests, enforce the
 clause form/cluster list, the helper-only testkit, the source-level cross-shard reference rule and the ban on
 `TestMain`/`init` in shard-tagged files. The root-package
 size ratchet does not count the gofmt-mandated shard header/blank separator or a helper-only `testkit_*` file. The
 tags are temporary, like the assistant ones.
+
+#### Re-exec -test.run child helpers must be untagged
+
+A harness that re-runs the current test binary as a fake child passes `-test.run=^TestFoo$`; that names `TestFoo`
+inside a string literal, so the symbol-level `TestNodeShardRefs` guard cannot see the reference. The child entry
+must be linked into every shard binary that can launch it. Keep the `TestFoo` declaration in a shard-untagged file
+(remove its `!node_shard || node_<cluster>` clause while preserving any pre-existing platform constraint), or move
+the entry and the small shared helper closure it needs into an untagged file. An entry hidden behind one cluster
+tag is absent from every other shard's binary, so the parent re-exec test fails or times out: this is the P2 review
+note on #36390 (`TestAgyWarmFakeACPHelper` under `node_agy`, and `TestCursorACPHelperProcess` reached from the
+untagged cursor launcher check). W10-1e4 hits the same rule for two session-cluster entries:
+`TestTaskTerminalFixtureProcess` in `task_terminal_test.go` (reached via `-test.run=^TestTaskTerminalFixtureProcess$`
+from the universal `idleTerminalTestProcess` helper) and `TestAgyInboxWorkerHelper` in
+`inbox_agy_attestation_test.go` (reached via `-test.run=^TestAgyInboxWorkerHelper$` from the universal
+`spawnTestWorkerChild` helper and from parent tests in the same file). Both files therefore keep no shard clause
+and carry a one-line `Universal re-exec child entry ...` comment above `package node`. `TestNodeShardTags` scans every string literal for `-test.run=^?Test...` and
+reports when an untagged or different-cluster caller points at a shard-tagged entry; `TestNodeShardReexecRunPlanted`
+and the `TestNodeShardTagsPlanted` re-exec cases pin the red (cross-shard/testkit reference) and green (universal
+helper) shapes (Refs #33387).
 
 ## Go build cache across worktrees
 
@@ -1526,7 +1642,7 @@ xcrun simctl launch --terminate-running-process $SIM <bundle id> \
 - A run with nothing to report (#20495, `docs/assistant/assistant.md` "Nothing to report (#20495)"): `MOCK_QUIET_RUN=1` (`scripts/mock/quiet_run_mock.py`) marks the second-latest 项目巡检 run quiet with a summary; the task's run history shows "Nothing to report · <summary>".
 - Inbox channels and scopes (#21259, `docs/assistant/inbox.md` "Channels and scopes"): `MOCK_INBOX_SCOPES=1` (`scripts/mock/inbox_scopes_mock.py`) adds a made-up connector, Example chat, whose items come from a group (Release room), a second group, a direct chat, a webhook without a name and no channel at all, and a second one, Other chat, that reuses Release room's id and name; and an extension's scopes from two providers, Agents (Reviewer, which stands for a made-up Agent session, and Release bot) and Projects (all of Example chat). `=one` lists Agents only, `=empty` no scopes (no switcher), `=channels` the items without scopes (By channel only), `=old` a hub from before scopes (404 on `/api/v1/inbox/scopes`, `?scope=` ignored). `GET /mock/inbox_scopes?state=down|gone|ok&scope=<id>` takes a scope's provider down (every one without `scope`: its scopes answer 503 `scope_unavailable`, and `/api/v1/inbox/scopes` leaves them out and names it under `unavailable`), or makes a scope answer 404 and leave the list, or puts it back, then pushes `inbox`. Web: the switcher beside the Inbox title, a scope's notice and its dimmed pick in the menu (`state=down`) and its empty state; `/inbox?session=macbook/example-reviewer` picks Reviewer. Mock tests: `scripts/mock/test_inbox_scopes_mock.py`.
 - Cron scheduled tasks (#4399, `docs/assistant/assistant.md` "Scheduled tasks"): `MOCK_CRON=1` adds the `task_cron` feature and a cron task (every 30 minutes in work hours on weekdays, `rt_cron`), and answers `GET /api/v1/assistant/tasks/cron` for the web editor's examples (anything else gets the hub's kind of refusal). iOS: `-tab assistant -openAssistantPage routines` shows it in the list, `-openAssistantPage cronTask` opens it. Web: `node web/e2e/task-cron.mjs` (`docs/web/web.md`).
-- Sentry SDK envelopes (#35649, `docs/apple/ios.md` "Sentry SDK"): `MOCK_TELEMETRY_SDK=<directory>` (`scripts/mock/telemetry_sdk_mock.py`) adds the `telemetry_sdk` feature and answers `POST /api/v1/telemetry/envelope` with `{"enabled": true}`, keeping each envelope the app sends as `<n>.envelope` in that directory (any other non-empty value keeps none), so what the iPhone app's SDK sends can be read; a DEBUG build launched with `-telemetrySDKCheck YES` also sends one check message when the SDK starts. Without it the route answers `{"enabled": false}`.
+- Sentry SDK envelopes (#35649, `docs/apple/ios.md` "Sentry SDK"): `MOCK_TELEMETRY_SDK=<directory>` (`scripts/mock/telemetry_sdk_mock.py`) adds the `telemetry_sdk` feature and answers `POST /api/v1/telemetry/envelope` with `{"enabled": true}`, keeping each envelope the app sends as `<n>.envelope` in that directory (any other non-empty value keeps none), so what the iPhone app's SDK sends can be read (`MOCK_TELEMETRY_RUM=<directory>` adds `telemetry_rum` and answers `POST /api/v1/telemetry/web` with a `trace_ratio` of 1, keeping each batch of the web app's own spans as `<n>.json`; the web app's SDK samples its traces at that ratio, so it sends spans only with both switches on); a DEBUG build launched with `-telemetrySDKCheck YES` also sends one check message when the SDK starts. Without it the route answers `{"enabled": false}`.
 - Notification settings that can't load (#1860): `MOCK_PREFS_FAIL=1` makes `GET /api/v1/devices/<id>/prefs` answer 503; `-openNotificationSettings YES` shows "Couldn't load: …" with Retry while the system-settings buttons stay enabled. `GET /mock/prefs_fail?on=0` lets the next read through (Retry, or switching back to the app).
 - herdr stopped (#1916): `MOCK_HERDR_STOPPED=macbook` stops classic herdr for mock MacBook; Agents shows "MacBook's herdr isn't running" and "Start" at the top.
   `MOCK_HERDR_START=slow|fail|stale`: startup takes 6 seconds / fails (node's reason) / starts but `GET` still reports stopped (old hub). `GET /mock/herdr?stopped=…&start=…` changes it live,

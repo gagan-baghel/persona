@@ -76,6 +76,9 @@ type Client struct {
 	OnSuperseded func(ReplacedInfo)
 	// OnHelloError observes any coded *rpc.Error returned by HelloMethod before retry handling.
 	OnHelloError func(*rpc.Error)
+	// OnWake runs synchronously after pause detects system sleep/wake and BEFORE the next dial to the hub.
+	// A non-nil error defers reconnect (retrying with backoff until verified or ctx ends).
+	OnWake func(context.Context) error
 	// Uncompressed skips permessage-deflate for local services.
 	Uncompressed bool
 	// ManagerLanes enables framing for a manager that offers assistantwire.CapabilityBusLanes in HelloParams.
@@ -200,11 +203,16 @@ func (c *Client) Run(ctx context.Context) error {
 	reach := c.prober()
 	for {
 		began := time.Now()
+		sessionWallBegan := c.wallTime(began)
 		helloed, sessionEpoch, err := c.runSession(ctx)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if helloed && time.Since(began) >= stableAfter {
+		afterSession := time.Now()
+		sessionElapsed := afterSession.Sub(began)
+		sessionWallElapsed := c.wallTime(afterSession).Sub(sessionWallBegan)
+		sessionSlept := sessionWallElapsed > sessionElapsed && sessionWallElapsed-sessionElapsed > sleepThreshold
+		if helloed && sessionElapsed >= stableAfter {
 			delay = first
 		}
 		var rep *replacedError
@@ -266,13 +274,37 @@ func (c *Client) Run(ctx context.Context) error {
 			slog.Bool("rejected", rejected),
 			slog.Any("reason", err),
 		)
-		slept, err := c.pause(ctx, wait, reach, rejected)
-		if err != nil {
-			return err
+		slept := sessionSlept && !rejected
+		if !slept {
+			slept, err = c.pause(ctx, wait, reach, rejected)
+			if err != nil {
+				return err
+			}
 		}
 		if slept {
 			delay = first
 			c.slog().Info("the computer slept; reconnecting now", slog.String("event", "sleep_wake"))
+			if c.OnWake != nil {
+				for {
+					werr := c.OnWake(ctx)
+					if werr == nil {
+						break
+					}
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					wait := delay
+					delay += min(delay, most-delay)
+					c.slog().Warn("wake verification failed; deferring hub reconnect",
+						slog.String("event", "sleep_wake_verify_failed"),
+						slog.Duration("wait", wait),
+						slog.Any("reason", werr),
+					)
+					if _, perr := c.pause(ctx, wait, nil, true); perr != nil {
+						return perr
+					}
+				}
+			}
 		}
 	}
 }

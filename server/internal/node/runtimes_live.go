@@ -45,14 +45,6 @@ func sanitizeRuntimeLive(in *proto.SessionLive, now time.Time) *proto.SessionLiv
 	return runtimereg.SanitizeLive(in, now)
 }
 
-func formatRuntimeLiveAt(raw string, now time.Time) string {
-	return runtimereg.FormatLiveAt(raw, now)
-}
-
-func clipLiveLine(s string, maxRunes int) string {
-	return runtimereg.ClipLiveLine(s, maxRunes)
-}
-
 // setLive records a runtime's live status for a watched working session and reports whether the hub should be notified.
 func (b *runtimeRegistry) setLive(h *runtimeConn, id string, live *proto.SessionLive) (*proto.SessionLive, bool) {
 	if b == nil || h == nil || id == "" {

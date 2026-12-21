@@ -227,3 +227,60 @@ func TestInboxMailManualMergeKeepsChatAndCleansReceivedMail(t *testing.T) {
 	}
 	t.Fatal("mail entry lost during merge")
 }
+
+// A member can update its survivor without changing the survivor's source.
+// Older received batches identify mail by a source UID instead of Via.
+func TestInboxMailPreviewUsesReceivedSource(t *testing.T) {
+	at := time.Now().UTC().Truncate(time.Second)
+	for _, tc := range []struct {
+		name    string
+		mailRow bool
+		via     string
+		link    *assistant.InboxChainLink
+		want    string
+	}{
+		{"chat on mail", true, "chat", nil, rawMailPreview},
+		{"older chat on mail", true, "", &assistant.InboxChainLink{Type: assistant.LinkSource, Position: "123"}, rawMailPreview},
+		{"older mail on chat", false, "", &assistant.InboxChainLink{Type: assistant.LinkSource, UID: 8}, ""},
+		{"chat without provenance", false, "", nil, rawMailPreview},
+		{"explicit chat wins", true, "chat", &assistant.InboxChainLink{Type: assistant.LinkSource, UID: 8}, rawMailPreview},
+		{"mail on chat", false, "mail", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			it := assistant.InboxItem{ID: "chat:row", Source: "chat", Kind: assistant.KindDM, Title: "Thread", Preview: rawMailPreview, StartedAt: at.Add(-time.Hour), UpdatedAt: at, Last: "8",
+				MergedFrom: []assistant.InboxMergeRef{{ID: "mail:other", Source: "mail"}},
+				Chain: []assistant.InboxChainEntry{
+					{Kind: assistant.ChainReceived, At: at, Via: tc.via, Link: tc.link, Messages: []assistant.InboxChainMessage{{Text: rawMailPreview}, {Text: "Notes"}}},
+					{Kind: assistant.ChainReceived, At: at.Add(-time.Minute), Via: "mail"},
+				}}
+			if tc.mailRow {
+				it.ID, it.Source, it.Kind, it.Mail = "mail:row", "mail", assistant.KindMail, &assistant.InboxMail{UIDs: []uint32{2}}
+				it.MergedFrom = []assistant.InboxMergeRef{{ID: "chat:other", Source: "chat"}}
+			}
+			check := func(path string, got assistant.InboxItem) {
+				t.Helper()
+				if got.Preview != tc.want || len(got.Chain) != 2 || len(got.Chain[0].Messages) != 2 || got.Chain[0].Messages[0].Text != tc.want || got.Chain[0].Messages[1].Text != "Notes" {
+					t.Errorf("%s preview=%q chain=%+v want %q", path, got.Preview, got.Chain, tc.want)
+				}
+			}
+			check("listed", it.Listed())
+			if it.Preview != rawMailPreview || it.Chain[0].Messages[0].Text != rawMailPreview {
+				t.Fatal("mutated stored content")
+			}
+			st := openStore(t)
+			seedItems(t, st, it)
+			svc := newService(st)
+			check("detail", request[assistant.InboxItem](t, svc, "GET", "/api/v1/inbox/"+it.ID, "", "", 200))
+			page := request[struct{ Items []assistant.InboxItem }](t, svc, "GET", "/api/v1/inbox", "", "", 200)
+			if len(page.Items) != 1 {
+				t.Fatalf("listed %d items", len(page.Items))
+			}
+			check("list", page.Items[0])
+			raw, ok := svc.InboxItemJSON(t.Context(), it.ID)
+			var stored assistant.InboxItem
+			if !ok || json.Unmarshal(raw, &stored) != nil || stored.Preview != rawMailPreview || len(stored.Chain) == 0 || len(stored.Chain[0].Messages) == 0 || stored.Chain[0].Messages[0].Text != rawMailPreview {
+				t.Error("reading rewrote the original preview or messages")
+			}
+		})
+	}
+}

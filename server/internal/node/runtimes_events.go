@@ -1112,8 +1112,6 @@ func valueHasPathOrCommandKey(v any, depth int) bool {
 	return false
 }
 
-func isWindowsDriveOrUNC(p string) bool { return runtimereg.IsWindowsDriveOrUNC(p) }
-
 // runtimeFileRuleScope extracts the directory rule for a runtime file tool call.
 func runtimeFileRuleScope(input json.RawMessage, home string) string {
 	return runtimereg.FileRuleScope(input, home, truncatedCommandNoteRe.MatchString, func(p string) (bool, bool) {

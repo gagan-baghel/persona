@@ -158,6 +158,11 @@ describe("Settings v2 search destinations", () => {
         expect.objectContaining({ anchor, category: extraOwners[anchor], title: t(labelKey) }),
       );
     }
+    for (const query of ["compact focus", "preset", "简洁聚焦", "预设"]) {
+      expect(searchV2Settings(query).items).toContainEqual(
+        expect.objectContaining({ category: "interface-layout", anchor: "interface-layout" }),
+      );
+    }
   });
 
   it("routes conditional search entries to their owning pages", () => {

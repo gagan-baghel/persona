@@ -37,7 +37,7 @@ func Snippet(header, body []byte, cut bool, maxRunes int) string {
 	if err != nil && !gomessage.IsUnknownCharset(err) {
 		return ""
 	}
-	scanLeft := min(len(body), maxBodyBytes)
+	scanLeft := maxBodyBytes
 	text := textFromEntity(e, 0, cut, &scanLeft)
 	if cut {
 		text = dropSplitRune(text)
@@ -101,7 +101,7 @@ func TextFromRaw(raw []byte) string {
 	if e == nil || (err != nil && !gomessage.IsUnknownCharset(err)) {
 		return ""
 	}
-	scanLeft := min(len(raw), maxBodyBytes)
+	scanLeft := maxBodyBytes
 	return textFromEntity(e, 0, false, &scanLeft)
 }
 
@@ -141,8 +141,9 @@ func recoverMultipart(e *gomessage.Entity, scanLeft *int, cut bool) *gomessage.E
 			}
 			// The observed part may be a preamble. Check complete delimiter
 			// lines, then replay every byte to the chosen parser. Share the
-			// scan budget across nested entities and keep the declared type
-			// on an incomplete read.
+			// scan budget across the walk. A nested part may need to inspect
+			// bytes already replayed by its parent, so the shared limit is
+			// independent of the fetched prefix length.
 			if *scanLeft <= 0 {
 				return e
 			}

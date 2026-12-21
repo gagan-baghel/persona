@@ -172,6 +172,14 @@ func (d *DB) settingsTable() string {
 
 // Setting decodes the value stored under key into out; it reports false when the key is unset.
 func (d *DB) Setting(ctx context.Context, key string, out any) (bool, error) {
+	if d.sets != HubSet {
+		if e, ok := d.probationOverlay.lookup(key); ok {
+			if e.deleted {
+				return false, nil
+			}
+			return true, json.Unmarshal(e.raw, out)
+		}
+	}
 	var raw []byte
 	err := d.pool.QueryRow(ctx, `SELECT `+settingmap.Value(d.settingsTable(), key)+` FROM `+d.settingsTable()+` WHERE key = $1`, key).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -207,6 +215,9 @@ func (d *DB) SettingsPrefix(ctx context.Context, prefix string) (map[string]json
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if d.sets != HubSet {
+		d.probationOverlay.applyToMap(values, nil, prefix)
+	}
 	return values, nil
 }
 
@@ -215,6 +226,17 @@ func (d *DB) PutSetting(ctx context.Context, key string, v any) error {
 		if change, ok := v.(archiveClose); ok && key == "sessions.archived" {
 			return d.closeArchiveMember(ctx, key, change)
 		}
+	}
+	if d.sets != HubSet && d.probationOverlay.isWritable(key) {
+		raw, err := marshalSettingJSONB(key, v)
+		if err != nil {
+			return err
+		}
+		if d.probationOverlay.tryPut(key, raw) {
+			return nil
+		}
+	}
+	if settingmap.Split(d.settingsTable(), key) {
 		return d.PutSettings(ctx, map[string]any{key: v})
 	}
 	raw, err := marshalSettingJSONB(key, v)
@@ -264,6 +286,9 @@ func (d *DB) PutSetting(ctx context.Context, key string, v any) error {
 func (d *DB) UpdateSetting(ctx context.Context, key string, edit func(json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error) {
 	if isHubKey(key) {
 		return nil, fmt.Errorf("update setting: %s is a hub key", key)
+	}
+	if saved, handled, err := d.overlayUpdateSetting(ctx, key, edit); handled {
+		return saved, err
 	}
 	var saved json.RawMessage
 	err := pgx.BeginTxFunc(ctx, d.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
@@ -336,6 +361,15 @@ func (d *DB) updateSettingTx(ctx context.Context, tx pgx.Tx, key string, edit fu
 // categories it sets, the launchers and what it replaced together, docs/assistant/model-profiles.md). Only keys of this
 // database's own: a hub key, kept for an older hub too, goes through PutSetting.
 func (d *DB) PutSettings(ctx context.Context, values map[string]any) error {
+	if d.sets != HubSet && d.probationOverlay.active.Load() {
+		keys, raws, err := encodeSettings(values)
+		if err != nil {
+			return err
+		}
+		if d.probationOverlay.tryPutMany(keys, raws) {
+			return nil
+		}
+	}
 	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error { return d.PutSettingsTx(ctx, tx, values) })
 }
 
@@ -396,6 +430,14 @@ type execer interface {
 // TakeSetting is Setting that also removes the key, in one statement: a value meant to be read once (the event log a
 // stopping hub hands to the next one, docs/operations/hub-restart.md) is never read twice.
 func (d *DB) TakeSetting(ctx context.Context, key string, out any) (bool, error) {
+	if d.sets != HubSet && !isHubKey(key) {
+		if key == ManagerWriterLeaseKey {
+			return false, ErrWriterLeaseLost
+		}
+		if found, handled, err := d.overlayTakeSetting(ctx, key, out); handled {
+			return found, err
+		}
+	}
 	var raw []byte
 	shared := false
 	if isHubKey(key) {
@@ -406,6 +448,13 @@ func (d *DB) TakeSetting(ctx context.Context, key string, out any) (bool, error)
 	}
 	take := func(shared bool) error {
 		return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+			if !isHubKey(key) && d.sets != HubSet {
+				if l := d.writerLease.Load(); l != nil {
+					if err := d.checkWriterLeaseTx(ctx, tx, l); err != nil {
+						return err
+					}
+				}
+			}
 			if shared { // taken: not there for an older build either (the shared table first: one lock order)
 				if err := d.keepForOlderHub(ctx, tx, key, nil); err != nil {
 					return err
@@ -450,6 +499,9 @@ func (d *DB) CompareSetting(ctx context.Context, key string, revision int64, val
 	if err != nil {
 		return false, err
 	}
+	if ok, handled, err := d.overlayCompareSetting(ctx, key, revision, raw); handled {
+		return ok, err
+	}
 	l := d.writerLease.Load()
 	checkLease := l != nil && d.sets != HubSet && !isHubKey(key)
 	if checkLease && key == ManagerWriterLeaseKey {
@@ -487,6 +539,13 @@ func (d *DB) SettingWithRevision(ctx context.Context, key string, out any) (int6
 	if d.sets == HubSet {
 		return 0, false, errors.New("setting revision requires a manager database")
 	}
+	if d.probationOverlay.active.Load() {
+		raw, rev, found, err := d.overlayCurrentRawAndRev(ctx, key)
+		if err != nil || !found {
+			return rev, found, err
+		}
+		return rev, true, json.Unmarshal(raw, out)
+	}
 	var raw []byte
 	var rev int64
 	err := d.pool.QueryRow(ctx, `SELECT `+settingmap.Value(d.settingsTable(), key)+`, revision FROM `+d.settingsTable()+` WHERE key = $1`, key).Scan(&raw, &rev)
@@ -510,7 +569,34 @@ func (d *DB) SettingsWithRevisions(ctx context.Context, out map[string]any) (map
 	for key := range out {
 		revisions[key] = 0
 	}
-	rows, err := d.pool.Query(ctx, `SELECT key, `+settingmap.Value(d.settingsTable())+`, revision FROM `+d.settingsTable()+` WHERE key = ANY($1)`, slices.Collect(maps.Keys(out)))
+	var dbKeys []string
+	if d.probationOverlay.active.Load() {
+		for key := range out {
+			if e, ok := d.probationOverlay.lookup(key); ok {
+				if e.deleted {
+					continue
+				}
+				raw, rev, found, err := d.overlayCurrentRawAndRev(ctx, key)
+				if err != nil {
+					return nil, err
+				}
+				if found {
+					if err := json.Unmarshal(raw, out[key]); err != nil {
+						return nil, err
+					}
+					revisions[key] = rev
+				}
+				continue
+			}
+			dbKeys = append(dbKeys, key)
+		}
+		if len(dbKeys) == 0 {
+			return revisions, nil
+		}
+	} else {
+		dbKeys = slices.Collect(maps.Keys(out))
+	}
+	rows, err := d.pool.Query(ctx, `SELECT key, `+settingmap.Value(d.settingsTable())+`, revision FROM `+d.settingsTable()+` WHERE key = ANY($1)`, dbKeys)
 	if err != nil {
 		return nil, err
 	}
@@ -546,6 +632,9 @@ func (d *DB) CompareSettingRevision(ctx context.Context, key string, expectedRev
 	raw, err := marshalSettingJSONB(key, value)
 	if err != nil {
 		return 0, false, err
+	}
+	if rev, ok, handled, err := d.overlayCompareSettingRevision(ctx, key, expectedRev, raw); handled {
+		return rev, ok, err
 	}
 	if l := d.writerLease.Load(); l != nil || settingmap.Split(d.settingsTable(), key) {
 		var rev int64
@@ -615,6 +704,11 @@ func (d *DB) settingsRevisionTransaction(ctx context.Context, expected map[strin
 				return nil, false, err
 			}
 			raws[i] = raw
+		}
+	}
+	if before == nil && after == nil {
+		if overlayRevs, ok, handled, oerr := d.overlayCompareSettingsRevisions(ctx, expected, keys, raws); handled {
+			return overlayRevs, ok, oerr
 		}
 	}
 	table, lease := d.settingsTable(), d.writerLease.Load()
@@ -742,6 +836,15 @@ func compareSetting(ctx context.Context, q pgx.Tx, table, key string, revision i
 // PutSettingIfUnset migrates a legacy client preference without overwriting a
 // concurrent explicit choice. The unique key arbitrates across manager processes.
 func (d *DB) PutSettingIfUnset(ctx context.Context, key string, value any) error {
+	if d.sets != HubSet && !isHubKey(key) && d.probationOverlay.isWritable(key) {
+		raw, err := marshalSettingJSONB(key, value)
+		if err != nil {
+			return err
+		}
+		if handled, err := d.overlayPutSettingIfUnset(ctx, key, raw); handled {
+			return err
+		}
+	}
 	if settingmap.Split(d.settingsTable(), key) {
 		_, _, err := d.CompareSettingRevision(ctx, key, 0, value)
 		return err
@@ -749,6 +852,19 @@ func (d *DB) PutSettingIfUnset(ctx context.Context, key string, value any) error
 	raw, err := marshalSettingJSONB(key, value)
 	if err != nil {
 		return err
+	}
+	if l := d.writerLease.Load(); l != nil && d.sets != HubSet && !isHubKey(key) {
+		if key == ManagerWriterLeaseKey {
+			return ErrWriterLeaseLost
+		}
+		return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+			if err := d.checkWriterLeaseTx(ctx, tx, l); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO `+d.settingsTable()+` (key, value, updated_at)
+				VALUES ($1, $2, now()) ON CONFLICT (key) DO NOTHING`, key, raw)
+			return err
+		})
 	}
 	_, err = d.pool.Exec(ctx, `INSERT INTO `+d.settingsTable()+` (key, value, updated_at)
  VALUES ($1, $2, now()) ON CONFLICT (key) DO NOTHING`, key, raw)
@@ -778,6 +894,9 @@ func (d *DB) Settings(ctx context.Context, keys []string) (map[string]json.RawMe
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if d.sets != HubSet {
+		d.probationOverlay.applyToMap(out, keys, "")
 	}
 	return out, nil
 }

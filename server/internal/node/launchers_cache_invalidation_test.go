@@ -1,10 +1,11 @@
+//go:build !node_shard || node_launcher
+
 package node
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,38 +24,6 @@ func fakeLauncherScanOutput(names ...string) []byte {
 		body.WriteByte('\n')
 	}
 	return []byte(launcherBegin + body.String() + strings.Repeat("\x1d", 9) + launcherEnd)
-}
-
-func saveAndRestoreNodeLauncherState(t *testing.T) {
-	t.Helper()
-	origPath := os.Getenv("PATH")
-	resetExtraPath(origPath)
-
-	launcherCache.Lock()
-	oldAt, oldList, oldGen, oldInv := launcherCache.at, launcherCache.list, launcherCache.generation, launcherCache.invalidated
-	oldCodex, oldAliases, oldSettings, oldScripts := launcherCache.codex, launcherCache.codexAliases, launcherCache.settings, launcherCache.scripts
-	oldFailed, oldRC, oldRCAt, oldRCChecked := launcherCache.failed, launcherCache.rc, launcherCache.rcAt, launcherCache.rcChecked
-	launcherCache.Unlock()
-	lastPathScan.Lock()
-	oldScan := lastPathScan.got
-	lastPathScan.Unlock()
-	oldScanFn := scanLaunchersFunc
-
-	t.Cleanup(func() {
-		scanLaunchersFunc = oldScanFn
-		_ = os.Setenv("PATH", origPath)
-		extraPath.mu.Lock()
-		extraPath.base, extraPath.dirs = nil, nil
-		extraPath.mu.Unlock()
-		launcherCache.Lock()
-		launcherCache.at, launcherCache.list, launcherCache.generation, launcherCache.invalidated = oldAt, oldList, oldGen, oldInv
-		launcherCache.codex, launcherCache.codexAliases, launcherCache.settings, launcherCache.scripts = oldCodex, oldAliases, oldSettings, oldScripts
-		launcherCache.failed, launcherCache.rc, launcherCache.rcAt, launcherCache.rcChecked = oldFailed, oldRC, oldRCAt, oldRCChecked
-		launcherCache.Unlock()
-		lastPathScan.Lock()
-		lastPathScan.got = oldScan
-		lastPathScan.Unlock()
-	})
 }
 
 func TestSetExtraPathInvalidatesLauncherCacheOnChange(t *testing.T) {

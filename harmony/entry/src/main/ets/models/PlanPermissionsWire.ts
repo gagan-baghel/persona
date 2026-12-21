@@ -17,6 +17,13 @@ export interface TaskPermissionPreview {
   /** Blocking or advisory reason code when the task cannot start as requested; omitted when ready. */
   reason?: string;
   /**
+   * True when reason is unverified only because nothing proves what agent the resolved launcher runs (a shell wrapper
+   * of Claude Code, say) while its computer, launcher, agent, host and workspace resolved: the owner may then start
+   * this task at its requested mode by confirming it explicitly (permission-start confirm_unverified). Omitted
+   * otherwise.
+   */
+  owner_confirmable?: boolean;
+  /**
    * Opaque hash of the previewed permission and execution target; echoed back to permission-start to detect drift.
    */
   revision: string;

@@ -87,19 +87,20 @@ func (h *Hub) localMachine(id string) *Machine { return h.machineByID(id) }
 func (h *Hub) machineIDs() []string {
 	out := []string{}
 	for _, m := range h.machinesNow() {
-		if !h.machineUntrusted(m.cfg.ID) {
+		if !h.machineUntrusted(m.cfg.ID) && !h.isRevokedID(m.cfg.ID) {
 			out = append(out, m.cfg.ID)
 		}
 	}
 	d := &h.devices
 	d.mu.Lock()
-	var absorbed []string
+	absorbed := make([]string, 0, len(d.absorbed))
 	for from := range d.absorbed {
-		if !slices.Contains(out, from) && !h.machineUntrusted(from) {
+		if !slices.Contains(out, from) {
 			absorbed = append(absorbed, from)
 		}
 	}
 	d.mu.Unlock()
+	absorbed = slices.DeleteFunc(absorbed, func(from string) bool { return h.machineUntrusted(from) || h.isRevokedID(from) })
 	slices.Sort(absorbed) // the same order every time: the hello is compared with the last one
 	return append(out, absorbed...)
 }

@@ -23,6 +23,7 @@ import {
   uIPlacementSlotID,
   uIPlacementVariantID,
   type UIPlacementID,
+  type UIPlacementPresetID,
   type UIPlacementScope,
 } from "../../../lib/ui-placements-wire";
 import { toast } from "../../../ui/atoms";
@@ -376,6 +377,7 @@ export function useWorkbenchPersistence(
       operations: readonly UIPlacementEdit[],
       opts?: {
         scope?: "global" | UIPlacementFormFactor | UIPlacementScope;
+        presetId?: UIPlacementPresetID;
         successToast?: string;
         skipHistory?: boolean;
         skipUndo?: boolean;
@@ -427,6 +429,7 @@ export function useWorkbenchPersistence(
           base: snapshot,
           formFactor,
           scope: opts?.scope !== undefined ? opts.scope : explicitPatchScope,
+          presetId: opts?.presetId,
           operations,
         });
         if (result.status === "saved") {
@@ -616,6 +619,7 @@ export function useWorkbenchPersistence(
     if (!snapshot || readOnlyReason || protectedUndoing) return null;
     const undoOp = buildUndoGroupedAdoptionEdit(snapshot);
     if (!undoOp) return null;
+    const isPresetUndo = Boolean(snapshot.protected_undo?.preset_id);
     setProtectedUndoing(true);
     setConflictNotice(null);
     onPendingPreview?.(null);
@@ -628,12 +632,17 @@ export function useWorkbenchPersistence(
       });
       if (result.status === "saved") {
         setPendingUndo(null);
-        toast(t("settings-ui-layout.protected_undo_done"), "ok");
+        toast(
+          t(isPresetUndo ? "settings-ui-layout.protected_undo_preset_done" : "settings-ui-layout.protected_undo_done"),
+          "ok",
+        );
       } else if (result.status === "conflict") {
         const msg = t(
           result.reason === "outcome_unknown"
             ? "settings-ui-layout.save_failed_reverted"
-            : "settings-ui-layout.protected_undo_conflict",
+            : isPresetUndo
+              ? "settings-ui-layout.protected_undo_preset_conflict"
+              : "settings-ui-layout.protected_undo_conflict",
         );
         setConflictNotice(msg);
         toast(msg, result.reason === "outcome_unknown" ? "error" : "info");

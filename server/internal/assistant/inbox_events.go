@@ -159,6 +159,17 @@ func synthesizedChain(l i18n.Lang, it *InboxItem) []InboxChainEntry {
 	return out
 }
 
+// Entries predating Via can still carry a mail UID or a chat position.
+func (it *InboxItem) receivedMail(e *InboxChainEntry) bool {
+	if e.Via != "" {
+		return e.Via == "mail"
+	}
+	if l := e.Link; l != nil && l.Type == LinkSource && (l.UID != 0 || l.Position != "" || l.URL != "") {
+		return l.UID != 0
+	}
+	return it.Mail != nil || it.Source == "mail"
+}
+
 // listedChain is the chain as listed: an item from before chains gets its synthesized entries (loadInbox gives
 // them in the user's language; one made since always has a received entry). A conclusion has no link (it expands
 // inline): one stored with the conversation's link before is listed without it.
@@ -168,7 +179,7 @@ func listedChain(it *InboxItem) []InboxChainEntry {
 	}
 	return inboxcontext.CloneSanitizedChain(it.Chain, func(e *InboxChainEntry) {
 		e.TurnAt = nil // node-side dedup bookkeeping, never sent to the apps
-		if e.Kind == ChainReceived && (e.Via == "mail" || e.Via == "" && it.Mail != nil) {
+		if e.Kind == ChainReceived && it.receivedMail(e) {
 			e.Messages = inboxview.CleanMailMessages(e.Messages)
 		}
 		if e.Kind == ChainConcluded {

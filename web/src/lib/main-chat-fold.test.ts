@@ -358,6 +358,21 @@ describe("backgroundFoldCategory", () => {
     expect(folded.activity).toHaveLength(1);
   });
 
+  it("keeps a zz_persona_clipped task_review on the main triage timeline when its receipt is complete (#36137 rework)", () => {
+    // clip_bound.go keeps stored.complete/full_size empty for a clipped argument, so the incomplete guards miss it.
+    // roundSignal returns owner for the clip; supervisionDisposition must return user at its !input check too.
+    const triage = item(1, "user", "text", {
+      text: "📋 督办：你派出去的任务有 1 个要你处理\n<persona-supervision level=\"triage\" />\n这是 Persona 的督办消息\nCheck the fictional task.", // i18n-ignore: fixed protocol input
+    });
+    const clipped = call(2, "task_review", {
+      verdict: "accepted",
+      zz_persona_clipped: { note: "Omitted large review payload" },
+    });
+    const split = splitBackgroundActivity(chatLines([triage, clipped, result(3, clipped, "{}")], on), []);
+    expect(split.activity).toEqual([]);
+    expect(split.timeline.length).toBeGreaterThan(0);
+  });
+
   it.each(["notice", "conversation", "patrol", "followup", "extension"])(
     "compacts a promoted %s input unless the owner asked to see that source",
     (kind) => {

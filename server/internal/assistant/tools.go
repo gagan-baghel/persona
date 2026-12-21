@@ -1618,6 +1618,11 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				s.logf("task %s: pre-start failure: %v", task.ID, ferr)
 			}
 		}
+		paramsModel, _ := params["model"].(string)
+		if err := checkStopLossStart(s, sctx, task.ID, am.ID, final, cmp.Or(paramsModel, resolved.EffectiveModel(), a.Model)); err != nil {
+			failBeforeStart(err.Error())
+			return "", err
+		}
 		if sctx, err = budgetRuntime(s).ReserveAgentStart(sctx, machine, self, task.ID); err != nil {
 			failBeforeStart(err.Error())
 			return "", err

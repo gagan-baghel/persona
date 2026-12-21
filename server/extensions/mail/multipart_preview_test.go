@@ -128,3 +128,25 @@ func TestMultipartPreviewDoesNotPromoteAnIncompletePreamble(t *testing.T) {
 		t.Fatalf("replayed message=%q, budget remaining=%d", got, left)
 	}
 }
+
+func TestMultipartPreviewNestedMismatches(t *testing.T) {
+	const header = "Content-Type: multipart/mixed; boundary=wrong-outer\r\n\r\n"
+	const prefix = "--outer\r\nContent-Type: multipart/alternative; boundary=wrong-inner\r\n\r\n--inner\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nMeeting=20notes\r\n"
+	const body = prefix + "--inner--\r\n--outer--\r\n"
+	raw := []byte(header + body)
+	var msg MailMessage
+	ParseMessage(raw, &msg)
+	for k, got := range map[string]string{
+		"preview":                 Snippet([]byte(header), []byte(body), false, SnippetRunes),
+		"cut after closing lines": Snippet([]byte(header), []byte(body), true, SnippetRunes),
+		"raw":                     TextFromRaw(raw),
+		"full":                    msg.Text,
+	} {
+		if strings.TrimSpace(got) != "Meeting notes" {
+			t.Errorf("%s returned %q", k, got)
+		}
+	}
+	if got := Snippet([]byte(header), []byte(prefix), true, SnippetRunes); got != "" {
+		t.Errorf("incomplete preamble leaked %q", got)
+	}
+}

@@ -14487,6 +14487,22 @@
     {
       "name": "background_activity_all_seen",
       "value": "すべて確認済み"
+    },
+    {
+      "name": "perm_reason_unverified",
+      "value": "{machine} でリクエストされた権限を確認できませんでした。"
+    },
+    {
+      "name": "perm_unverified_confirm_note",
+      "value": "このコンピュータで実際にどの Agent が動くか、Persona では確認できません。確認すると、選択した権限で開始します。"
+    },
+    {
+      "name": "perm_unverified_confirm_action",
+      "value": "確認して{mode}で開始"
+    },
+    {
+      "name": "perm_unverified_confirmed_status",
+      "value": "確認済み：{mode}で開始します"
     }
   ]
 }

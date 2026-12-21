@@ -19,7 +19,7 @@ import { isHeldLevel } from "./attention-reads";
 import { sameValue } from "./stable-lines";
 import { withRuntimeConversations } from "./conversation-groups";
 import { SESSIONS_LIST_CHANGES_FEATURE, SESSIONS_LIST_FEATURE, type ListCounts } from "./session-list";
-import { SESSIONS_CROSS_MACHINE_HIERARCHY_FEATURE, SESSIONS_HIERARCHY_FEATURE } from "./child-sessions";
+import { requestHome, requestHomeMachine, SESSIONS_CROSS_MACHINE_HIERARCHY_FEATURE, SESSIONS_HIERARCHY_FEATURE } from "./child-sessions";
 import { SESSIONS_SIDE_FOLD_FEATURE, setSideFold } from "./side-fold";
 import { applySessionDelta, SESSIONS_DELTA_FEATURE, sessionRefreshed, sessionSnapshot } from "./sessions-delta";
 import { dueMarks, heldRows, liveMarks, markOver, newMark, nextDue, seenCopy, settleMarks, unansweredMarks, unseen, type SeenMark, type SeenMarks } from "./seen-outbox";
@@ -36,7 +36,7 @@ import { timeMs, timeNs } from "./times";
 import { agentKey, NO_PINS, pinsOf, type AgentPins } from "./pins";
 import { holdNotedSeen, recordMarkedSeen, releaseOpenSeen, releaseSeen, resetSeenVisit } from "./seen-rows";
 import type { TodoBoardProjection, TodoBoardRead, TodoClosedCursor, TodoReadMetadata, TodoWriteDelta } from "./todo-board-wire";
-import type { AssistantInfo, Interaction, Item, Machine, MeshHub, Session } from "./types";
+import { isBlockingBackground, type AssistantInfo, type Interaction, type Item, type Machine, type MeshHub, type Session } from "./types";
 import type { Resolution } from "./answered";
 import type { DelegatedAnswer, Reanswer } from "./delegate";
 import { answersIn } from "./delegate-reads";
@@ -163,6 +163,8 @@ export interface State {
   todoGone: Record<string, true>;
   todosError: string | null;
   spacesSupported: boolean;
+  /** Revision of card-only session hints that are not part of the immutable state snapshots. */
+  cardRowVersion: number;
 }
 
 function currentAssistantSnapshot(page: string) {
@@ -201,6 +203,7 @@ function emptyTodoRead(supported = true, loaded = false) {
     todoGone: {},
     todosError: null,
     spacesSupported: supported,
+  cardRowVersion: 0,
   };
 }
 
@@ -381,15 +384,43 @@ onRuntimeChanges((upsert, remove) => {
 });
 
 /** What a summary row (`waiting` present) says by leaving a field out: none (docs/protocol/protocol.md "Summary rows"). */
-const SUMMARY_FLAGS = ["unseen_result", "view", "locallySeen", "quiet", "awaits_reply", "starting", "awaiting_first_message", "start_error", "start_error_code",
-  "turn_error", "turn_error_kind", "turn_error_code", "turn_error_resets_at", "turn_error_resumes"] as const;
+const SUMMARY_FLAGS = [
+  "unseen_result", "view", "locallySeen", "quiet", "awaits_reply", "starting", "awaiting_first_message", "start_error", "start_error_code",
+  "turn_error", "turn_error_kind", "turn_error_code", "turn_error_resets_at", "turn_error_resumes",
+  "background_working", "background_waiting", "background_stalled_since",
+  "background_count", "running_subagents", "running_workflows", "background_tasks_count", "workflow_progress",
+] as const;
+
+/** Drops stale blocking entries from a retained `background` detail array when a summary row reports zero active
+ *  background tasks (#33727), keeping non-blocking daemons and preserving entries whose kind is still counted. */
+function pruneSummaryBackground(background: Session["background"], summary: Session): Session["background"] {
+  if (!background?.length) return background;
+  const noBlockingTasks = (summary.background_count ?? 0) === 0 && !summary.background_working && !summary.background_waiting;
+  if (summary.background_tasks_count === 0 && noBlockingTasks) {
+    const next = background.filter((b) => !isBlockingBackground(b));
+    return next.length ? next : undefined;
+  }
+  if (summary.background_tasks_count === 0) {
+    const next = background.filter((b) => !isBlockingBackground(b) || b.kind === "workflow" || b.kind === "agent");
+    return next.length ? next : undefined;
+  }
+  if (summary.background_count === 0 && noBlockingTasks) {
+    const next = background.filter((b) => !isBlockingBackground(b));
+    return next.length ? next : undefined;
+  }
+  return background;
+}
 
 /** `row` as a changed list row says it is now: a complete row is the row; a summary row goes over the fields it
- *  carries (state, last words, markers), and the details it never carries (items' arrays, queued) stay. */
+ *  carries (state, last words, markers) and drops stale blocking background tasks when its counts say none remain,
+ *  while details it never carries (queued) stay. */
 function listedOver(row: Session, listed: Session): Session {
   if (typeof listed.waiting !== "boolean") return sameValue(listed, row) ? row : listed;
-  const next: Session = { ...row, ...listed, background_working: listed.background_working, background_waiting: listed.background_waiting, background_stalled_since: listed.background_stalled_since };
-  for (const key of SUMMARY_FLAGS) if (!(key in listed)) delete next[key];
+  const next: Session = { ...row, ...listed };
+  for (const key of SUMMARY_FLAGS) if (listed[key] === undefined) delete next[key];
+  const background = pruneSummaryBackground(next.background, listed);
+  if (background === undefined) delete next.background;
+  else next.background = background;
   return sameValue(next, row) ? row : next;
 }
 
@@ -569,7 +600,10 @@ function cardRowsChanged(upsert: Session[], remove: string[]) {
     if (known?.fresh) cardRows.set(id, { ...known, fresh: false });
     if (known?.fresh || cardInFlight.has(id)) moved(id);
   }
-  if (changed) lookUpCardSessions(true);
+  if (changed) {
+    set({ cardRowVersion: state.cardRowVersion + 1 });
+    lookUpCardSessions(true);
+  }
 }
 
 function forgetCardRows(stale: boolean) {
@@ -595,7 +629,15 @@ function lookUpCardSessions(force = false) {
   const bounded = state.features.includes(SESSIONS_LIST_FEATURE);
   const listed = listedRows();
   const cards = new Map<string, [string, string]>();
-  for (const ix of state.interactions) if (ix.session_id) cards.set(cardIdentity(ix.machine_id, ix.session_id), [ix.machine_id, ix.session_id]);
+  for (const ix of state.interactions) {
+    if (!ix.session_id) continue;
+    cards.set(cardIdentity(ix.machine_id, ix.session_id), [ix.machine_id, ix.session_id]);
+    // The issuer controls privacy and capabilities. Its fold home independently controls routing.
+    if (bounded && ix.folded_under) {
+      const mid = requestHomeMachine(ix), sid = requestHome(ix);
+      cards.set(cardIdentity(mid, sid), [mid, sid]);
+    }
+  }
   // the answers for cards that are gone go with them
   for (const id of cardRows.keys()) if (!cards.has(id)) cardRows.delete(id);
   for (const id of cardRetries.keys()) if (!cards.has(id)) cardRetries.delete(id);
@@ -630,7 +672,6 @@ async function lookUpCardSession(id: string, mid: string, sid: string) {
     cardRetries.delete(id);
     if (row) {
       rememberSessionRow(row);
-      notify(); // what reads the card's row (can it be answered, is its folder hidden) reads it again
     }
   } catch {
     if (!current()) return;
@@ -657,6 +698,9 @@ export function rememberSessionRow(row: Session) {
   if (!availableConversation(row)) return;
   const id = runtimeIdentity(row);
   rememberLatest(rowHints, id, row, ROW_HINT_LIMIT);
+  // rowHints is mutable and may not change any State snapshot. Revise the selector so Overview
+  // privacy resolution can observe metadata that arrived through an exact or off-page lookup.
+  set({ cardRowVersion: state.cardRowVersion + 1 });
   if (!state.features.includes(SESSIONS_LOOKUP_FEATURE) && typeof row.waiting !== "boolean") applyCompleteSessions([row]);
 }
 
@@ -1894,6 +1938,9 @@ export function upsertSession(s: Session, opts: { undelivered?: boolean } = {}) 
       merged.running_workflows = s.running_workflows ?? 0;
       merged.background_tasks_count = s.background_tasks_count;
       merged.workflow_progress = s.workflow_progress;
+      const background = pruneSummaryBackground(merged.background, s);
+      if (background === undefined) delete merged.background;
+      else merged.background = background;
     }
     return merged;
   });
@@ -1996,16 +2043,38 @@ function syncAssistant(mid: string, list: Session[]): Partial<State> {
     if (!s) return c;
     // a push carries its machine's whole list, parsed anew in a full snapshot: a conversation it leaves as it was keeps
     // its object (the sidebar's memoized rows compare by identity)
-    const next = { ...c, ...s };
-    if (typeof s.waiting !== "boolean") {
-      if (s.queued === undefined) delete next.queued;
-      else next.queued = s.queued;
-      if (s.queued_unconfirmed === undefined) delete next.queued_unconfirmed;
-      if (s.withdrawn_queued_ids === undefined) delete next.withdrawn_queued_ids;
-      else next.withdrawn_queued_ids = s.withdrawn_queued_ids;
-      if (s.queued_relayed === undefined) delete next.queued_relayed;
-      else next.queued_relayed = s.queued_relayed;
+    let next: Session;
+    if (typeof s.waiting === "boolean") {
+      next = listedOver(c, s);
+      if (next === c) return c;
+      changed = true;
+      return next;
     }
+    next = { ...c, ...s };
+    if (s.background_working === undefined) delete next.background_working;
+    if (s.background_waiting === undefined) delete next.background_waiting;
+    if (s.background_stalled_since === undefined) delete next.background_stalled_since;
+    delete next.waiting;
+    delete next.background_count;
+    delete next.running_subagents;
+    delete next.running_workflows;
+    delete next.background_tasks_count;
+    delete next.workflow_progress;
+    if (s.background === undefined) delete next.background;
+    else next.background = s.background;
+    if (s.background_ended === undefined) delete next.background_ended;
+    else next.background_ended = s.background_ended;
+    if (s.subagents === undefined) delete next.subagents;
+    else next.subagents = s.subagents;
+    if (s.workflows === undefined) delete next.workflows;
+    else next.workflows = s.workflows;
+    if (s.queued === undefined) delete next.queued;
+    else next.queued = s.queued;
+    if (s.queued_unconfirmed === undefined) delete next.queued_unconfirmed;
+    if (s.withdrawn_queued_ids === undefined) delete next.withdrawn_queued_ids;
+    else next.withdrawn_queued_ids = s.withdrawn_queued_ids;
+    if (s.queued_relayed === undefined) delete next.queued_relayed;
+    else next.queued_relayed = s.queued_relayed;
     if (sameValue(next, c)) return c;
     changed = true;
     return next;
@@ -3191,6 +3260,7 @@ export function reset() {
     readOnlySession: isTemporaryViewSession(),
     readOnlyExpiresAt: "",
     sandboxOrigin: "",
+    cardRowVersion: 0,
     conn: "connecting",
     link: { ...NO_LINK, networkUp: networkUp() },
   });

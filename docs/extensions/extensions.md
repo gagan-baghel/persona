@@ -2399,7 +2399,7 @@ The hub has an **egress proxy** (`server/internal/extension/egress`), started th
 - **Who it recognizes**: on the local TCP port, extensions are identified by proxy credentials (`HTTP(S)_PROXY=http://ext:<credential>@127.0.0.1:<port>`, renewed at every start, invalid once disabled or uninstalled); the Linux sandbox also has one unix socket per extension
   (`~/.persona/extensions/run/<id>/proxy.sock`), and the socket itself says who it is. A settings check's own credential (`settings.check`'s `proxy`, "Settings the user fills in") is recognized on both, for that extension only.
 - **Hosts the owner allowed** (#5697): in the admin UI (an installed extension's details › Network and isolation), and only there (the admin session; device credentials have no route), the owner can allow a sandboxed extension more hosts than its `permissions.network` lists: a self-hosted RSSHub, Sentry or GitHub Enterprise, a proxy. Each is one specific host, as typed or taken from an http(s) URL: `rss.example.org` (any port, like `permissions.network`) or `rss.example.org:8443` (that port only); no wildcard, path or account. The proxy reaches them the way it reaches a `config:` settings address: no subdomain, https or plain http, the name resolved by the proxy and **every** answer checked on each connection, only checked addresses dialled. Private LAN addresses (10/8, 172.16/12, 192.168/16, fc00::/7) pass, which is the usual case for a service at home; loopback, link-local, unspecified, multicast and metadata addresses refuse the name, so a name that later resolves to loopback (DNS rebinding) is refused. This machine's own services are not allowed here (`127.0.0.1`, `localhost` and the like are refused with the hint to use `host.persona.internal`, which the manifest asks for). Allowing is immediate with no question (the toast offers Undo); revoking closes the extension's open proxy connections. Each change is audited (`egress_allow` / `egress_revoke`, actor `admin UI`). They are stored in the hub setting `extension_egress_allow` by extension, at most 32 each, and dropped when the extension is uninstalled. Endpoints: `POST /api/v1/admin/extensions/{id}/egress/allow` `{"host": "…"}` and `DELETE /api/v1/admin/extensions/{id}/egress/allow?host=…`, both answering with the extension (400 `invalid_host` with the reason). The proxy also keeps, in memory, the last 5 different hosts it refused each extension (`sandbox.egress.recent_denied`: `target`, `count`, `at`), which the admin UI lists with **Allow**.
-- **The hub's own upstream proxy**: when the hub's environment has `HTTPS_PROXY` / `HTTP_PROXY` (`NO_PROXY` honored), the proxy goes out through it (CONNECT); extensions don't need to know.
+- **The hub's own upstream proxy**: when the hub's environment has `HTTPS_PROXY` / `HTTP_PROXY` (`NO_PROXY` honored), the proxy goes out through it (CONNECT); extensions don't need to know. If local DNS is polluted behind that proxy, set `extension_egress.doh` in `manager.json` to a DNS-over-HTTPS JSON endpoint (queried through the upstream proxy); every returned IP is still checked by the same rules and pinned numerically into `CONNECT` (#36332).
 - **Several addresses** (#1181): when a name resolves to several addresses, the proxy checks every one first (the rules above), then races only those
   (`dialRace` in `extension/egress/race.go`, after RFC 8305 Happy Eyeballs v2): IPv4 and IPv6 alternate starting with the resolver's first family, the next address starts 250 ms after
   the previous one or at once when one fails, at most four attempts are open at once (with four open and addresses waiting, the oldest is canceled after 10 s and its address goes once
@@ -4229,6 +4229,14 @@ A usage answer (direct or launcher-backed) may carry `quota`, a JSON object of a
           "plan": "team",
           "schedulable": true,
           "cooldown_until": null,
+          "guardrail": {
+            "schedulable": true,
+            "excluded": false,
+            "level": "normal",
+            "observed_percent": 12,
+            "warning": false,
+            "reason": "below_threshold"
+          },
           "windows": [
             { "window_minutes": 300, "used_percent": 12, "resets_at": "2026-01-05T11:00:00Z" },
             { "window_minutes": 10080, "used_percent": 41, "resets_at": "2026-01-09T00:00:00Z", "protect_percent": 90 }
@@ -4242,9 +4250,47 @@ A usage answer (direct or launcher-backed) may carry `quota`, a JSON object of a
             }
           ]
         }
-      ]
+      ],
+      "guardrail": {
+        "mode": "soft_tiered",
+        "level": "pause_background",
+        "warning": false,
+        "paused_workloads": ["background_routine"],
+        "window_minutes": 10080,
+        "observed_percent": 72,
+        "max_observed_percent": 72,
+        "threshold_percent": 70,
+        "active_accounts": 1,
+        "schedulable_accounts": 1,
+        "parked_accounts": 0,
+        "excluded_accounts": 0,
+        "unobserved_accounts": 0,
+        "incomplete": false,
+        "reason": "weekly_70"
+      }
     },
     { "id": "flat-rate", "provider": "example", "pool_kind": "unlimited", "launchers": ["bulk"], "healthy": true }
+  ],
+  "guardrails": [
+    {
+      "id": "example-weekly",
+      "provider": "example",
+      "mode": "soft_tiered",
+      "level": "pause_subagent_warn",
+      "warning": true,
+      "paused_workloads": ["background_routine", "subagent_batch"],
+      "window_minutes": 10080,
+      "observed_percent": 85,
+      "max_observed_percent": 85,
+      "threshold_percent": 85,
+      "active_accounts": 3,
+      "schedulable_accounts": 1,
+      "parked_accounts": 1,
+      "excluded_accounts": 1,
+      "unobserved_accounts": 0,
+      "incomplete": false,
+      "reason": "weekly_85"
+    }
   ]
 }
 ```
@@ -4259,11 +4305,17 @@ A usage answer (direct or launcher-backed) may carry `quota`, a JSON object of a
 | `launchers`, `models` | The launcher names whose work the pool carries (at most 32; a pool that lists none carries none) and the models it serves, as case-insensitive globs with `*` and `?` (at most 32). No `models`, or the glob `*`, means every model, including a launcher's default model (a candidate that names none); a pool that names specific models is applied only to a candidate whose model is stated and matches. |
 | `healthy`, `max_concurrency` | `healthy: false` takes the whole pool out of routing; `true` when absent. `max_concurrency` is informational. |
 | `account_buckets[]` | At most 500 per pool, unique `id` of the same shape as a pool's. `schedulable: false` or a `cooldown_until` in the future takes the bucket out. `account_id` and `plan` are optional labels; `account_id` is never shown or forwarded by the hub. |
+| `account_buckets[].guardrail` | Optional account state: `schedulable` (default `true`), `excluded`, `level`, `observed_percent`, `warning` and `reason`. `excluded: true` or `schedulable: false` takes the bucket out with the unschedulable reason. This object never contains an account identifier; an `account_id` sent inside it is not retained or exposed. |
 | `windows[]` | At most 8 per bucket: `window_minutes` (a whole number of minutes), `used_percent` (0 to 100), optional `resets_at` and `protect_percent` (the used percentage at which the source stops sending work; default 85 for windows shorter than a day, 90 otherwise). |
 | `model_buckets[]` | At most 16 per account bucket: `id`, `models` (at most 16 globs, at least one), `windows`, and `exclusive`. With `exclusive: false` (the default) the model's windows apply **together with** the account's; with `exclusive: true` they **replace** the account's windows of the same length for the matching models. |
 | `routing_score` | Optional on a pool, an account bucket or a model bucket: a number from 0 to 100 that can only **lower** the score the hub computes, never raise it. |
+| `guardrails[]` | At most 64 top-level guardrails, unique by `id`. Each has `id`, `provider`, `mode`, `level`, `warning`, `paused_workloads`, the account counts and the optional observation fields below. A pool without its own guardrail uses the first top-level entry with the same `provider`. |
+| `pools[].guardrail` | Optional pool-level guardrail with the same fields. `id` may be empty and `provider` defaults to the pool's provider. It takes precedence over the top-level provider entry. |
+| `guardrail` observation fields | `window_minutes` (a positive whole number), `observed_percent`, `max_observed_percent`, `threshold_percent` (0 to 100 when present), `active_accounts`, `schedulable_accounts`, `parked_accounts`, `excluded_accounts`, `unobserved_accounts` (non-negative whole numbers), `incomplete` and `reason`. These describe the source's own reading; the hub does not infer a pool level from the account levels. For several accounts, `observed_percent` is the reading for the best schedulable account (the minimum used percentage) and `max_observed_percent` the highest reading among active accounts. |
 
-**Validation.** The hub never repairs a document and never rejects the whole answer because of it. An element that is malformed, lacks a required field, has a value out of range or repeats an `id` is dropped together with what it contains; elements beyond a limit are dropped; the rest stands. The usage rows (`accounts`) are unaffected by anything in `quota`.
+**Validation.** The hub never repairs a document and never rejects the whole answer because of it. An element that is malformed, lacks a required field, has a value out of range or repeats an `id` is dropped together with what it contains; elements beyond a limit are dropped; the rest stands. The usage rows (`accounts`) are unaffected by anything in `quota`. An invalid guardrail is dropped on its own: its pool and account buckets remain, and a malformed pool- or account-level guardrail does not remove the pool or bucket. An unknown `level` becomes `unknown`; unknown workload names in `paused_workloads` are omitted and duplicates removed.
+
+**Guardrail decisions.** `paused_workloads` may name `background_routine`, `subagent_batch` and `interactive_main`. In `soft_tiered` mode a listed background or subagent workload is paused for that pool, but `interactive_main` is never blocked by the soft guardrail, even if a document wrongly lists it or reports `interactive_only`. In `hard_pool` mode the same list applies without that exemption, and `level: "blocked"` stops every workload, including interactive main. `warning: true` adds a warning reason without changing the score when the workload is not paused. A stale snapshot, an `unknown` level or a missing/invalid mode fails open and produces neither a pause nor a warning. `incomplete: true` only says that some readings were missing or truncated: when the level is known and the snapshot is fresh, the level and paused-workload list still apply. A guardrail block is not treated as a protection-line-only hold, so a judgment tier cannot fall back through it.
 
 **Freshness.** A document is stale once `now − sampled_at > max(2 × ttl_seconds, 15 minutes)`. Stale pools are scored as unknown, and a stale `unlimited` pool loses its flat-rate score and is no longer added to tiers automatically.
 

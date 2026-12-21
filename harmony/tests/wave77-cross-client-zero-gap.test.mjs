@@ -336,6 +336,12 @@ const SUPPLEMENTAL_HARMONY_EVIDENCE = new Map([
     'harmony/entry/src/main/ets/models/ClientModel.ets',
     'harmony/entry/src/main/ets/components/PhoneBackgroundActivity.ets',
     'harmony/tests/wave77-cross-client-zero-gap.test.mjs'
+  ]],
+  ['plan-owner-confirm-unverified', [
+    'harmony/entry/src/main/ets/core/ExecutionPermission.ts',
+    'harmony/entry/src/main/ets/models/AssistantFeed.ets',
+    'harmony/entry/src/main/ets/components/AssistantCards.ets',
+    'harmony/tests/wave80-capstone-closeout.test.mjs'
   ]]
 ]);
 

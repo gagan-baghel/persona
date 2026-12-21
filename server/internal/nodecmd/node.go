@@ -292,7 +292,7 @@ func runResident(ctx context.Context, b Build, supervised, macService bool) erro
 	configureResidentRuntimeHost(runtimeHost, handoverPipe)
 	runtimeHost.EnableAutoCompanions()
 	err = node.AttachWithTransport(ctx, func() (*node.Node, error) {
-		n, err := node.New(b.Version, bindMachineProbes, bindTelemetryRelay)
+		n, err := node.New(b.Version, bindMachineProbes, bindTelemetryRelay, bindStopLoss)
 		if err == nil {
 			n.SetUpdater(updater)
 			n.SetResidentReload(reload)
@@ -352,25 +352,59 @@ type residentHandoverPlan struct {
 	prepare     func(context.Context) error
 	prepareExec func(nodeupdate.Check) (*node.ResidentFiles, error)
 	announce    func(context.Context) error
+	// announceTimeout bounds one announcement's wait for the manager's restart-barrier acknowledgement.
+	// Zero uses residentHandoverAckTimeout; tests shorten it.
+	announceTimeout time.Duration
 }
 
-// attempt is one idle handover, and for a deployment or tailcat request whose acknowledgement was
-// dropped, the same drain again once the hub connection is serving. An update id still rolls back inside run.
+// residentHandoverAckTimeout is the node-side bound for the restart-barrier acknowledgement. The barrier waits for the
+// manager's in-flight calls to drain across the attach/link/WebSocket hops and their lanes; on a busy co-located host
+// that drain can take several seconds after the bounded Prepare grace paused admission. The previous hard-coded one
+// second fired before the drain finished, closed the connection and lost the preflight report. It matches the 30s
+// barrier budget the stdio-to-resident move uses. It is only an upper bound: a completed drain returns immediately and
+// cancelling the worker context still aborts at once.
+var residentHandoverAckTimeout = 30 * time.Second
+
+// residentHandoverUpdateAttempts is the total handover attempts an update id gets when an acknowledgement was
+// abandoned (deadline or closed connection). Deployments and tailcat keep the existing unbounded wait for a serving
+// connection; an update is bounded so it stays inside the manager's confirmation window. Vars so tests shorten.
+var residentHandoverUpdateAttempts = 2
+
+// attempt runs the idle handover, retrying an acknowledgement the hub connection abandoned once a serving connection
+// exists. Deployment and tailcat requests retry without a count cap. An update id gets at most
+// residentHandoverUpdateAttempts attempts for a fast closed connection; an acknowledgement deadline is terminal on the
+// first attempt so the reported failure stays inside the manager confirmation window. Every terminal outcome rolls the
+// update back and reports the real reason.
 func (p residentHandoverPlan) attempt(ctx context.Context, reason, updateID string) (files *node.ResidentFiles, handover, stop bool) {
 	gen := uint64(0)
 	if p.reload != nil {
 		gen = p.reload.ServingGen()
 	}
-	for {
+	for attemptNo := 0; ; attemptNo++ {
 		var announceErr error
-		files, handover, stop, announceErr = p.run(ctx, reason, updateID)
-		if stop || handover || updateID != "" || !node.HandoverAckAbandoned(announceErr) {
+		finalUpdateAttempt := updateID != "" && attemptNo+1 >= residentHandoverUpdateAttempts
+		files, handover, stop, announceErr = p.run(ctx, reason, updateID, finalUpdateAttempt)
+		if stop || handover {
 			return
 		}
+		if announceErr == nil {
+			return
+		}
+		abandoned := node.HandoverAckAbandoned(announceErr)
+		// An update deadline already spent the generous ack bound on a drain that did not finish; retrying would
+		// repeat the grace plus ack and overrun the manager's confirmation window. It is terminal and reports the
+		// real reason (replayed to the reconnecting manager). A fast closed connection is the cheap, retryable drop.
+		updateDeadline := updateID != "" && errors.Is(announceErr, context.DeadlineExceeded)
+		// run finalized every terminal outcome itself: a non-abandoned failure, an update deadline, or the last attempt.
+		if !abandoned || updateDeadline || finalUpdateAttempt {
+			return
+		}
+		// A non-final abandoned update attempt (and every deployment/tailcat attempt) is retried after a serving peer.
 		if p.logger != nil {
 			p.logger.Printf("resident reload: handover was abandoned; retrying once the hub connection is serving (%s)", reason)
 		}
 		if p.reload == nil || ctx.Err() != nil {
+			p.abortHandover(ctx, updateID, announceErr)
 			if ctx.Err() != nil {
 				return nil, false, true
 			}
@@ -378,6 +412,7 @@ func (p residentHandoverPlan) attempt(ctx context.Context, reason, updateID stri
 		}
 		if !p.reload.ServingAfter(gen) {
 			if err := p.reload.WaitServingAfter(ctx, gen); err != nil {
+				p.abortHandover(ctx, updateID, announceErr)
 				return nil, false, true
 			}
 		}
@@ -388,7 +423,29 @@ func (p residentHandoverPlan) attempt(ctx context.Context, reason, updateID stri
 	}
 }
 
-func (p residentHandoverPlan) run(ctx context.Context, reason, updateID string) (files *node.ResidentFiles, handover, stop bool, announceErr error) {
+// abortHandover keeps the current executable after a handover cannot proceed: records the failure for the node update
+// state and tells the manager the real reason, or rolls the staged replacement back when reportErr is nil. It is a
+// no-op for a deployment/tailcat request (updateID == "").
+func (p residentHandoverPlan) abortHandover(ctx context.Context, updateID string, reportErr error) {
+	if updateID == "" || p.updater == nil {
+		return
+	}
+	if p.reload != nil {
+		p.reload.SetUpdateDraining("", "")
+	}
+	if reportErr != nil {
+		p.updater.PreflightFailed(updateID, reportErr)
+		if p.reload != nil {
+			p.reload.ReportUpdatePreflightFailure(ctx, updateID, reportErr)
+		}
+		return
+	}
+	if err := p.updater.RollbackKeepCurrent(updateID); err != nil && p.logger != nil {
+		p.logger.Printf("node update: roll back refused handover: %v", err)
+	}
+}
+
+func (p residentHandoverPlan) run(ctx context.Context, reason, updateID string, final bool) (files *node.ResidentFiles, handover, stop bool, announceErr error) {
 	if updateID != "" {
 		target := p.updater.PendingTarget(updateID)
 		if err := p.updater.BeginDrain(updateID); err != nil {
@@ -399,18 +456,7 @@ func (p residentHandoverPlan) run(ctx context.Context, reason, updateID string) 
 	// A build a deployment or tailcat put in place runs signed too; an update's commit signed its own.
 	p.updater.SignInstalled(ctx)
 	abortKeepCurrent := func(reportErr error) {
-		if updateID == "" {
-			return
-		}
-		p.reload.SetUpdateDraining("", "")
-		if reportErr != nil {
-			p.updater.PreflightFailed(updateID, reportErr)
-			p.reload.ReportUpdatePreflightFailure(ctx, updateID, reportErr)
-			return
-		}
-		if err := p.updater.RollbackKeepCurrent(updateID); err != nil {
-			p.logger.Printf("node update: roll back refused handover: %v", err)
-		}
+		p.abortHandover(ctx, updateID, reportErr)
 	}
 	preflightFn := p.preflight
 	if preflightFn == nil {
@@ -455,7 +501,11 @@ func (p residentHandoverPlan) run(ctx context.Context, reason, updateID string) 
 	if announceFn == nil {
 		announceFn = p.reload.Announce
 	}
-	announceCtx, end := context.WithTimeout(ctx, time.Second)
+	ackTimeout := p.announceTimeout
+	if ackTimeout <= 0 {
+		ackTimeout = residentHandoverAckTimeout
+	}
+	announceCtx, end := context.WithTimeout(ctx, ackTimeout)
 	err = announceFn(announceCtx)
 	end()
 	if err != nil {
@@ -463,8 +513,15 @@ func (p residentHandoverPlan) run(ctx context.Context, reason, updateID string) 
 		p.reload.Resume()
 		p.reload.CancelAnnouncement()
 		handoverErr := fmt.Errorf("resident reload handover was not acknowledged: %w", err)
-		abortKeepCurrent(handoverErr)
 		p.logger.Printf("resident reload: handover was not acknowledged; keeping the current node: %v", err)
+		// A retryable abandoned acknowledgement on a non-final update attempt keeps the staged update for the
+		// retry. Every terminal outcome rolls back and reports here: a non-abandoned error, an update ack deadline
+		// (the drain already consumed the generous bound and must not overrun the manager window), or the last
+		// attempt.
+		updateDeadline := updateID != "" && errors.Is(err, context.DeadlineExceeded)
+		if final || updateDeadline || !node.HandoverAckAbandoned(err) {
+			abortKeepCurrent(handoverErr)
+		}
 		return nil, false, false, err
 	}
 	return files, true, false, nil

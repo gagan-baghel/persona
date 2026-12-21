@@ -1856,21 +1856,26 @@ nonisolated extension APIClient {
     /// run planned it start this kind by itself from now on: sent only when set, so a hub before it never sees the key.
     /// When `permissions` is provided, posts to `/permission-start` with the reviewed snapshot.
     func startPlan(_ id: String, edits: [PlanTask]? = nil, remember: Bool = false, scheduleGrant: Bool = false,
-                   permissions: [TaskPermissionPreview]? = nil, startReadyOnly: Bool = false) async throws -> TaskPlan {
+                   permissions: [TaskPermissionPreview]? = nil, startReadyOnly: Bool = false,
+                   confirmUnverified: [Int] = []) async throws -> TaskPlan {
         struct Body: Encodable {
             var tasks: [PlanTask]?
             var remember: Bool
             var scheduleGrant: Bool?
             var permissions: [TaskPermissionPreview]?
             var startReadyOnly: Bool?
+            /// Rows the owner starts on their own confirmation although their permission is unverified (owner_confirmable).
+            var confirmUnverified: [Int]?
             enum CodingKeys: String, CodingKey {
                 case tasks, remember, permissions
                 case scheduleGrant = "schedule_grant"
                 case startReadyOnly = "start_ready_only"
+                case confirmUnverified = "confirm_unverified"
             }
         }
         let body = Body(tasks: edits, remember: remember, scheduleGrant: scheduleGrant ? true : nil,
-                        permissions: permissions, startReadyOnly: startReadyOnly ? true : nil)
+                        permissions: permissions, startReadyOnly: startReadyOnly ? true : nil,
+                        confirmUnverified: confirmUnverified.isEmpty ? nil : confirmUnverified)
         let operation = permissions != nil ? "permission-start" : "start"
         return try await post("/api/v1/task-plans/\(id)/\(operation)", body: body, as: PlanResponse.self).plan
     }

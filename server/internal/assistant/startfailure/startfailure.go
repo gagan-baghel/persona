@@ -90,7 +90,8 @@ func WordsText(l i18n.Lang, machine, launcher, text string) string {
 // hub suggests instead (retry_with) is a different start.
 func RetryCannotHelp(code string) bool {
 	switch code {
-	case DirectoryMissing, proto.CodeDirectoryUntypable, proto.CodeClaudeNotLoggedIn, proto.CodeCodexNotLoggedIn, proto.CodeAgyNotLoggedIn,
+	case DirectoryMissing, proto.CodeDirectoryUnavailable, proto.CodeDirectoryUntypable,
+		proto.CodeClaudeNotLoggedIn, proto.CodeCodexNotLoggedIn, proto.CodeAgyNotLoggedIn,
 		proto.CodeClaudeMissing, proto.CodeLauncherMissing, proto.CodeLauncherIncompatible:
 		return true
 	}

@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && (!node_shard || node_extgate)
 
 package node
 
@@ -157,63 +157,6 @@ type externalAdapterFixture struct {
 	callsPath  string
 	config     externalAdapterConfig
 	state      externalAdapterHelperState
-}
-
-// The staged copy lives under GOTMPDIR, where testing.T.TempDir creates fixture directories, so later fixtures can
-// hard-link it instead of copying the whole test binary again. TestMain removes the directory at exit.
-var externalAdapterStagedHelper = sync.OnceValues(func() (string, error) {
-	self, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	dir, err := os.MkdirTemp(os.Getenv("GOTMPDIR"), "external-adapter-helper-*")
-	if err != nil {
-		return "", err
-	}
-	externalAdapterStageDir = dir
-	helper := filepath.Join(dir, "adapter-helper")
-	return helper, copyExternalAdapterHelper(self, helper)
-})
-
-func externalAdapterMust(t *testing.T, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
-func copyExternalAdapterHelper(source, target string) (err error) {
-	in, err := os.Open(source)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o700)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, out.Close()) }()
-	_, err = io.Copy(out, in)
-	return err
-}
-
-func externalAdapterTestExecutable(t *testing.T, dir string) string {
-	t.Helper()
-	self, err := os.Executable()
-	externalAdapterMust(t, err)
-	// Keep the helper below the same owned root as its configuration. A hard link
-	// avoids copying the test binary; the copy fallback covers separate filesystems.
-	helper := filepath.Join(dir, "adapter-helper")
-	if err := os.Link(self, helper); err != nil {
-		staged, stageErr := externalAdapterStagedHelper()
-		if stageErr != nil || os.Link(staged, helper) != nil {
-			if err := copyExternalAdapterHelper(self, helper); err != nil {
-				t.Fatalf("copy helper: %v", err)
-			}
-		}
-	}
-	externalAdapterMust(t, os.Chmod(helper, 0o700))
-	return helper
 }
 
 func newExternalAdapterFixture(t *testing.T) *externalAdapterFixture {

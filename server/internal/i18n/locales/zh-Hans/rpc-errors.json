@@ -35,6 +35,7 @@
   "agy_pool_full": "这台电脑上的 Antigravity 同时运行的工作区数量已达上限，这次没有启动。请等其他任务结束，或调高并发上限后再试。",
   "agy_upgrading": "这台电脑上的 Antigravity 正在完成更新并重启，这次没有启动。请稍等片刻再试。",
   "agy_cold_start_timeout": "这台电脑上的 Antigravity 启动前等待其他任务空闲超时，这次没有启动。请稍后再试。",
+  "agy_eligibility": "Antigravity 未通过账号资格检查，首条消息未发送。请在电脑上检查账号和网络后再试。",
   "agy_start_timeout": "这台电脑上的 Antigravity 已经打开终端标签并输入了启动命令，但它的 Agent 在等待窗口内始终没有注册，这次启动失败。请检查该终端里的 Antigravity 运行时后重试。",
   "agy_start_timeout_reason": "这台电脑上的 Antigravity 已经打开终端标签并输入了启动命令，但它的 Agent 在等待窗口内始终没有注册，这次启动失败。Antigravity 运行时报告：{last_error}",
   "agy_incompatible": "这台电脑上安装的 Antigravity CLI 版本未通过 Persona 兼容校验，这次没有启动。请更新 Persona，或切回兼容版本的 Antigravity。",

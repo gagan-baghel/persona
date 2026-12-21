@@ -51,6 +51,8 @@ const usage = `usage:
   persona-hub doctor        check the hub's configuration, network and certificates (read only)
   persona-hub tls status [--json] | rotate --prepare [--cert <path> --key <path>] | --commit | --abort [--json]
                            inspect or smoothly rotate the hub's pinned TLS SPKI key pair (fp_next dual-key flow)
+  persona-hub node revoke <machine-id> [--reason <text>] [--json] | unrevoke <machine-id> [--json] | revoked [--json]
+                           immediately revoke or unrevoke a compromised node (old credentials stay permanently revoked)
   persona-hub trace [<id> | --recent] [--nodes] [--limit N] [--json]
                            inspect causal trace spans across the hub, connected managers, and optionally nodes (read only)
   persona-hub admin …       the admin UI on this machine (docs/operations/admin.md)

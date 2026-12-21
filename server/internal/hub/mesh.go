@@ -292,6 +292,9 @@ func (h *Hub) buildRecord() *hubRecord {
 		ctx, cancel := context.WithTimeout(context.Background(), meshSignInTimeout)
 		rec.SignIn = h.meshSignInIdentity(ctx)
 		cancel()
+		rec.RevokedSync = true
+		rec.RevokedMachines, rec.RevokedNodeUIDs = h.trust.revocations.Snapshot()
+		rec.RevokedEntries = h.trust.revocations.SnapshotEntries(h.machinesWithUID)
 	}
 	return rec
 }
@@ -338,6 +341,9 @@ func (h *Hub) meshRecord(from *peerLink, rec *hubRecord) {
 	if !rec.Newer(cur) {
 		pinChanged := h.meshHandleLocked().ApplyDirectDuplicatePeerPins(fromID, cur, rec)
 		ms.mu.Unlock()
+		if cur != nil && rec.Epoch == cur.Epoch && rec.Rev == cur.Rev {
+			h.maybeSyncCenterRevocations(from, rec)
+		}
 		if pinChanged {
 			h.meshRebuild()
 		}
@@ -360,7 +366,14 @@ func (h *Hub) meshRecord(from *peerLink, rec *hubRecord) {
 		propInst = rec.Instance
 	}
 	h.adoptPeerGroupInstance(from, meshGroup{Center: rec.Center, Term: rec.Term}, propInst, "the record of "+shortID(rec.HubID)) // a larger term elsewhere wins (mesh_group.go)
+	h.maybeSyncCenterRevocations(from, rec)
 	h.meshRebuild()
+}
+
+func (h *Hub) maybeSyncCenterRevocations(from *peerLink, rec *hubRecord) {
+	if from != nil && from.HubID == rec.HubID && !h.isCenter() && rec.HubID == h.centerID() && rec.RevokedSync {
+		go h.syncCenterMachineRevocations(rec)
+	}
 }
 
 func meshWake(ch chan<- struct{}) {

@@ -1,7 +1,8 @@
+//go:build !node_shard || node_launcher
+
 package node
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -88,14 +89,6 @@ func TestEngineHerdrMakesNoHerdrCoreCall(t *testing.T) {
 		t.Error("herdr-core subscribed to")
 	default:
 	}
-}
-
-func hostKinds(n *Node) []string {
-	var out []string
-	for _, h := range n.hosts.All() {
-		out = append(out, h.Kind())
-	}
-	return out
 }
 
 // engine.use switches the node's one host at run time: the old engine's sessions go, the new one's are pushed, its
@@ -272,26 +265,6 @@ func TestEngineDetection(t *testing.T) {
 	if got[1].Available || got[0].Version != "0.9.3" || got[2].Available {
 		t.Errorf("without herdr-core: %+v", got)
 	}
-}
-
-// hubPipe gives n a hub connection without starting anything: what n pushes comes out of the channel.
-func hubPipe(t *testing.T, n *Node) <-chan hubPush {
-	t.Helper()
-	pr, pw := io.Pipe()
-	n.peer, n.events = rpc.New("n", pw), newHerdrEvents()
-	out := make(chan hubPush, 64)
-	go func() {
-		sc := bufio.NewScanner(pr)
-		sc.Buffer(make([]byte, 1<<20), 1<<24)
-		for sc.Scan() {
-			var m hubPush
-			if json.Unmarshal(sc.Bytes(), &m) == nil {
-				out <- m
-			}
-		}
-	}()
-	t.Cleanup(func() { pw.Close() })
-	return out
 }
 
 // pushedSessions are the session lists in what was pushed within d.

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -18,26 +20,6 @@ import (
 // the test-binary launch guard, the real zsh shell path, the codex-start
 // re-exec helper, and the managed-launcher provider naming that needs the
 // root-only codexProviderArgs seam.
-
-func sourceCodexFixture(t *testing.T, config string) (string, string, []string) {
-	t.Helper()
-	home, cwd := t.TempDir(), t.TempDir()
-	writeFile(t, filepath.Join(home, ".codex", "config.toml"), config)
-	if err := os.Mkdir(filepath.Join(cwd, ".git"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	env := modelSourceEnvironment(modelhttp.Source{Role: "task_agent", Todo: "todo_123"}, "/example/personad")
-	return home, cwd, env
-}
-
-const sourceCodexProvider = `model_provider = "custom"
-[model_providers.custom]
-name = "Example"
-base_url = "https://gw.example.com/v1"
-wire_api = "responses"
-http_headers = { "Authorization" = "example-credential", "X-Team" = "blue", "x-persona-todo" = "todo_old" }
-env_http_headers = { "X-Extra" = "EXAMPLE_EXTRA", "x-persona-routine" = "OLD_ROUTINE" }
-`
 
 func TestModelSourceLaunchKeepsCodexGuard(t *testing.T) {
 	const childEnv = "PERSONA_TEST_SOURCE_LAUNCH_GUARD"

@@ -146,6 +146,7 @@ function CategoryPage({
           linkedManager={linkedManager}
           purpose={sub}
           onNavigate={navigateForAssistant}
+          onOpenIntegration={onOpenIntegration}
         />
       );
     case "agents":
@@ -157,6 +158,7 @@ function CategoryPage({
         <SkillsPage
           manager={linkedManager}
           onOpenWriteBoundary={() => navigateForAssistant("safety", { anchor: "assistant-write-boundary" })}
+          onOpenIntegration={onOpenIntegration}
         />
       );
     case "integrations":

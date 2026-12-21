@@ -15,6 +15,11 @@ public nonisolated struct TaskPermissionPreview: Codable, Hashable, Sendable {
     public var source: String
     /// Blocking or advisory reason code when the task cannot start as requested; omitted when ready.
     public var reason: String?
+    /// True when reason is unverified only because nothing proves what agent the resolved launcher runs (a shell
+    /// wrapper of Claude Code, say) while its computer, launcher, agent, host and workspace resolved: the owner may
+    /// then start this task at its requested mode by confirming it explicitly (permission-start confirm_unverified).
+    /// Omitted otherwise.
+    public var ownerConfirmable: Bool?
     /// Opaque hash of the previewed permission and execution target; echoed back to permission-start to detect drift.
     public var revision: String
     /// Permission modes allowed for a one-time fallback override on this target.
@@ -36,11 +41,12 @@ public nonisolated struct TaskPermissionPreview: Codable, Hashable, Sendable {
     /// Resolved model identifier, when present.
     public var model: String?
 
-    public init(requested: String = "", effective: String = "", source: String = "", reason: String? = nil, revision: String = "", allowedModes: [String] = [], machine: String = "", roleId: String? = nil, role: String? = nil, workspace: String = "", launcher: String = "", host: String? = nil, agent: String = "", model: String? = nil) {
+    public init(requested: String = "", effective: String = "", source: String = "", reason: String? = nil, ownerConfirmable: Bool? = nil, revision: String = "", allowedModes: [String] = [], machine: String = "", roleId: String? = nil, role: String? = nil, workspace: String = "", launcher: String = "", host: String? = nil, agent: String = "", model: String? = nil) {
         self.requested = requested
         self.effective = effective
         self.source = source
         self.reason = reason
+        self.ownerConfirmable = ownerConfirmable
         self.revision = revision
         self.allowedModes = allowedModes
         self.machine = machine
@@ -58,6 +64,7 @@ public nonisolated struct TaskPermissionPreview: Codable, Hashable, Sendable {
         case effective
         case source
         case reason
+        case ownerConfirmable = "owner_confirmable"
         case revision
         case allowedModes = "allowed_modes"
         case machine
@@ -76,6 +83,7 @@ public nonisolated struct TaskPermissionPreview: Codable, Hashable, Sendable {
         self.effective = (try? c.decodeIfPresent(String.self, forKey: .effective)) ?? ""
         self.source = (try? c.decodeIfPresent(String.self, forKey: .source)) ?? ""
         self.reason = try? c.decodeIfPresent(String.self, forKey: .reason)
+        self.ownerConfirmable = try? c.decodeIfPresent(Bool.self, forKey: .ownerConfirmable)
         self.revision = (try? c.decodeIfPresent(String.self, forKey: .revision)) ?? ""
         self.allowedModes = (try? c.decodeIfPresent([String].self, forKey: .allowedModes)) ?? []
         self.machine = (try? c.decodeIfPresent(String.self, forKey: .machine)) ?? ""

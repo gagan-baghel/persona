@@ -234,7 +234,10 @@ func ConfirmPlanTasks[T any](
 			setExcluded(i)
 			continue
 		}
-		deferred := fresh.Reason != ""
+		if i < len(submitted) && ownerConfirms(submitted[i], fresh) {
+			fresh = asOwnerConfirmed(fresh)
+		}
+		deferred := fresh.Reason != "" && !ownerConfirmed(fresh)
 		markDeferred(t, deferred)
 		if deferred {
 			setExcluded(i)

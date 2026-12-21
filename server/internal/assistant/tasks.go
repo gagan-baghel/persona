@@ -33,6 +33,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/softfail"
+	"github.com/nwverse/persona/server/internal/stoploss"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 	"github.com/nwverse/persona/server/internal/wireids"
 	"github.com/nwverse/persona/server/internal/workflowbudget"
@@ -478,15 +479,9 @@ func (s *Service) settleDelay(ctx context.Context) time.Duration {
 	return time.Duration(s.hello(ctx).DoneDelayMS) * time.Millisecond
 }
 
-type taskSettleTimer struct {
-	timer   *time.Timer
-	endedAt time.Time
-	fireAt  time.Time
-	seq     uint64
-}
-
 type tasksState struct {
 	budget         atomic.Pointer[workflowbudget.Controller]
+	stopLoss       atomic.Pointer[stoploss.Controller]
 	agentSendWaits agentSendWaitTracker
 	mu             sync.Mutex
 	closedTurnLogs []closedTurnLog // least recently seen first, protected by mu
@@ -515,15 +510,8 @@ type tasksState struct {
 	recheckCtx     context.Context
 	recheckCancel  context.CancelFunc
 	recheckWG      sync.WaitGroup
-	// settleTimers tracks each session's pending task-turn settlement timer (scheduleTaskTurnSettle)
-	// so an explicit report_to_supervisor(done) within DoneDelayMS can shorten it without duplicate runs,
-	// a resumed turn can cancel it, and test teardown can stop, cancel, and drain it cleanly.
-	settleStopped bool
-	settleSeq     uint64
-	settleTimers  map[SessionRef]*taskSettleTimer
-	settleCtx     context.Context
-	settleCancel  context.CancelFunc
-	settleWG      sync.WaitGroup
+	// settle tracks each session's pending task-turn settlement timer (scheduleTaskTurnSettle).
+	settle        taskapp.SettleTimers[SessionRef]
 	reachAttempts int
 	reachBackoff  time.Duration
 	reachMax      time.Duration
@@ -1858,4 +1846,121 @@ func wakeBudgetPausedTasks(s *Service, ctx context.Context, wf assistantwire.Wor
 			}
 		}
 	}
+}
+
+const deviceSessionInterrupt = "session.interrupt"
+
+func stopLossCtrl(s *Service) *stoploss.Controller {
+	if s == nil {
+		return nil
+	}
+	return taskapp.EnsureStopLossController(&s.tasks.stopLoss, s.store())
+}
+
+func stopLossTarget(s *Service, ctx context.Context, todoID, directionID, machine, launcher, model, session string) stoploss.Target {
+	rootID, dir := taskapp.ResolveStopLossRootTodo(todoID, func(id string) (string, string, bool) {
+		t, ok := s.todoNow(id)
+		if !ok {
+			return "", "", false
+		}
+		d := t.DirectionID
+		if d == "" {
+			if foundID, _, found := s.directionForTodo(ctx, t); found {
+				d = foundID
+			}
+		}
+		return t.PartOf, d, true
+	})
+	if dir == "" {
+		dir = directionID
+	}
+	if machine != "" {
+		machine = s.canonical(machine)
+	}
+	return taskapp.StopLossTarget(todoID, rootID, dir, machine, launcher, model, session)
+}
+
+func evalStopLossTarget(s *Service, ctx context.Context, target stoploss.Target) stoploss.Decision {
+	tid := strings.TrimPrefix(target.Workflow(), "todo:")
+	if tid == target.Workflow() {
+		tid = ""
+	}
+	if tid == "" && target.Machine() != "" && target.Session() != "" {
+		if t, ok := s.taskOf(ctx, target.Machine(), target.Session()); ok {
+			tid = t.ID
+		}
+	}
+	return stopLossCtrl(s).Evaluate(stopLossTarget(s, ctx, tid, target.Direction(), target.Machine(), target.Launcher(), target.Model(), target.Session()))
+}
+
+func checkStopLossStart(s *Service, ctx context.Context, todoID, machine, launcher, model string) error {
+	return stopLossCtrl(s).CheckNewStart(stopLossTarget(s, ctx, todoID, "", machine, launcher, model, ""))
+}
+
+func checkStopLossPostStart(s *Service, ctx context.Context, todoID, machine, launcher, model, sid string) error {
+	dec, ok := stopLossCtrl(s).ShouldCancelActive(stopLossTarget(s, ctx, todoID, "", machine, launcher, model, sid))
+	if !ok {
+		return nil
+	}
+	if machine != "" && sid != "" {
+		ictx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_ = s.call(ictx, machine, deviceSessionInterrupt, map[string]any{"session_id": sid}, nil)
+		cancel()
+	}
+	return stoploss.NewBlockedError(dec)
+}
+
+func sweepExpiredStopLoss(s *Service, ctx context.Context) {
+	if s == nil {
+		return
+	}
+	_ = taskapp.SweepExpiredStopLoss(ctx, stopLossCtrl(s), s.devs, s.observeStoreWriteErr)
+}
+
+func applyStopLossChange(s *Service, ctx context.Context, d proto.StopLossDirective, snap proto.StopLossSnapshot) (int, int) {
+	return taskapp.ApplyStopLossEffects(ctx, stopLossCtrl(s), d, snap, s.devs,
+		func(qctx context.Context, ctrl *stoploss.Controller) int {
+			n := 0
+			for _, p := range s.queueCandidatePlans(qctx) {
+				for i, pt := range p.Tasks {
+					if p.State != planStarted || pt.Queue == nil {
+						continue
+					}
+					if dec, ok := ctrl.ShouldCancelActive(stopLossTarget(s, qctx, pt.TodoID, "", pt.Machine, pt.Launcher, pt.Model, "")); ok {
+						cleared := false
+						if s.patchPlanTask(qctx, p.ID, i, func(t *PlanTask) {
+							if t.Queue != nil {
+								cleared = true
+								t.Queue, t.Error, t.ErrorCode, t.ErrorArgs = nil, dec.Reason(), proto.CodeStopLossBlocked, taskapp.StopLossErrorArgs(dec)
+							}
+						}) == nil && cleared {
+							n++
+							if pt.TodoID != "" {
+								_ = s.failTodo(qctx, pt.TodoID, dec.Reason())
+							}
+						}
+					}
+				}
+			}
+			return n
+		},
+		s.pendingInteractions, s.canonical,
+		func(sctx context.Context) []proto.Session {
+			devs := s.devices(sctx)
+			ids := make([]string, len(devs))
+			for i, dev := range devs {
+				ids[i] = dev.ID
+			}
+			return taskapp.AllActiveSessions(sctx, ids, s.sessions)
+		},
+		func(sctx context.Context, sess proto.Session) stoploss.Target {
+			tid := ""
+			if t, ok := s.taskOf(sctx, sess.MachineID, sess.SessionID); ok {
+				tid = t.ID
+			}
+			return stopLossTarget(s, sctx, tid, "", sess.MachineID, firstNonEmpty(sess.Launcher, sess.Agent), sess.Model, sess.SessionID)
+		},
+		func(ictx context.Context, machine, sid string) error {
+			return s.call(ictx, machine, deviceSessionInterrupt, map[string]any{"session_id": sid}, nil)
+		})
 }

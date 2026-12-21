@@ -106,6 +106,10 @@ func (d *Devices) Request(ctx context.Context, method string, params json.RawMes
 		return handleDeviceRequest(devicewire.SSHProbeMethod, decode, func(p devicewire.SSHProbeRequest) (devicewire.SSHProbeReply, error) {
 			return devicewire.SSHProbeReply{Outcome: probeSSH(ctx, p, runSSHProbe)}, nil
 		})
+	case devicewire.MethodRevokeMachine:
+		return handleDeviceRequest(devicewire.RevokeMachineMethod, decode, func(p devicewire.RevokeMachineRequest) (devicewire.RevokeMachineReply, error) {
+			return d.RevokeMachine(p), nil
+		})
 	}
 	return nil, false, nil
 }
@@ -134,6 +138,7 @@ func (d *Devices) Event(name string, params json.RawMessage) bool {
 		if json.Unmarshal(params, &p) == nil && p.ID != "" {
 			d.heldCredentialRevoked(p.ID)
 			d.netCredentialRevoked(p.ID)
+			d.linkCredentialRevoked(p.ID)
 		}
 	case devicewire.EventNotify:
 		var p devicewire.NodeEvent
@@ -164,6 +169,7 @@ func (d *Devices) Hello(res json.RawMessage) {
 		Devices *devicewire.Config `json:"devices"`
 	}
 	if json.Unmarshal(res, &h) == nil && h.Devices != nil {
+		d.invalidateServiceCreds()
 		d.Configure(*h.Devices)
 	}
 }

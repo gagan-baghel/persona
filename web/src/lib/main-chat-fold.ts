@@ -85,7 +85,7 @@ function strictQuietReceipt(res: Item): boolean {
 }
 
 const isPlainObj = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === "object" && !Array.isArray(v));
-const isClippedObj = (v: unknown): boolean => isPlainObj(v) && "zz_persona_clipped" in v;
+export const isClippedObj = (v: unknown): boolean => isPlainObj(v) && "zz_persona_clipped" in v;
 export const isIncompleteTool = (it: Item) => it.stored?.complete === false || Boolean(it.full_size);
 const isDispatcherName = (name?: string) => name === "persona_call" || name === "persona_tool_call";
 export const isOwnerInjected = (inj: ReturnType<typeof injectedOf>): boolean =>

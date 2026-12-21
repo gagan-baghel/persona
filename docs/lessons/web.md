@@ -779,6 +779,11 @@ size. Every build prints each language's count (#7418; before, a build under its
 see them was a scratch build with the constant at 1 B). While the PR waits, `main` may raise the budget for its own
 changes: merge it, keep its note, and append yours with a new pair.
 
+## A new top-level function moves the first screen by more than its own bytes (#36378)
+
+- The minifier names a chunk's top-level bindings in order. One more top-level function (a helper, a new hook module) renames everything after it in `app-first`, and the first screen's brotli count moves with the renames. #36378's few dozen lines measured +179, +295, +307 and +369 B for ja depending on how they were arranged, and inlining its hook into ChatView came out larger than keeping it in a module of its own. A helper used by only one function costs less nested inside it.
+- Compare arrangements with full builds in the same tree, each into a fresh `--outDir`: `vite build --outDir` outside `web/` does not empty the directory, so older chunks stay beside the new ones. Report the real pair; do not chase a smaller number by rewriting other code.
+
 ## A startup namespace ships every one of its strings in every first screen (#7418)
 
 The first-screen budget had 0 B of room after weeks of raises of 11 B, 25 B and 187 B, while the startup catalog sent
@@ -1752,6 +1757,14 @@ Nothing may float under a page's header assuming its height: the connection-stat
 - The collapse-and-measure above forces four synchronous layouts of the whole page per key (the holder's rect, the box's `scrollTop`, `scrollHeight` at `height: 0`, the `scrollTop` written back) and a style pass for `getComputedStyle`. Each costs what one layout of the page costs, not what the box costs. Production profiles of a heavy page measured 25–60 ms per forced layout, so 40–90 ms of every key went into this effect. In some bursts keys queued for seconds.
 - Words only added (longer, no fewer line breaks, same box and conversation) cannot make the box shorter. While `scrollHeight <= clientHeight` the effect keeps the height and returns after one read. A new line, a deletion, another conversation or a new box still take the full measure. The test fakes `clientHeight` from the set height (jsdom lays nothing out) and counts the writes that leave `height: 0px` behind.
 - When a key feels slow, count the forced layouts per key before shaving render work: CDP `Performance.getMetrics` `LayoutCount` per key went from 5.4 to 1.5 in the mock with this change.
+- Every other autosizing box needs the same treatment. The selection's comment bar (`CommentBar.tsx`, #36369) also collapsed to measure on every key, re-placed itself from an effect keyed on the words (the bar's width is fixed; only the box's lines and an empty note change its size), and let React rewrite the controlled textarea's `defaultValue` (the `:has()` lesson below). That cost about 72 ms a key in production. In the mock at 4x CPU, style time per key fell from 10.0-13.0 ms to 2.1-2.7 ms and layouts per key from 3.4-3.5 to 1.4-1.7.
+
+## A layout read after every render is a whole-page layout per render (#36378)
+
+- A `useLayoutEffect` with no dependencies that reads a box (`offsetWidth`, `getBoundingClientRect`) makes the browser lay out the whole page every time its component renders, at whatever one layout of the page costs: 24–48 ms in production profiles of a heavy page. Three of them sat in components that render on every push and click (`SegmentedTrack` in the sidebar, the sidebar's `useReorderGlide` while the pointer is in it, ChatView's flow-row preview). Together with the composer they made about 11 forced layouts per chat switch, about 0.34 s.
+- Read a box when what it depends on changes. Compare something that reads no layout first (which element is chosen, which rows are mounted). Leave size changes to a `ResizeObserver`, whose callbacks come after layout. Or note the box after the next paint (`requestAnimationFrame`, then `setTimeout(…, 0)`), when layout is already clean.
+- Count forced layouts with a CDP trace (`devtools.timeline`): the forced ones are the `Layout` events inside a script event (`FunctionCall`, `RunMicrotasks`, `EventDispatch`, `TimerFire`, `FireAnimationFrame`).
+- The first forced layout of a commit only does the frame's own layout early; the ones read after a write cost extra. Taking away a read that comes first hands its cost to the next read in the commit (#36404 measured that in the sidebar), so a commit saves only once none of its reads follows a write. The mock hub's later layouts cost about 1 ms where production's cost 24–48 ms, so it shows the count, not the time (#36422 opened the comment bar with one layout instead of two).
 
 ## A 14 px mark slid ⓘ under Interrupt only in English (2026-11-06, #3428)
 

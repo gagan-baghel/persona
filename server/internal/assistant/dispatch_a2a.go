@@ -91,6 +91,19 @@ func (s *Service) admitDispatchA2A(ctx context.Context, from a2aRef, target, req
 	if refused != nil {
 		return nil, false, refused
 	}
+	effLauncher, effModel := launch.Launcher, launch.Model
+	if launch.Resolved != nil {
+		effLauncher, effModel = cmp.Or(launch.Resolved.LegacyLauncher, effLauncher), cmp.Or(launch.Resolved.EffectiveModel(), effModel)
+	}
+	callerTodo := ""
+	if from.Session != "" {
+		if t, ok := s.taskOf(ctx, from.Machine, from.Session); ok {
+			callerTodo = t.ID
+		}
+	}
+	if err := checkStopLossStart(s, ctx, callerTodo, target, effLauncher, effModel); err != nil {
+		return nil, false, err
+	}
 	taskID := randomHex(16)
 	if err := budgetRuntime(s).ReserveDispatch(ctx, from.Machine, from.Session, taskID); err != nil {
 		return nil, false, err
