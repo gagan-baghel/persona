@@ -206,22 +206,18 @@ func (s *Service) superviseJudged(ctx context.Context, t Todo, work time.Time, c
 					detail = strings.TrimSpace(detail + "\n" + whyReviewSkip + skip)
 				}
 			} else if unavailable {
-				unavailReason = reason
-				detail = strings.TrimSpace(detail + "\n" + unavailReason)
+				unavailReason, detail = reason, strings.TrimSpace(detail+"\n"+reason)
 			}
 		}
 		var closed, reviewHeld bool
 		v, _, uerr := s.updateSupervisionGuarded(ctx, t.ID, nil, func(v *Supervision) bool {
-			if p := v.parking(); p != nil && p.Evidence != nil && p.Evidence.Kind == "watch" {
-				reviewHeld = true
+			if reviewHeld = v.parking() != nil && v.parking().Evidence != nil && v.parking().Evidence.Kind == "watch"; reviewHeld {
 				return false
 			}
 			if closed = s.closedSince(t.ID, work) || reviewClosedSince(v, work); closed {
 				return false // accepted or cancelled meanwhile: with the ledger's lock, so no review is undone
 			}
-			if taskapp.OwnerDecisionHeld(v.State) || v.Waits != nil &&
-				(v.Waits.InteractionID != "" || taskapp.PendingOwnerQuestion(t.ID, s.pendingQuestions())) {
-				reviewHeld = true
+			if reviewHeld = taskapp.OwnerDecisionHeld(v.State) || v.Waits != nil && (v.Waits.InteractionID != "" || taskapp.PendingOwnerQuestion(t.ID, s.pendingQuestions())); reviewHeld {
 				return false // An owner check may have started while evaluating review eligibility.
 			}
 			if unavailReason != "" {
@@ -399,14 +395,13 @@ func ownerWaitDetail(reason string) string {
 }
 
 func clearSupervisionResumed(ctx context.Context, s *Service, id string, work time.Time, run *db.TodoRun) {
-	_, _, err := s.updateSupervisionGuarded(ctx, id, func(cur Todo) bool {
+	if _, _, err := s.updateSupervisionGuarded(ctx, id, func(cur Todo) bool {
 		return cur.DoneAt == nil && cur.Supervision != nil && cur.Supervision.ResumedAt != nil && !reviewClosedSince(cur.Supervision, work) && s.taskWorkCurrent(id, work)
 	}, func(v *Supervision) bool {
 		changed := v.ResumedAt != nil
 		v.ResumedAt = nil
 		return changed
-	}, db.TodoSupervisionGuard{Run: run})
-	if err != nil {
+	}, db.TodoSupervisionGuard{Run: run}); err != nil {
 		s.logf("task %s: clear resumed mark: %v", id, err)
 	}
 }
