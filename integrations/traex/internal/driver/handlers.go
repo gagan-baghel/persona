@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/integrations/codex-sdk-go/appserver"
 	runtimesdk "github.com/nwverse/persona/integrations/runtime-sdk-go"
 
+	"github.com/nwverse/persona/integrations/traex/internal/apprun"
 	"github.com/nwverse/persona/integrations/traex/internal/traexhome"
 	"github.com/nwverse/persona/integrations/traex/internal/traexstore"
 )
@@ -107,7 +108,7 @@ func (d *Driver) handleStart(ctx context.Context, _ string, raw json.RawMessage)
 	mode := p.PermissionMode
 	spec := policyForMode(mode)
 
-	app, err := d.ensureApp(ctx)
+	app, gen, err := d.ensureAppGen(ctx)
 	if err != nil {
 		return nil, runtimesdk.NewRPCError(runtimesdk.ErrCodeInternal, err.Error(), nil)
 	}
@@ -133,6 +134,7 @@ func (d *Driver) handleStart(ctx context.Context, _ string, raw json.RawMessage)
 		}
 		threadID = res.Thread.ID
 	}
+	d.turns.markThreadLoaded(gen, threadID)
 
 	sid := p.SessionID
 	if sid == "" {
@@ -155,12 +157,21 @@ func (d *Driver) handleStart(ctx context.Context, _ string, raw json.RawMessage)
 	if st.book == nil {
 		st.book = newSeqBook()
 	}
+	if p.Resume == "" {
+		// A freshly started thread has no pre-existing rollout history to skip:
+		// seed the cursor at offset 0 so the first syncDisk pushes first-turn
+		// rollout items live instead of advancing past them silently.
+		st.cursor = 0
+		st.cursorSeeded = true
+	}
 	d.mu.Unlock()
 
 	// A resumed thread already has a rollout projection; seed the book before
-	// the first turn so live seqs continue the canonical disk sequence. A new
-	// thread's file may not exist yet; the watcher seeds it when it appears.
-	_ = d.seedStateFromDisk(st, threadID)
+	// the first turn so live seqs continue the canonical disk sequence without
+	// re-pushing historical items.
+	if p.Resume != "" {
+		_ = d.seedStateFromDisk(st, threadID)
+	}
 
 	row := runtimesdk.SessionRow{
 		SessionID:        sid,
@@ -185,7 +196,7 @@ func (d *Driver) handleStart(ctx context.Context, _ string, raw json.RawMessage)
 		first = p.Text
 	}
 	if first != "" || len(p.Images) > 0 {
-		if err := d.startTurn(ctx, sid, threadID, turnOptions{
+		if err := d.startTurnWithApp(ctx, app, gen, sid, threadID, turnOptions{
 			Text:   first,
 			Images: p.Images,
 			Model:  p.Model,
@@ -206,6 +217,12 @@ func (d *Driver) handleStart(ctx context.Context, _ string, raw json.RawMessage)
 func (d *Driver) resolveState(sid string) *sessionState {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	return d.resolveStateLocked(sid)
+}
+
+// resolveStateLocked finds a live sessionState by node alias or canonical
+// app-server thread id. Callers must hold d.mu.
+func (d *Driver) resolveStateLocked(sid string) *sessionState {
 	if st := d.sessions[sid]; st != nil {
 		return st
 	}
@@ -223,37 +240,50 @@ func (d *Driver) handleSend(ctx context.Context, req runtimesdk.SendRequest) (ru
 	sid := req.SessionID
 	threadID := d.identity.ResolveThread(sid)
 
+	app, gen, err := d.ensureAppGen(ctx)
+	if err != nil {
+		return runtimesdk.SendResult{}, err
+	}
+
 	st := d.resolveState(sid)
-	if st == nil {
-		// A send may target a discovered on-disk session: attach it lazily via
-		// resume so the message continues the Codex thread. Persona taking the
-		// session over marks it owned for started_by_persona.
-		app, err := d.ensureApp(ctx)
-		if err != nil {
-			return runtimesdk.SendResult{}, err
+	var owned bool
+	if st != nil {
+		d.mu.Lock()
+		owned = st.owned
+		if st.AppThread != "" {
+			threadID = st.AppThread
 		}
+		d.mu.Unlock()
+	}
+	if st == nil || !owned || !d.turns.isThreadLoaded(gen, threadID) {
+		// A send may target a discovered on-disk session (including one whose
+		// unowned sessionState was created by tailDisk or handleModes), a
+		// persisted session after a driver restart, or an owned session after
+		// the app-server subprocess crashed and restarted: attach it to the
+		// active app-server generation via resume before starting the turn.
 		res, err := app.Client().ResumeThread(ctx, appserver.ThreadResumeParams{ThreadID: threadID})
 		if err != nil {
 			return runtimesdk.SendResult{}, runtimesdk.NewRPCError(runtimesdk.ErrCodeNotConnected,
 				"session not resumable: "+err.Error(), nil)
 		}
 		threadID = res.Thread.ID
-		d.identity.Bind(sid, threadID, true, ownedAdopted)
-		st = d.stateFor(sid)
+		d.turns.markThreadLoaded(gen, threadID)
+		nodeSID := sid
+		if st != nil && st.ID != "" {
+			nodeSID = st.ID
+		}
+		d.identity.Bind(nodeSID, threadID, true, ownedAdopted)
+		if st == nil {
+			st = d.stateFor(sid)
+		}
 		d.mu.Lock()
 		st.AppThread = threadID
 		st.owned = true
 		d.mu.Unlock()
 		_ = d.seedStateFromDisk(st, threadID)
-	} else {
-		d.mu.Lock()
-		if st.AppThread != "" {
-			threadID = st.AppThread
-		}
-		d.mu.Unlock()
 	}
 
-	if err := d.startTurn(ctx, sid, threadID, turnOptions{
+	if err := d.startTurnWithApp(ctx, app, gen, sid, threadID, turnOptions{
 		Text:   req.Text,
 		Images: req.Images,
 		Model:  req.Model,
@@ -275,10 +305,14 @@ type turnOptions struct {
 }
 
 func (d *Driver) startTurn(ctx context.Context, sid, threadID string, opts turnOptions) error {
-	app, err := d.ensureApp(ctx)
+	app, gen, err := d.ensureAppGen(ctx)
 	if err != nil {
 		return err
 	}
+	return d.startTurnWithApp(ctx, app, gen, sid, threadID, opts)
+}
+
+func (d *Driver) startTurnWithApp(ctx context.Context, app *apprun.Server, gen uint64, sid, threadID string, opts turnOptions) error {
 
 	images, err := d.materializeImages(opts.Images)
 	if err != nil {
@@ -308,9 +342,9 @@ func (d *Driver) startTurn(ctx context.Context, sid, threadID string, opts turnO
 		return fmt.Errorf("turn/start: %w", err)
 	}
 	turnID := res.Turn.ID
-	d.turns.register(turnID)
+	d.turns.registerGen(gen, turnID)
 	d.mu.Lock()
-	if st := d.sessions[sid]; st != nil {
+	if st := d.resolveStateLocked(sid); st != nil {
 		st.turnID = turnID
 		if opts.Model != "" {
 			st.Model = opts.Model
@@ -369,16 +403,27 @@ func (d *Driver) handleClose(ctx context.Context, _ string, raw json.RawMessage)
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, runtimesdk.NewRPCError(runtimesdk.ErrCodeInvalidParams, err.Error(), nil)
 	}
-	st := d.resolveState(p.SessionID)
 	d.mu.Lock()
+	st := d.resolveStateLocked(p.SessionID)
+	var stID, threadID string
+	if st != nil {
+		stID = st.ID
+		threadID = st.AppThread
+		if stID != "" {
+			delete(d.sessions, stID)
+		}
+	}
 	delete(d.sessions, p.SessionID)
 	d.mu.Unlock()
 	d.watchMu.Lock()
 	delete(d.watches, p.SessionID)
+	if stID != "" {
+		delete(d.watches, stID)
+	}
 	d.watchMu.Unlock()
-	if st != nil {
-		threadID := st.AppThread
-		if app := d.currentApp(); app != nil && threadID != "" {
+	if threadID != "" {
+		d.turns.forgetThread(threadID)
+		if app := d.currentApp(); app != nil {
 			_ = app.Client().Notify(appserver.MethodThreadClose, map[string]any{"threadId": threadID})
 		}
 	}
@@ -401,14 +446,14 @@ func (d *Driver) handleItems(ctx context.Context, _ string, raw json.RawMessage)
 		Turns:      p.Turns,
 		Limit:      p.Limit,
 	}
-	page, history, err := d.readSessionPage(p.SessionID, pageParams)
+	page, history, committedToSeq, err := d.readSessionPage(p.SessionID, pageParams)
 	if err != nil {
 		if errors.Is(err, traexstore.ErrSessionNotFound) {
 			return nil, runtimesdk.NewRPCError("not_found", "session not found", nil)
 		}
 		return nil, runtimesdk.NewRPCError(runtimesdk.ErrCodeInternal, err.Error(), nil)
 	}
-	return itemsResponse(page, history, p), nil
+	return itemsResponse(page, history, committedToSeq, p), nil
 }
 
 // handleSessionList is the explicit session.list extension method: it returns
@@ -495,6 +540,18 @@ func (d *Driver) handleWatch(ctx context.Context, _ string, raw json.RawMessage)
 	return map[string]any{"ok": true}, nil
 }
 
+// watchItemsEvent mirrors runtimesdk.SessionItemsEvent and carries the optional
+// committed_to_seq frontier when watch backfill includes an un-flushed live tail.
+type watchItemsEvent struct {
+	SessionID      string                   `json:"session_id"`
+	Items          []runtimesdk.SessionItem `json:"items"`
+	History        string                   `json:"history,omitempty"`
+	FromSeq        *int                     `json:"from_seq,omitempty"`
+	ToSeq          int64                    `json:"to_seq"`
+	CommittedToSeq *int64                   `json:"committed_to_seq,omitempty"`
+	MoreAfter      bool                     `json:"more_after,omitempty"`
+}
+
 // backfillWatch pages items after since_seq and pushes each window as a
 // session.items notification, bounded to the same eight-page catch-up loop
 // the canonical JS SDK uses.
@@ -504,20 +561,25 @@ func (d *Driver) backfillWatch(ctx context.Context, sid string, since int64) {
 		if ctx.Err() != nil {
 			return
 		}
-		page, history, err := d.readSessionPage(sid, traexstore.PageParams{AfterSeq: &after, Limit: traexstore.MaxForwardLimit})
+		page, history, committedToSeq, err := d.readSessionPage(sid, traexstore.PageParams{AfterSeq: &after, Limit: traexstore.MaxForwardLimit})
 		if err != nil {
 			return
 		}
-		from := int(after)
-		ev := runtimesdk.SessionItemsEvent{
-			SessionID: sid,
-			Items:     page.Items,
-			History:   history,
-			FromSeq:   &from,
-			ToSeq:     page.ToSeq,
-			MoreAfter: page.MoreAfter,
+		items := page.Items
+		if items == nil {
+			items = []runtimesdk.SessionItem{}
 		}
-		_ = d.rt.PushSessionItems(ev)
+		from := int(after)
+		ev := watchItemsEvent{
+			SessionID:      sid,
+			Items:          items,
+			History:        history,
+			FromSeq:        &from,
+			ToSeq:          page.ToSeq,
+			CommittedToSeq: committedToSeq,
+			MoreAfter:      page.MoreAfter,
+		}
+		_ = d.rt.Notify(runtimesdk.EventSessionItems, ev)
 		if !page.MoreAfter {
 			return
 		}

@@ -52,14 +52,14 @@ while [ "$#" -gt 0 ]; do
       COMPOSE_FILE="$2"
       shift 2
       ;;
-    --standby-timeout)
-      [ "$#" -ge 2 ] || { echo "switch.sh: --standby-timeout requires seconds" >&2; exit 2; }
-      STANDBY_TIMEOUT="$2"
-      shift 2
-      ;;
-    --stop-timeout)
-      [ "$#" -ge 2 ] || { echo "switch.sh: --stop-timeout requires seconds" >&2; exit 2; }
-      STOP_TIMEOUT="$2"
+    --standby-timeout|--stop-timeout)
+      [[ ${2:-} =~ ^(0|[1-9][0-9]{0,8})$ ]] || { echo "switch.sh: $1 requires whole seconds" >&2; exit 2; }
+      [ "$2" -gt 0 ] || { echo "switch.sh: $1 must be positive" >&2; exit 2; }
+      if [ "$1" = --standby-timeout ]; then
+        STANDBY_TIMEOUT="$2"
+      else
+        STOP_TIMEOUT="$2"
+      fi
       shift 2
       ;;
     --manager-only)
@@ -100,6 +100,16 @@ while [ "$#" -gt 0 ]; do
       fi
       ;;
   esac
+done
+
+while [ "$#" -gt 0 ]; do
+  if [ -z "$NEW_IMAGE" ]; then
+    NEW_IMAGE="$1"
+    shift
+  else
+    echo "switch.sh: unexpected argument $1" >&2
+    exit 2
+  fi
 done
 
 if [ -z "$COMPOSE_FILE" ]; then

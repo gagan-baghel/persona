@@ -1696,3 +1696,107 @@ test('HealthKitBridge & NativeHealthSync enforce deletion fence, cold-restart sk
   assert.deepEqual(await nativeHealthSync.loadWatchedTypes(backing, 'hub-w'), []);
   assert.equal(await nativeHealthSync.loadWatchedSampleSnapshot(backing, 'hr', 'hub-w'), undefined);
 });
+
+test('PushInvalidationCoordinator fences dispose/clearOwner races and containsSensitivePushSecret decodes around literal percent signs', async () => {
+  // 1. Literal '%' in notification text must not abort percent-decoding of secrets in the same string
+  assert.equal(
+    containsSensitivePushSecret('Upload 95% complete: https://hub.example/dl?token%3Dsecret_tok_987654321'),
+    true,
+    'percent-encoded query token after literal percent must still be detected'
+  );
+  assert.equal(
+    sanitizePushDisplayText('100% done: %42%65%61%72%65%72%20supersecret12345', 'Safe Body', 120),
+    'Safe Body',
+    'percent-encoded Bearer token after literal percent must be redacted'
+  );
+  assert.equal(
+    containsSensitivePushSecret('Progress 95% complete: ?token%253Ddouble_encoded_secret_9876'),
+    true,
+    'double-encoded token after literal percent must still be detected'
+  );
+
+  // 2. dispose() before queued microtask runs must suppress host.runRefresh()
+  await withFakeTimers(100_000, async ({ getNow, advanceBy }) => {
+    const ownerA = { profile: 'hub-a', manager: 'mgr-a' };
+    let active = true;
+    const calls = [];
+    const coord = new PushInvalidationCoordinator(3_000);
+    const host = {
+      isActive: () => active,
+      isReady: () => true,
+      currentOwner: () => ownerA,
+      nowMs: () => getNow(),
+      scheduleTimer: (cb, d) => globalThis.setTimeout(cb, d),
+      cancelTimer: (h) => globalThis.clearTimeout(h),
+      runRefresh: async (scope, owner) => {
+        calls.push({ scope, owner });
+        return true;
+      }
+    };
+    coord.enqueue('meetings', host, ownerA);
+    active = false;
+    coord.dispose(host);
+    await advanceBy(0);
+    assert.equal(calls.length, 0, 'dispose() before microtask must not dispatch runRefresh');
+
+    // 3. clearOwner() before queued microtask runs must suppress runRefresh even if currentOwner() has not switched yet
+    active = true;
+    await advanceBy(3_000);
+    coord.enqueue('inbox', host, ownerA);
+    coord.clearOwner('hub-a');
+    await advanceBy(0);
+    assert.equal(calls.length, 0, 'clearOwner() before microtask must not dispatch runRefresh for forgotten hub');
+  });
+
+  // 4. Stale pre-dispose in-flight settlement must not clobber single-flight lock or trigger concurrent runRefresh
+  await withFakeTimers(200_000, async ({ getNow, advanceBy }) => {
+    const ownerA = { profile: 'hub-a', manager: 'mgr-a' };
+    const coord = new PushInvalidationCoordinator(3_000);
+    const resolvers = [];
+    let activeCount = 0;
+    let maxConcurrent = 0;
+    const host = {
+      isActive: () => true,
+      isReady: () => true,
+      currentOwner: () => ownerA,
+      nowMs: () => getNow(),
+      scheduleTimer: (cb, d) => globalThis.setTimeout(cb, d),
+      cancelTimer: (h) => globalThis.clearTimeout(h),
+      runRefresh: async () => {
+        activeCount++;
+        if (activeCount > maxConcurrent) maxConcurrent = activeCount;
+        await new Promise((resolve) => { resolvers.push(resolve); });
+        activeCount--;
+        return true;
+      }
+    };
+    // Run 1 starts and blocks in-flight
+    coord.enqueue('meetings', host, ownerA);
+    await advanceBy(0);
+    assert.equal(resolvers.length, 1);
+
+    // dispose() tears down epoch 0, then coordinator is reused after throttle window
+    coord.dispose(host);
+    await advanceBy(3_000);
+    coord.enqueue('inbox', host, ownerA);
+    await advanceBy(0);
+    assert.equal(resolvers.length, 2, 'new post-dispose refresh should start');
+
+    // Settle stale pre-dispose run 1 while run 2 is still in-flight
+    resolvers[0]();
+    await advanceBy(3_000);
+    // Enqueue another invalidation while run 2 is STILL in-flight -> must NOT start a concurrent run 3
+    coord.enqueue('todos', host, ownerA);
+    await advanceBy(0);
+    assert.equal(resolvers.length, 2, 'stale pre-dispose resolution must not release run 2 inFlight lock');
+    assert.equal(maxConcurrent, 2); // run 1 (orphaned pre-dispose) + run 2; no run 3 concurrently with run 2
+
+    // Finish run 2 -> now queued 'todos' drains cleanly as run 3
+    resolvers[1]();
+    await advanceBy(3_000);
+    assert.equal(resolvers.length, 3, 'queued invalidation should drain after run 2 completes');
+    resolvers[2]();
+    await advanceBy(0);
+    assert.equal(coord.hasPendingFor(ownerA), false);
+  });
+});

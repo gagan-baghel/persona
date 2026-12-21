@@ -524,10 +524,50 @@ func TestUnmarshalReplyRepairsUnescapedInteriorQuotes(t *testing.T) {
 			in:   `{"items":["等待 "alpha", 20ms 结束"]}`,
 			want: []string{`等待 "alpha", 20ms 结束`},
 		},
+		{
+			name: "separator preserved before later string with interior quotes",
+			in:   `{"items":["first","bad "quote" text"]}`,
+			want: []string{`first`, `bad "quote" text`},
+		},
+		{
+			name: "separator preserved before later string with raw newline and quotes",
+			in:   "{\"items\":[\"first\",\"line1\n\"bad\" line2\",\"third\"]}",
+			want: []string{`first`, "line1\n\"bad\" line2", `third`},
+		},
+		{
+			name: "separator preserved before nested object with repairable value",
+			in:   `{"items":["first",{"msg":"ok "now""},"third"]}`,
+			want: []string{`first`},
+		},
 	} {
+		arrOut.Items = nil
+		if tc.name == "separator preserved before nested object with repairable value" {
+			var mixed struct {
+				Items []any `json:"items"`
+			}
+			if err := unmarshalReply([]byte(tc.in), &mixed); err != nil || len(mixed.Items) != 3 || mixed.Items[0] != "first" || mixed.Items[2] != "third" {
+				t.Fatalf("%s: mixed unmarshalReply = %+v, %v", tc.name, mixed.Items, err)
+			}
+			continue
+		}
 		if err := unmarshalReply([]byte(tc.in), &arrOut); err != nil || !equalStrings(arrOut.Items, tc.want) {
 			t.Fatalf("%s: array unmarshalReply = %+v, %v; want %+v", tc.name, arrOut.Items, err, tc.want)
 		}
+	}
+
+	// Verify O(N) repair scaling on large arrays with an unrelated repairable escape.
+	const nLarge = 4000
+	elems := make([]string, nLarge)
+	for i := range elems {
+		elems[i] = `"item "q" v"`
+	}
+	largeIn := `{"note":"it\'s ok","items":[` + strings.Join(elems, ",") + `]}`
+	var largeOut struct {
+		Note  string   `json:"note"`
+		Items []string `json:"items"`
+	}
+	if err := unmarshalReply([]byte(largeIn), &largeOut); err != nil || len(largeOut.Items) != nLarge || largeOut.Items[nLarge-1] != `item "q" v` {
+		t.Fatalf("large array unmarshalReply: len=%d err=%v", len(largeOut.Items), err)
 	}
 }
 

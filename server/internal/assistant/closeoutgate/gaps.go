@@ -207,7 +207,7 @@ func ForFinding(f Facts) []Gap {
 					fmt.Sprintf("Follow-up %q must have a supervisor. Supervise it with task_plan/task_review before handing the finding to it.", fu.id))
 			case fu.open && !fu.boundNext:
 				add(KindFollowUpUnbound,
-					fmt.Sprintf("Follow-up %q must carry the exact next action %q in its part_of/done_when/title/notes. Retry with the structured follow_up_todo_id disposition and the gate auto-sets part_of and appends the action to its notes.", fu.id, f.next))
+					fmt.Sprintf("Follow-up %q must be a usable supervised task. Check its start error and put the exact next action %q in its done_when, title or notes before retrying.", fu.id, f.next))
 			case !fu.open && !fu.completedMet:
 				add(KindFollowUpUnsupervised,
 					fmt.Sprintf("Follow-up %q is completed but does not prove the exact next action %q: give it a supervisor-met criterion or a bound completion.", fu.id, f.next))
@@ -243,13 +243,19 @@ func NewAcceptanceGap(source, text, fix string) AcceptanceGap {
 // Aggregate groups gaps with findings first and renders one complete,
 // copy-ready refusal. It returns "" when there are no gaps.
 func Aggregate(reviewGap Gap, findingGaps []Gap, acceptance []AcceptanceGap) string {
-	return AggregateFor(reviewGap, findingGaps, acceptance, false)
+	return aggregate(reviewGap, findingGaps, acceptance, `Then call task_review(verdict="accepted") again with the matching disposition and checks. Nothing was written by this refusal.`)
 }
 
-// AggregateFor renders one complete refusal with state-accurate retry guidance:
-// when briefClosed is true, the parent task is already closed so the footer
-// points to task_review(verdict="findings") and never suggests task_scope or accepted.
+// AggregateFor renders a findings review refusal for an open or closed parent.
 func AggregateFor(reviewGap Gap, findingGaps []Gap, acceptance []AcceptanceGap, briefClosed bool) string {
+	retry := `Then call task_review(verdict="findings", findings_review=...) again with the matching disposition. The review was not recorded.`
+	if briefClosed {
+		retry += " The parent task is already closed, so do not call task_scope."
+	}
+	return aggregate(reviewGap, findingGaps, acceptance, retry)
+}
+
+func aggregate(reviewGap Gap, findingGaps []Gap, acceptance []AcceptanceGap, retry string) string {
 	total := len(findingGaps) + len(acceptance)
 	if reviewGap.kind != "" {
 		total++
@@ -272,10 +278,6 @@ func AggregateFor(reviewGap Gap, findingGaps []Gap, acceptance []AcceptanceGap, 
 		n++
 		fmt.Fprintf(&b, "%d. [acceptance:%s] %s\n   Fix: %s\n", n, g.source, g.text, g.fix)
 	}
-	if briefClosed {
-		b.WriteString("Then call task_review(verdict=\"findings\", findings_review=...) again with the matching disposition. The parent task is already closed, so do not call task_scope. Nothing was written by this refusal.")
-	} else {
-		b.WriteString("Then call task_review(verdict=\"accepted\") again with the matching disposition and checks. Nothing was written by this refusal.")
-	}
+	b.WriteString(retry)
 	return b.String()
 }

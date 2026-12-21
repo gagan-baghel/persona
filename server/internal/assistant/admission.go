@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -727,8 +728,9 @@ func (s *Service) directionCountLocked(direction string) int {
 }
 
 // groupCountLocked counts open non-idle tasks with a working linked Agent matching g's scope (every computer when
-// unscoped, or member computers when machine-scoped). Each task counts once; the fleet snapshot is read after
-// releasing the todo read lock.
+// unscoped, or member computers when machine-scoped). A pool group leaves out tasks and sessions another pool started
+// (pool_owners.go). Each task counts once; the fleet snapshot and ownership book are read after releasing the todo
+// read lock.
 func (s *Service) groupCountLocked(g admissionline.GroupCap) int {
 	m := g.Matcher(s.canonical)
 	if m.Empty() {
@@ -736,6 +738,7 @@ func (s *Service) groupCountLocked(g admissionline.GroupCap) int {
 	}
 	type linkedAgent struct{ machine, session string }
 	var tasks [][]linkedAgent
+	var taskIDs []string
 	s.todos.mu.RLock()
 	for _, t := range s.todos.todos {
 		if t.DoneAt != nil || t.Cancelled() || directionIdle(t) {
@@ -749,13 +752,21 @@ func (s *Service) groupCountLocked(g admissionline.GroupCap) int {
 		}
 		if len(agents) > 0 {
 			tasks = append(tasks, agents)
+			taskIDs = append(taskIDs, t.ID)
 		}
 	}
 	s.todos.mu.RUnlock()
 	n := 0
-	for _, agents := range tasks {
+	for i, agents := range tasks {
+		owner := ""
+		if g.Pool() != "" {
+			owner = s.todoPool(taskIDs[i])
+		}
 		for _, a := range agents {
 			if canon := s.canonical(a.machine); m.AllowsMachine(canon) {
+				if g.Pool() != "" && !m.AllowsOwner(cmp.Or(owner, s.sessionOwnerPool(canon, a.session))) {
+					continue // another pool started this work: it holds that pool's slot, not this one
+				}
 				if row := s.fleetPrevious(canon)[a.session]; row.Status == proto.StatusWorking && m.AllowsLauncher(row.Launcher) {
 					n++
 					break // one slot per task

@@ -115,6 +115,8 @@
   "runs_on_title": "Runs on",
   "runs_on_footer": "Each chat runs in the background in this directory on {machine} — not as a terminal session you can take over. Transcripts and memory stay on that machine; About me, scheduled tasks and settings live on the Persona server. Choose the model under Model settings › Main chat.",
   "machine": "Machine",
+  "machine_hint": "New chats and anything that inherits the assistant default will use this computer right away. Existing chats stay where they are; they do not move automatically.",
+  "machine_unconfirmed": "The assistant did not confirm the computer change. Reload before trying again.",
   "main_place": "Main chat runs in",
   "main_runtime": "Main chat runs with",
   "cwd": "Working directory",

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/nwverse/persona/integrations/codex-sdk-go/appserver"
@@ -26,6 +27,7 @@ type wireInteraction struct {
 	SessionID string          `json:"session_id"`
 	Cwd       string          `json:"cwd,omitempty"`
 	ToolName  string          `json:"tool_name,omitempty"`
+	ToolUseID string          `json:"tool_use_id,omitempty"`
 	Summary   string          `json:"summary,omitempty"`
 	ToolInput json.RawMessage `json:"tool_input,omitempty"`
 }
@@ -37,12 +39,17 @@ type interactionCreateParams struct {
 
 // wireResolution mirrors the decision fields of server/internal/proto.Resolution.
 type wireResolution struct {
-	Allow   *bool  `json:"allow,omitempty"`
-	Approve *bool  `json:"approve,omitempty"`
-	Cancel  bool   `json:"cancel,omitempty"`
-	Dismiss bool   `json:"dismiss,omitempty"`
-	Action  string `json:"action,omitempty"`
-	Message string `json:"message,omitempty"`
+	Allow          *bool           `json:"allow,omitempty"`
+	Approve        *bool           `json:"approve,omitempty"`
+	Always         bool            `json:"always,omitempty"`
+	AlwaysAllow    json.RawMessage `json:"always_allow,omitempty"`
+	Cancel         bool            `json:"cancel,omitempty"`
+	Dismiss        bool            `json:"dismiss,omitempty"`
+	Action         string          `json:"action,omitempty"`
+	Message        string          `json:"message,omitempty"`
+	Feedback       string          `json:"feedback,omitempty"`
+	ReceiptMessage string          `json:"receipt_message,omitempty"`
+	Reason         string          `json:"reason,omitempty"`
 }
 
 // UseNodeApproval installs the socket-mediated approver that forwards every
@@ -61,6 +68,10 @@ func (d *Driver) nodeApprover(ctx context.Context, threadID string, req *appserv
 		return DecisionDecline, "", fmt.Errorf("empty approval request")
 	}
 	nodeSID := d.identity.ResolveNodeID(threadID)
+	// Publish the current session snapshot before interaction.create so the
+	// node's runtime inventory owns nodeSID even during a fresh session's
+	// first turn before handleStart's trailing push or the periodic poll tick.
+	_ = d.PushSnapshot(ctx)
 	toolInput := approvalToolInput(req)
 	ix := wireInteraction{
 		ID:        approvalInteractionID(req),
@@ -68,6 +79,7 @@ func (d *Driver) nodeApprover(ctx context.Context, threadID string, req *appserv
 		SessionID: nodeSID,
 		Cwd:       req.Cwd,
 		ToolName:  approvalToolName(req),
+		ToolUseID: req.ItemID,
 		Summary:   approvalSummary(req),
 		ToolInput: toolInput,
 	}
@@ -86,26 +98,51 @@ func (d *Driver) nodeApprover(ctx context.Context, threadID string, req *appserv
 // with its cancel decision. A dismiss/empty outcome is a decline (the owner
 // handed it back / expired); nothing here defaults to allow.
 func mapResolution(res wireResolution) (ApprovalDecision, string, error) {
+	reason := resolutionReason(res)
 	switch {
 	case res.Cancel:
-		return DecisionCancel, res.Message, nil
+		return DecisionCancel, reason, nil
 	case res.Dismiss:
-		return DecisionDecline, res.Message, nil
+		return DecisionDecline, reason, nil
 	case res.Allow != nil:
 		if *res.Allow {
-			return DecisionAccept, res.Message, nil
+			if res.Always || hasAlwaysAllow(res.AlwaysAllow) {
+				return DecisionAcceptSession, reason, nil
+			}
+			return DecisionAccept, reason, nil
 		}
-		return DecisionDecline, res.Message, nil
+		return DecisionDecline, reason, nil
 	case res.Approve != nil:
 		if *res.Approve {
-			return DecisionAccept, res.Message, nil
+			if res.Always || hasAlwaysAllow(res.AlwaysAllow) {
+				return DecisionAcceptSession, reason, nil
+			}
+			return DecisionAccept, reason, nil
 		}
-		return DecisionDecline, res.Message, nil
+		return DecisionDecline, reason, nil
 	case strings.EqualFold(strings.TrimSpace(res.Action), "cancel"):
-		return DecisionCancel, res.Message, nil
+		return DecisionCancel, reason, nil
 	default:
 		// No decision field: fail closed rather than guessing.
-		return DecisionDecline, res.Message, fmt.Errorf("interaction returned no decision")
+		return DecisionDecline, reason, fmt.Errorf("interaction returned no decision")
+	}
+}
+
+func resolutionReason(res wireResolution) string {
+	for _, s := range []string{res.Message, res.Feedback, res.ReceiptMessage, res.Reason} {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func hasAlwaysAllow(raw json.RawMessage) bool {
+	switch strings.TrimSpace(string(raw)) {
+	case "", "null", "false", `""`, "{}":
+		return false
+	default:
+		return true
 	}
 }
 
@@ -130,33 +167,92 @@ func approvalToolName(req *appserver.ApprovalRequest) string {
 	if req.ServerName != "" {
 		return req.ServerName
 	}
+	if len(req.FileChanges) > 0 || req.GrantRoot != "" {
+		return "Edit"
+	}
+	if rawPerm := strings.TrimSpace(string(req.Permissions)); rawPerm != "" && rawPerm != "null" {
+		return "permissions"
+	}
 	return "command"
 }
 
 func approvalSummary(req *appserver.ApprovalRequest) string {
+	base := ""
 	if cmd, ok := req.CommandString(); ok && cmd != "" {
-		return cmd
+		base = cmd
+	} else if argv, ok := req.CommandArgv(); ok && len(argv) > 0 {
+		base = strings.Join(argv, " ")
+	} else if len(req.FileChanges) > 0 || req.GrantRoot != "" {
+		if paths := sortedFileChangePaths(req); len(paths) > 0 {
+			base = strings.Join(paths, "\n")
+		} else {
+			base = req.GrantRoot
+		}
+	} else if rawPerm := strings.TrimSpace(string(req.Permissions)); rawPerm != "" && rawPerm != "null" {
+		base = rawPerm
+	} else if req.Message != "" {
+		base = req.Message
 	}
-	if argv, ok := req.CommandArgv(); ok && len(argv) > 0 {
-		return strings.Join(argv, " ")
+	reason := strings.TrimSpace(req.Reason)
+	switch {
+	case base != "" && reason != "":
+		return base + "\n\n" + reason
+	case base != "":
+		return base
+	case reason != "":
+		return reason
+	default:
+		return "TRAE command approval"
 	}
-	if req.Message != "" {
-		return req.Message
-	}
-	return "TRAE command approval"
 }
 
-// approvalToolInput carries the raw command so the node card can render it.
-// The app-server command is a string or argv array; preserve the original JSON.
+// approvalToolInput preserves the action payload so the node card can render
+// command, file-change, and permission approval requests accurately.
 func approvalToolInput(req *appserver.ApprovalRequest) json.RawMessage {
-	if len(req.Command) == 0 {
+	if rawCmd := strings.TrimSpace(string(req.Command)); rawCmd != "" && rawCmd != "null" {
+		raw, err := json.Marshal(struct {
+			Command json.RawMessage `json:"command"`
+		}{Command: req.Command})
+		if err != nil {
+			return nil
+		}
+		return raw
+	}
+	if len(req.FileChanges) > 0 || req.GrantRoot != "" {
+		paths := sortedFileChangePaths(req)
+		payload := map[string]any{}
+		if len(paths) > 0 {
+			payload["paths"] = paths
+			payload["file_path"] = paths[0]
+		} else if req.GrantRoot != "" {
+			payload["file_path"] = req.GrantRoot
+		}
+		if req.GrantRoot != "" {
+			payload["grant_root"] = req.GrantRoot
+		}
+		if len(req.FileChanges) > 0 {
+			payload["file_changes"] = req.FileChanges
+		}
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return nil
+		}
+		return raw
+	}
+	if rawPerm := strings.TrimSpace(string(req.Permissions)); rawPerm != "" && rawPerm != "null" {
+		return json.RawMessage(rawPerm)
+	}
+	return nil
+}
+
+func sortedFileChangePaths(req *appserver.ApprovalRequest) []string {
+	if len(req.FileChanges) == 0 {
 		return nil
 	}
-	raw, err := json.Marshal(struct {
-		Command json.RawMessage `json:"command"`
-	}{Command: req.Command})
-	if err != nil {
-		return nil
+	paths := make([]string, 0, len(req.FileChanges))
+	for p := range req.FileChanges {
+		paths = append(paths, p)
 	}
-	return raw
+	sort.Strings(paths)
+	return paths
 }

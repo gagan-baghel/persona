@@ -7,9 +7,11 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/idleclose"
 	"github.com/nwverse/persona/server/internal/assistant/screencard"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/dialogwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -18,10 +20,44 @@ import (
 
 // ---- screen cards ----
 
+// withdrawScreenCards takes exact occurrences before publishing cancellation. Its predicate only reads cached state.
+func (s *Service) withdrawScreenCards(row proto.Session, take func(proto.Interaction) bool) int {
+	s.fleet.mu.Lock()
+	var cards []*pending
+	for id, p := range s.fleet.interactions {
+		ix := p.ix
+		if ix.Kind == proto.IxScreen && screencard.IsSession(row, ix.SessionID) && s.physicalSameMachine(row.MachineID, ix.MachineID) && (take == nil || take(ix)) {
+			delete(s.fleet.interactions, id)
+			p.stopReminderLocked()
+			cards = append(cards, p)
+		}
+	}
+	s.fleet.mu.Unlock()
+	for _, p := range cards {
+		s.finishScreen(p)
+	}
+	return len(cards)
+}
+
+func (s *Service) taskScreenStale(ctx context.Context, machine string, row proto.Session, now time.Time) bool {
+	if !screencard.IdleTaskWait(row) || idleclose.BlockedAtTaskStartup(row) || !s.todosLoaded() {
+		return false // the startup path still requires the node to confirm the stop
+	}
+	links := s.sessionLinks()
+	open, _, _, _, done := links.Row(machine, s.canonical(machine), row, nil)
+	var peers []screencard.TaskPeer
+	for _, a := range s.doneTaskAgents() {
+		peers = append(peers, screencard.NewTaskPeer(a.todo, a.machine, a.session))
+	}
+	return !open && screencard.StaleTaskWait(row, done, now, taskCloseIdle) &&
+		!screencard.ActiveTaskSibling(peers, row, s.physicalSameMachine, s.logicalHistory().NodeSessionNoDB) &&
+		s.sessionActivityReason(ctx, machine, row.SessionID, now.Round(0)) == ""
+}
+
 // syncScreenAfterHookExpiry checks the session the expired card covered. It can stay blocked without a new status
 // event. The screen read and the checks for a newer card or user handback are shared with the session-list path.
 func (s *Service) syncScreenAfterHookExpiry(machine, session string) {
-	if sess, ok := s.nodeSession(machine, session); ok && screencard.Readable(sess) {
+	if sess, ok := s.nodeSession(machine, session); ok && screencard.Readable(sess) && !screencard.Ended(sess) && !s.agentArchives.snapshot.Archived(machine, sess) {
 		s.fleet.screenProbes.Schedule(machine, sess, s.createScreenInteraction)
 	}
 }
@@ -39,15 +75,15 @@ func (s *Service) syncScreenInteractions(machine string, list []proto.Session) {
 		}
 	}
 	for k, g := range s.fleet.screenHandedBack {
-		if g.machine == machine && g.screen.Gone(rows[g.session], now) || now.Sub(g.at) > screenHandedBackFor {
+		if g.On(machine) && g.Absent(rows, now) || g.Expired(now, screenHandedBackFor) {
 			delete(s.fleet.screenHandedBack, k)
 		}
 	}
 	for id, g := range s.fleet.screenDetached {
 		// Too old, or the agent moved on while its node was away (anything but blocked, or unknown while the node is
 		// gone): the same dialog asked later is a new question (screenBackLocked).
-		if now.Sub(g.at) > resumeGrace || g.machine == machine && slices.ContainsFunc(list, func(sess proto.Session) bool {
-			return sess.SessionID == g.session && sess.Status != proto.StatusBlocked && sess.Status != proto.StatusUnknown
+		if g.Expired(now, resumeGrace) || g.On(machine) && slices.ContainsFunc(list, func(sess proto.Session) bool {
+			return sess.SessionID == g.Session() && sess.Status != proto.StatusBlocked && sess.Status != proto.StatusUnknown
 		}) {
 			delete(s.fleet.screenDetached, id)
 		}
@@ -60,13 +96,14 @@ func (s *Service) syncScreenInteractions(machine string, list []proto.Session) {
 		}
 		if p.ix.Kind == proto.IxScreen {
 			sess := rows[p.ix.SessionID]
-			if p.screen.Gone(sess, now) {
+			if p.screen.Gone(sess, now) || s.agentArchives.snapshot.Archived(machine, sess) {
 				delete(s.fleet.interactions, id)
+				p.stopReminderLocked()
 				stale = append(stale, p)
 			} else if sess.Agent != "codex" {
 				hasHook[p.ix.SessionID] = true
 			}
-		} else if coversScreen(p) && !screencard.NativePermission(p.ix) {
+		} else if screencard.CoversScreen(p.ix, p.codex) && !screencard.NativePermission(p.ix) {
 			hasHook[p.ix.SessionID] = true
 		}
 	}
@@ -75,7 +112,7 @@ func (s *Service) syncScreenInteractions(machine string, list []proto.Session) {
 		s.finishScreen(p)
 	}
 	for sid, sess := range rows {
-		if hasHook[sid] || !screencard.CanProbe(sess) {
+		if hasHook[sid] || !screencard.CanProbe(sess) || s.agentArchives.snapshot.Archived(machine, sess) {
 			continue
 		}
 		s.fleet.screenProbes.Schedule(machine, sess, s.createScreenInteraction)
@@ -86,13 +123,14 @@ func (s *Service) createScreenInteraction(machine string, sess proto.Session) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	// Give native hooks and the Codex approval reader time to claim the dialog.
-	if wait := screenCardWait(sess, s.hasHooks(machine, sess)); wait > 0 {
+	if wait := screencard.ProbeDelay(sess.Agent, s.hasHooks(machine, sess), screenCardCodexWait, screenCardHookWait); wait > 0 {
 		time.Sleep(wait)
 	}
 	cur, ok := s.nodeSession(machine, sess.SessionID)
-	if !ok || !screencard.CanProbe(cur) || cur.Agent != sess.Agent {
+	if !ok || !screencard.CanProbe(cur) || cur.Agent != sess.Agent || s.agentArchives.snapshot.Archived(machine, cur) {
 		return
 	}
+	connected := s.devs.ConnectedAt(machine)
 	if cur.Agent == "codex" && !screencard.SameCapture(sess, cur) {
 		s.fleet.screenProbes.Schedule(machine, cur, s.createScreenInteraction)
 		return
@@ -110,7 +148,11 @@ func (s *Service) createScreenInteraction(machine string, sess proto.Session) {
 	if err != nil {
 		return
 	}
-	if latest, found := s.nodeSession(machine, cur.SessionID); !found || !screencard.SameCapture(cur, latest) {
+	if latest, found := s.nodeSession(machine, cur.SessionID); !found || !screencard.SameCapture(cur, latest) ||
+		!screencard.CanProbe(latest) || s.agentArchives.snapshot.Archived(machine, latest) {
+		return
+	}
+	if s.taskScreenStale(ctx, machine, cur, time.Now()) {
 		return
 	}
 	if cur.Agent == "codex" && !owned && screencard.Trim(text) == "" {
@@ -138,6 +180,11 @@ func (s *Service) createScreenInteraction(machine string, sess proto.Session) {
 		}
 	}
 	s.fleet.mu.Lock()
+	if latest, found := s.logicalHistory().NodeSessionNoDB(machine, cur.SessionID); !found || !screencard.SameCapture(cur, latest) ||
+		!screencard.CanProbe(latest) || !s.devs.ConnectedAt(machine).Equal(connected) || s.agentArchives.snapshot.Archived(machine, latest) {
+		s.fleet.mu.Unlock()
+		return
+	}
 	if cur.Agent == "codex" && !s.fleet.screenProbes.Current(machine, cur.SessionID) {
 		s.fleet.mu.Unlock()
 		return
@@ -181,7 +228,7 @@ func (s *Service) createScreenInteraction(machine string, sess proto.Session) {
 	asking := false
 	for _, p := range s.fleet.interactions {
 		if p.ix.MachineID == machine && p.ix.SessionID == sess.SessionID {
-			if p.ix.Kind == proto.IxScreen || coversScreen(p) && !screencard.NativePermission(p.ix) {
+			if p.ix.Kind == proto.IxScreen || screencard.CoversScreen(p.ix, p.codex) && !screencard.NativePermission(p.ix) {
 				s.fleet.mu.Unlock()
 				return
 			}
@@ -273,37 +320,12 @@ func (s *Service) finishScreen(p *pending) {
 	s.finished(p)
 }
 
-// screenGone is a screen card its node's connection ended while it was open (cancelMachineInteractions).
-type screenGone struct {
-	screen           *screencard.Presence
-	machine, session string
-	at               time.Time
-	announced        bool // the card had rung (pending.announced)
-	told             bool // the card was the user's (pending.told): only this one card back takes it over
-}
-
 // A restored placeholder inherits the earlier ring. Only an exact match
 // consumes the detached mark and inherits delivery to the user. Hold the
 // mark for a later upgrade when the dialog is still drawing (#4252, #4979).
+// screenBackLocked applies the detached-occurrence rule while the caller holds s.fleet.mu.
 func (s *Service) screenBackLocked(machine, session, id string, dialog bool, now time.Time) (back, announced, told bool) {
-	for k, g := range s.fleet.screenDetached {
-		if now.Sub(g.at) > resumeGrace {
-			delete(s.fleet.screenDetached, k)
-		}
-	}
-	if g, ok := s.fleet.screenDetached[id]; ok {
-		delete(s.fleet.screenDetached, id)
-		return true, g.announced, g.told
-	}
-	if dialog {
-		return false, false, false
-	}
-	for _, g := range s.fleet.screenDetached {
-		if g.machine == machine && g.session == session {
-			return true, g.announced, false
-		}
-	}
-	return false, false, false
+	return screencard.Back(s.fleet.screenDetached, machine, session, id, dialog, now, resumeGrace)
 }
 
 // screenUpgradeEvery: how often, and screenUpgradeFor how long, a screen card made without a dialog it could read
@@ -335,6 +357,10 @@ func (s *Service) upgradeScreenCard(machine, session, id string, p *pending) {
 			return
 		}
 		cur, ok := s.nodeSession(machine, session)
+		if ok && (screencard.Ended(cur) || s.agentArchives.snapshot.Archived(machine, cur)) {
+			s.withdrawScreenCards(cur, func(ix proto.Interaction) bool { return ix.ID == id && ix.CreatedAt.Equal(p.ix.CreatedAt) })
+			return
+		}
 		if p.screen != nil {
 			if !ok || cur.Agent != "codex" || !screencard.Readable(cur) ||
 				!s.fleet.screenProbes.Refresh(runCtx, machine, cur, s.createScreenInteraction) {
@@ -382,6 +408,11 @@ func (s *Service) ringScreenUpgradeIfDue(id string, p *pending, end time.Time) b
 	if time.Now().Before(end) {
 		return false
 	}
+	if cur, ok := s.logicalHistory().NodeSessionNoDB(p.ix.MachineID, p.ix.SessionID); ok &&
+		(screencard.Ended(cur) || s.agentArchives.snapshot.Archived(p.ix.MachineID, cur)) {
+		s.withdrawScreenCards(cur, func(ix proto.Interaction) bool { return ix.ID == id && ix.CreatedAt.Equal(p.ix.CreatedAt) })
+		return true
+	}
 	s.fleet.mu.Lock()
 	ring := s.fleet.interactions[id] == p && !p.announced
 	p.announced = true
@@ -418,31 +449,14 @@ const screenHandedBackFor = 24 * time.Hour
 func (s *Service) handBackScreenLocked(ix proto.Interaction, presence *screencard.Presence) {
 	delete(s.fleet.screenAnswered, ix.ID)
 	if s.fleet.screenHandedBack == nil {
-		s.fleet.screenHandedBack = map[string]screenGone{}
+		s.fleet.screenHandedBack = map[string]screencard.Gone{}
 	}
-	s.fleet.screenHandedBack[ix.ID] = screenGone{machine: ix.MachineID, session: ix.SessionID, at: time.Now(), screen: presence}
+	s.fleet.screenHandedBack[ix.ID] = screencard.NewGone(ix.MachineID, ix.SessionID, time.Now(), presence, false, false)
 }
 
-// screenHandedBackLocked suppresses the dialog until the agent moves on. A card handed back before its dialog
-// could be read is the first dialog drawn after it, as in upgradeScreenCard. Callers hold s.fleet.mu.
+// screenHandedBackLocked applies the hand-back rule while the caller holds s.fleet.mu.
 func (s *Service) screenHandedBackLocked(machine, session, id string, dialog bool) bool {
-	bare := "scr_" + machine + "_" + session
-	for k, g := range s.fleet.screenHandedBack {
-		if g.machine != machine || g.session != session {
-			continue
-		}
-		delete(s.fleet.screenHandedBack, k)
-		switch {
-		case k == id:
-		case k == bare && dialog: // the half-drawn card handed back: this dialog is it
-			g.at = time.Now()
-		default: // another question
-			continue
-		}
-		s.fleet.screenHandedBack[id] = g
-		return true
-	}
-	return false
+	return screencard.HandedBack(s.fleet.screenHandedBack, machine, session, id, dialog, time.Now())
 }
 
 // screenMovedOnLocked: machine's session shows something other than screen card keep (another dialog, none, or it
@@ -506,7 +520,7 @@ func (s *Service) screenJustAnsweredLocked(id string, now time.Time) (hold bool,
 
 func (s *Service) retryScreenAfterQuiet(machine, session string, wait time.Duration) {
 	time.AfterFunc(wait, func() {
-		if cur, ok := s.nodeSession(machine, session); ok && screencard.Readable(cur) {
+		if cur, ok := s.nodeSession(machine, session); ok && screencard.Readable(cur) && !screencard.Ended(cur) && !s.agentArchives.snapshot.Archived(machine, cur) {
 			s.fleet.screenProbes.Schedule(machine, cur, s.createScreenInteraction)
 		}
 	})
@@ -546,56 +560,15 @@ func (s *Service) recheckScreen(machine, session, answered string) {
 	}
 }
 
-// screenDialog reads a session's screen as a screen card shows it ("dialog": a cut prompt read whole, #23323), and the
-// dialog on it (screencard.Dialog: its revision is the node's own, the one it will check the answer against). For a
-// Claude session with no readable terminal pane (#25972) the node cannot parse a Held-message screen dialog; its
-// session.screen fallback instead returns the kept HeldSend (with cause) and a stable "ro…" revision on an empty
-// offline read. That becomes a keyless read-only held dialog (no Deliver/Deny), which the web HeldMessageCard draws
-// in its "handle it on the computer" form.
+// screenDialog asks the node for the full prompt and its answer-checked revision.
 func (s *Service) screenDialog(ctx context.Context, machine, session string) (string, *screen.Dialog, bool, error) {
-	var scr struct {
-		Text  string           `json:"text"`
-		Rev   string           `json:"dialog_rev"`
-		Owned bool             `json:"codex_approval_owned"`
-		Held  *dialogwire.Held `json:"held"`
-	}
-	if err := s.nodeCall(ctx, machine, "session.screen", map[string]any{"session_id": session, "lines": screen.DialogLines, "dialog": true}, &scr); err != nil {
-		return "", nil, false, err
-	}
-	lang := s.lang(ctx)
-	d := screencard.Dialog(scr.Text, scr.Rev, lang)
-	if d == nil && scr.Held != nil && scr.Held.Deliver == "" && scr.Held.Deny == "" {
-		// Pane-less desktop app / IDE Claude: the node's transcript-backed readonly held projection.
-		return scr.Text, screencard.ReadOnlyHeld(*scr.Held, cmp.Or(scr.Rev, "ro"+scr.Held.FromSession), lang), scr.Owned, nil
-	}
-	var sent *dialogwire.HeldSend
-	if scr.Held != nil {
-		sent = &scr.Held.HeldSend
-	}
-	return scr.Text, screencard.WithHeld(d, sent, lang), scr.Owned, nil
+	return screencard.ReadDialog(func(out any) error {
+		return s.nodeCall(ctx, machine, "session.screen", map[string]any{"session_id": session, "lines": screen.DialogLines, "dialog": true}, out)
+	}, func() i18n.Lang { return s.lang(ctx) })
 }
 
-// screenCardCodexWait and screenCardHookWait are screenCardWait's head starts (TestMain shortens them).
+// screenCardCodexWait and screenCardHookWait give runtime approval hooks a head start (TestMain shortens them).
 var screenCardCodexWait, screenCardHookWait = 3 * time.Second, 1500 * time.Millisecond
-
-// screenCardWait is how long a blocked session's screen card waits for a card its agent asks for itself.
-func screenCardWait(sess proto.Session, hooks bool) time.Duration {
-	switch {
-	case sess.Agent == "codex" || sess.Agent == "traex":
-		return screenCardCodexWait
-	case hooks:
-		return screenCardHookWait
-	}
-	return 0
-}
-
-// coversScreen: the interaction stands for what the terminal waits on (a hook's, a Codex approval or overlay
-// question), so no screen card is made beside it. A Codex async question does not: Codex shows no dialog for it,
-// though herdr calls the agent blocked while it is open. Nor does a command waiting for input: it is a task of the
-// Agent's, not the Agent's own screen (fleet_ix_command.go).
-func coversScreen(p *pending) bool {
-	return !(p.codex && (p.ix.ToolName == "request_user_input_async" || p.ix.ToolName == proto.CommandInputTool))
-}
 
 // heldDeclined is the notice for the conversation whose message to Agent sess the owner declined on its card (#25941).
 func heldDeclined(locale string, sess proto.Session, h dialogwire.HeldSend) relayMsg {

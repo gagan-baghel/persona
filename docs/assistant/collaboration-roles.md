@@ -187,6 +187,14 @@ addition (default single role); changing the primary role keeps a unique legal s
 full rail, compact rail and direction strip show compact seat state pills only when a stage carries several `verify_seats`, and disable
 hot-swap while the current stage is a parallel group. Everything stays behind the `collaboration_roles` Labs switch.
 
+### Worker replacement
+
+An approved task keeps its selected permission mode and workspace when a writable stage takes over or resumes.
+The manager checks the target again before dispatch. A changed target requires a new decision. Review and
+verification remain read-only. Rework follows the latest producer on the same machine and checkout. A historical
+stage cannot redirect a replacement to an older worktree. The conversation's full access alone does not grant
+a stage full access.
+
 ### In-task role hot-swap
 
 `hot-swap` changes the current stage's role (and optionally its runtime, model or launcher) without opening a session:

@@ -416,7 +416,7 @@ func ResolveMessageSendOptionForApproval(prepOptions []assistantwire.InboxOutbou
 				matches++
 			}
 		}
-		if chosen == nil || chosen.Disabled || chosen.Identity != connectorwire.OutboundIdentityBot || matches != 1 {
+		if chosen == nil || chosen.Disabled || chosen.Identity != connectorwire.OutboundIdentityBot || IsBotInviteOption(*chosen) || matches != 1 {
 			return nil, errInvalidSender
 		}
 	}

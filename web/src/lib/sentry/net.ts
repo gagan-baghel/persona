@@ -42,6 +42,38 @@ export function connectionAttributes(nav: { onLine?: boolean; connection?: unkno
   return out;
 }
 
+interface PerfLike {
+  getEntriesByType?(type: string): { name: string; startTime: number; type?: string }[];
+}
+
+/** How the page loaded, for its page load's span: whether it was visible then (`document.visibility_at_load`, from the
+ *  browser's visibility-state entries, which start with the page), when it was first shown if it loaded hidden
+ *  (`document.visible_after_ms`: a tab opened or restored in the background paints only once shown, and its page load
+ *  and first paint then include the wait), whether the browser had discarded the tab and loaded it again on return
+ *  (`document.was_discarded`) and how it came (`navigation.type`: navigate, reload, back_forward, prerender; #36787). Read when
+ *  the span leaves, so a page shown in the meantime says when. Whatever the browser does not tell is left out. */
+export function loadAttributes(
+  perf: PerfLike | undefined = typeof performance === "undefined" ? undefined : performance,
+  doc: { wasDiscarded?: unknown } | undefined = typeof document === "undefined" ? undefined : (document as { wasDiscarded?: unknown }),
+): Attrs {
+  const out: Attrs = {};
+  try {
+    const states = perf?.getEntriesByType?.("visibility-state") ?? [];
+    const first = states[0];
+    if (first && (first.name === "visible" || first.name === "hidden")) out["document.visibility_at_load"] = first.name;
+    if (first?.name === "hidden") {
+      const shown = states.find((e) => e.name === "visible");
+      if (shown && Number.isFinite(shown.startTime)) out["document.visible_after_ms"] = Math.round(shown.startTime);
+    }
+    const nav = perf?.getEntriesByType?.("navigation")?.[0];
+    if (nav?.type && /^(?:navigate|reload|back_forward|prerender)$/.test(nav.type)) out["navigation.type"] = nav.type;
+  } catch {
+    // a browser without these entries: nothing said
+  }
+  if (typeof doc?.wasDiscarded === "boolean") out["document.was_discarded"] = doc.wasDiscarded;
+  return out;
+}
+
 /** A response's kept headers as span attributes. */
 export function responseHeaderAttributes(headers: { get(name: string): string | null } | undefined): Attrs {
   const out: Attrs = {};
@@ -97,15 +129,21 @@ const bare = (url: string) => url.replace(/[?#].*$/s, "");
 
 /** The page's latest fetch and XHR resource timings, to look a request span's sizes up by its URL and start.
  *
+ *  Each entry's times are counted from the page's start on a clock that stops while the computer sleeps; the SDK's
+ *  span times are Unix times, corrected after a sleep (`Date.now() - performance.now()`). So each entry is placed in
+ *  Unix time with the origin as it was when the entry came: with `performance.timeOrigin` instead, every request after
+ *  the computer's first sleep missed its entry (#36708).
+ *
  *  The URL is compared without its query: the SDK drops a request's query from `url.full`
  *  (`dataCollection.urlQueryParams: false`) while the browser's entry keeps it, so an exact match finds no request
  *  that had one. For the same reason the SDK finds no entry for such a request either, and leaves its timings out;
  *  `fill` adds them. Two requests to the same path whose starts are within 100 ms of each other may swap entries. */
 export class ResourceSizes {
-  private entries: ResourceEntry[] = [];
+  private entries: { e: ResourceEntry; origin: number }[] = [];
   private observer: PerformanceObserver | null = null;
 
-  constructor(private timeOrigin = typeof performance === "undefined" ? 0 : performance.timeOrigin) {
+  /** `origin`: Unix milliseconds at the page clock's zero, as now (the SDK's correction after a sleep). */
+  constructor(private origin: () => number = () => (typeof performance === "undefined" ? 0 : Date.now() - performance.now())) {
     if (typeof PerformanceObserver === "undefined") return;
     try {
       this.observer = new PerformanceObserver((list) => this.add(list.getEntries() as unknown as ResourceEntry[]));
@@ -116,21 +154,22 @@ export class ResourceSizes {
   }
 
   add(entries: ResourceEntry[]) {
-    for (const e of entries) if (e.initiatorType === "fetch" || e.initiatorType === "xmlhttprequest") this.entries.push(e);
+    const origin = this.origin();
+    for (const e of entries) if (e.initiatorType === "fetch" || e.initiatorType === "xmlhttprequest") this.entries.push({ e, origin });
     if (this.entries.length > KEPT) this.entries.splice(0, this.entries.length - KEPT);
   }
 
   /** The entry of the request to `url` (absolute, its query aside) that started nearest `startMs` (Unix
    *  milliseconds), within 100 ms. */
-  private find(url: string, startMs: number): ResourceEntry | null {
+  private find(url: string, startMs: number): { e: ResourceEntry; origin: number } | null {
     const path = bare(url);
-    let best: ResourceEntry | null = null;
+    let best: { e: ResourceEntry; origin: number } | null = null;
     let gap = 100;
-    for (const e of this.entries) {
-      if (bare(e.name) !== path) continue;
-      const d = Math.abs(this.timeOrigin + (e.fetchStart || e.startTime) - startMs);
+    for (const kept of this.entries) {
+      if (bare(kept.e.name) !== path) continue;
+      const d = Math.abs(kept.origin + (kept.e.fetchStart || kept.e.startTime) - startMs);
       if (d <= gap) {
-        best = e;
+        best = kept;
         gap = d;
       }
     }
@@ -150,13 +189,13 @@ export class ResourceSizes {
   /** An entry's timings as the SDK puts them on a request span whose entry it found: each moment in Unix seconds
    *  (a moment the browser withholds stays 0), the time to first byte in seconds from the page's start, and the
    *  protocol. */
-  private timings(e: ResourceEntry): Attrs {
+  private timings(e: ResourceEntry, origin: number): Attrs {
     const out: Attrs = {};
     const proto = protocol(e.nextHopProtocol);
     if (proto) [out["network.protocol.name"], out["network.protocol.version"]] = proto;
     for (const [key, attr] of TIMINGS) {
       const v = e[key];
-      if (typeof v === "number" && Number.isFinite(v)) out[`http.request.${attr}`] = v ? (this.timeOrigin + v) / 1000 : 0;
+      if (typeof v === "number" && Number.isFinite(v)) out[`http.request.${attr}`] = v ? (origin + v) / 1000 : 0;
     }
     if (count(e.responseStart)) out["http.request.time_to_first_byte"] = e.responseStart / 1000;
     return out;
@@ -174,12 +213,12 @@ export class ResourceSizes {
       return;
     }
     const sdkTimed = typeof attrs["http.request.fetch_start"] === "number";
-    const e = this.find(abs, (sdkTimed ? (attrs["http.request.fetch_start"] as number) : startSeconds) * 1000);
-    if (!e) return;
-    const found = this.sizes(e);
+    const kept = this.find(abs, (sdkTimed ? (attrs["http.request.fetch_start"] as number) : startSeconds) * 1000);
+    if (!kept) return;
+    const found = this.sizes(kept.e);
     // Content-Length, where there was one, is the same as the encoded body; it stays as the SDK put it
     if ("http.response.body.size" in attrs) delete found["http.response.body.size"];
-    Object.assign(attrs, sdkTimed ? {} : this.timings(e), found);
+    Object.assign(attrs, sdkTimed ? {} : this.timings(kept.e, kept.origin), found);
   }
 
   stop() {

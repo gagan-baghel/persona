@@ -13,6 +13,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/memorycontrols/provenance"
 	"github.com/nwverse/persona/server/internal/assistant/memoryquality"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
+	"github.com/nwverse/persona/server/internal/assistant/spaceborrow"
+	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -45,12 +47,30 @@ type Binding struct {
 	main     string
 	dreaming bool
 	confirm  func(context.Context) string
+	// supervision is the root's shared supervised directory, constructed with the same restricted-origin
+	// closure used by every other supervisor path. The component reads active seats through it so the safety
+	// filtering is reused, not re-implemented.
+	supervision    supervisionstore.Directory
+	hasSupervision bool
+	// leaderMachine resolves a seat whose projection machine_id is empty through the root's authoritative
+	// conversation-machine lookup (the same directionMachine chain the root mapping used before sinking).
+	leaderMachine func(context.Context, string) string
 }
 
 // NewBinding is the binding of settings that name machine and main, with memory dreaming on or off; confirm
 // works out the computer confirmed to hold main by the same settings ("" for none).
 func NewBinding(machine, main string, dreaming bool, confirm func(context.Context) string) Binding {
 	return Binding{machine: machine, main: main, dreaming: dreaming, confirm: confirm}
+}
+
+// WithLeaderSources attaches the shared supervised directory used by the opt-in leader pass and the root's
+// authoritative machine lookup for seats whose projection omits machine_id. The pass itself reads the switch from
+// the component store; attaching sources never enables anything.
+func (b Binding) WithLeaderSources(dir supervisionstore.Directory, resolveMachine func(context.Context, string) string) Binding {
+	b.supervision = dir
+	b.hasSupervision = true
+	b.leaderMachine = resolveMachine
+	return b
 }
 
 // mainMachine is the computer confirmed to hold the main conversation; "" when none is.
@@ -87,6 +107,17 @@ func (c *Component) memoryDreamTick(ctx context.Context) {
 		defer styleCancel()
 		c.memoryDreamStyle(styleRun)
 	}
+}
+
+// recoveryResumeOnly decides whether a recovered preference intent may only resume an existing node receipt. The
+// binding-main drift check applies to the main-chat scope only: a leader run's progress session is intentionally not
+// b.main, and treating that as drift forced every recovered leader write into resume_only, which could cancel the
+// prepared update when no receipt existed.
+func recoveryResumeOnly(agedOut, mainDrift, cannotCommit, busy, leaderScope bool) bool {
+	if agedOut || cannotCommit || busy {
+		return true
+	}
+	return mainDrift && !leaderScope
 }
 
 func (c *Component) memoryDreamCanCommit(ctx context.Context, b Binding, machine string) bool {
@@ -134,6 +165,204 @@ func (c *Component) memoryDream(ctx context.Context) {
 		return
 	}
 	preferencesWithEvidenceGate(st, dreamHost{c, b}).Run(ctx, machine, b.main, cwd, c.host.ManagerID())
+	// The leader source is opt-in via the component store key and only runs when the root attached the shared
+	// supervised directory. The switch is read here so no root Settings field is needed.
+	if leadersEnabled(ctx, st) && b.hasSupervision {
+		c.memoryDreamLeaders(ctx, b, machine, cwd, st)
+	}
+}
+
+// maxLeaderDreamPasses bounds one tick's leader passes so a large fleet cannot exceed the tick budget or spend an
+// unbounded model budget. Leaders keep their own daily watermark and are revisited on later ticks.
+const maxLeaderDreamPasses = 2
+
+// memoryDreamLeaders distills explicit corrections from idle direction-leader conversations. Only leaders hosted on
+// the assistant's confirmed machine are processed here: the consolidated note stays the assistant's own dreaming.md
+// (same machine and cwd as the main pass), while each leader transcript is read through its own session and watermark.
+// Runs are serial because the run journal holds a single active operation.
+//
+// The per-tick cap counts only leaders that are actually due (daily watermark elapsed) and have new user text. Skipped
+// seats never consume the cap, so two already-caught-up leaders cannot starve later seats. Space rows (Health and any
+// other space) and rows whose space/eligibility cannot be read are excluded fail closed, matching the main pass.
+func (c *Component) memoryDreamLeaders(ctx context.Context, b Binding, machine, cwd string, st Store) {
+	targets := leaderTargets(ctx, b.supervision, b)
+	// Resolve reachability through the Host's device lookup; cwd for the sink is the assistant cwd already used
+	// by the main pass, so leader candidates only need the machine/online facts here.
+	for i := range targets {
+		if dev, ok := c.host.Device(ctx, targets[i].machine); ok {
+			targets[i].online = dev.Online || dev.Reachable
+		}
+	}
+	dh := dreamHost{c, b}
+	busy := func(session string) bool { return c.host.SessionBusy(ctx, machine, session) }
+	now := time.Now().UTC()
+	eligible := make([]dreamLeaderTarget, 0, len(targets))
+	for _, leader := range targets {
+		if ctx.Err() != nil {
+			return
+		}
+		if !dreamLeaderBasicEligible(leader, b.main, machine, c.host.SameMachine, busy) {
+			continue
+		}
+		// Validate the live session row before reading its transcript: a space conversation (Health included) must
+		// never flow into the shared regular dreaming note, and an unknown row fails closed.
+		row, ok := c.host.Session(ctx, leader.machine, leader.session)
+		if !c.leaderSpaceEligible(ctx, row, ok) {
+			continue
+		}
+		eligible = append(eligible, leader)
+	}
+	// The cap counts only seats that actually have a pass-worthy input. The probe reads the watermark and transcript;
+	// a false result (not due / no new text / read error) skips the seat without consuming the cap, so two idle
+	// head-of-list leaders cannot starve later seats.
+	passes := pickLeaderPasses(eligible, maxLeaderDreamPasses, func(leader dreamLeaderTarget) bool {
+		return c.leaderHasNewInput(ctx, dh, st, leader, now)
+	})
+	for _, leader := range passes {
+		if ctx.Err() != nil {
+			return
+		}
+		p := preferencesWithEvidenceGate(st, dh).
+			WithProgressKey(LeaderProgressKey(leader.session)).
+			WithScope(progressScopeLeader)
+		p.Run(ctx, machine, leader.session, cwd, c.host.ManagerID())
+	}
+}
+
+// leaderSpaceEligible is the fail-closed space gate for a leader seat. It requires a live row whose subdirectory-aware
+// working space is empty (Health and every other space, including a space subdirectory, excluded), and then asks the
+// authoritative ConversationRowSpace resolution to positively confirm the regular space as known and empty. The second
+// check closes the unresolved logical-placeholder case: fleetSessionRow can return ok=true with empty Space/Cwd when
+// LogicalRowSpace cannot establish the segment's space, where runSpace alone would admit an unresolved possibly-private
+// leader into the shared regular note. This mirrors the known-and-empty predicate filterMemoryDreamSources applies.
+func (c *Component) leaderSpaceEligible(ctx context.Context, row proto.Session, ok bool) bool {
+	if !ok || runSpace(row) != "" {
+		return false
+	}
+	space, known := c.host.ConversationRowSpace(ctx, row)
+	return leaderSpaceAllowed(row, true, space, known)
+}
+
+// leaderSpaceAllowed is the pure predicate behind leaderSpaceEligible. The row-level runSpace check and the
+// authoritative resolution must both name the regular space; an unknown authoritative space fails closed.
+func leaderSpaceAllowed(row proto.Session, rowOK bool, authoritativeSpace string, spaceKnown bool) bool {
+	return rowOK && runSpace(row) == "" && spaceKnown && authoritativeSpace == ""
+}
+
+// pickLeaderPasses walks targets in stable order and returns at most limit targets for which probe is true. Probe
+// rejections do not consume the limit: the per-tick cap applies to actual passes, not to the first cheaply eligible
+// seats.
+func pickLeaderPasses(targets []dreamLeaderTarget, limit int, probe func(dreamLeaderTarget) bool) []dreamLeaderTarget {
+	out := make([]dreamLeaderTarget, 0, min(limit, len(targets)))
+	for _, target := range targets {
+		if len(out) >= limit {
+			break
+		}
+		if probe(target) {
+			out = append(out, target)
+		}
+	}
+	return out
+}
+
+// leaderHasNewInput reports whether a leader is due for its daily pass and has new user text beyond its watermark. It
+// performs the same due/scope/input checks Preferences.Run uses, so the cap decision matches the pass that follows.
+func (c *Component) leaderHasNewInput(ctx context.Context, dh dreamHost, st Store, leader dreamLeaderTarget, now time.Time) bool {
+	key := LeaderProgressKey(leader.session)
+	var progress Progress
+	if _, err := st.Setting(ctx, key, &progress); err != nil {
+		c.host.Logf("memory dreaming: read leader progress: %v", err)
+		return false
+	}
+	if !progress.CheckedAt.IsZero() && now.Before(progress.CheckedAt.Add(Interval)) {
+		return false
+	}
+	scanSeq := progress.Seq
+	if progress.Machine != leader.machine || progress.Session != leader.session {
+		scanSeq = 0
+	}
+	page, err := dh.Recent(ctx, leader.machine, leader.session)
+	if err != nil {
+		c.host.Logf("memory dreaming: leader recent: %v", err)
+		return false
+	}
+	// Mirror Preferences.Run's watermark reset exactly: a changed transcript history (compaction / logical
+	// history id) restarts the sequence, otherwise the cap probe could see no delta and skip a seat the real
+	// pass would re-scan.
+	if scanSeq != 0 && page.History != "" && progress.History != "" && progress.History != page.History {
+		scanSeq = 0
+	}
+	batch := collectMessages(spaceborrow.Without(leader.session, page.Items), scanSeq, dh.Message)
+	return len(batch.messages) > 0
+}
+
+// checkpointKeyForRun returns the watermark setting a finished run checkpoints to. The main chat keeps the legacy
+// ProgressKey; a direction-leader run uses that session's own key, so recovery of an interrupted leader run never
+// overwrites the main chat's checkpoint. The persisted Scope decides first; only pre-Scope legacy intents fall back to
+// the session-vs-current-main heuristic.
+func checkpointKeyForRun(run Run, main string) string {
+	if run.Change != nil && run.Change.Progress != nil && recoveryLeaderScope(run.Change.Progress, main) &&
+		run.Change.Progress.Session != "" {
+		return LeaderProgressKey(run.Change.Progress.Session)
+	}
+	return ProgressKey
+}
+
+// recoveryLeaderScope reports whether a recovered progress record belongs to a direction leader for checkpoint-key
+// routing. New intents carry an explicit Scope; legacy intents (Scope empty) keep the session-vs-main heuristic.
+func recoveryLeaderScope(progress *Progress, currentMain string) bool {
+	if progress == nil {
+		return false
+	}
+	switch progress.Scope {
+	case progressScopeLeader:
+		return true
+	case progressScopeMain:
+		return false
+	default:
+		return progress.Session != "" && progress.Session != currentMain
+	}
+}
+
+// explicitLeaderScope is the strict scope signal used to exempt a recovery from the main-chat drift safeguard. Only a
+// record that explicitly says leader qualifies: an explicit main scope and every pre-Scope legacy intent stay under
+// the drift protection. A legacy record whose session differs from the rotated current main is indistinguishable from a
+// rotated-away main run, so failing toward the main safeguard is the privacy-safe choice (at most one upgrade-window
+// leader recovery is canceled and retried on its next daily pass; a stale full write to the shared note is not).
+func explicitLeaderScope(progress *Progress) bool {
+	return progress != nil && progress.Scope == progressScopeLeader
+}
+
+// dreamLeaderBasicEligible applies the cheap seat-level filters: non-empty, not the main chat, hosted on the
+// assistant's confirmed machine, online and not busy. Space/live-row and due/input checks happen separately in the
+// scheduling loop because they need a session read or the watermark store.
+func dreamLeaderBasicEligible(leader dreamLeaderTarget, main, machine string, sameMachine func(string, string) bool, busy func(string) bool) bool {
+	if leader.session == "" || leader.session == main {
+		return false
+	}
+	if leader.machine == "" || !sameMachine(leader.machine, machine) || !leader.online {
+		return false
+	}
+	if busy(leader.session) {
+		return false
+	}
+	return true
+}
+
+// selectDreamLeaders picks at most maxLeaderDreamPasses leaders that may be distilled in one tick using only the cheap
+// seat-level filters. It remains for unit coverage of the filter/cap rule; production scheduling additionally checks
+// live space, due state and new input so skipped seats do not consume the cap.
+func selectDreamLeaders(leaders []dreamLeaderTarget, main, machine string, sameMachine func(string, string) bool, busy func(string) bool) []dreamLeaderTarget {
+	out := make([]dreamLeaderTarget, 0, maxLeaderDreamPasses)
+	for _, leader := range leaders {
+		if len(out) >= maxLeaderDreamPasses {
+			break
+		}
+		if dreamLeaderBasicEligible(leader, main, machine, sameMachine, busy) {
+			out = append(out, leader)
+		}
+	}
+	return out
 }
 
 type dreamHost struct {
@@ -212,7 +441,8 @@ func (c *Component) finishMemoryDreamRun(ctx context.Context, run Run, state mem
 	} else {
 		var checkpoint Checkpoint
 		if state != dreamFailed {
-			checkpoint = PreferenceCheckpoint
+			// A leader run checkpoints to its own per-session watermark; the main chat keeps the legacy key.
+			checkpoint = preferenceCheckpoint(checkpointKeyForRun(run, c.host.Binding(ctx).main))
 		}
 		err = At(c.host.Store()).Finish(ctx, run, state, reason, now, checkpoint)
 	}
@@ -255,8 +485,22 @@ func (c *Component) memoryDreamOutcome(ctx context.Context, run Run) (memoryDrea
 	}
 	b := c.host.Binding(ctx)
 	progress := change.Progress
-	resumeOnly := time.Since(run.StartedAt) >= 5*time.Minute || b.main != progress.Session ||
-		!c.memoryDreamCanCommit(ctx, b, progress.Machine) || c.host.SessionBusy(ctx, progress.Machine, progress.Session)
+	progressMachine, progressSession := "", ""
+	if progress != nil {
+		progressMachine, progressSession = progress.Machine, progress.Session
+	}
+	// Only an explicitly persisted leader scope is exempt from the main-drift safeguard. New intents carry Scope;
+	// pre-Scope intents stay under the drift guard because a rotated-away main is indistinguishable from a legacy
+	// leader by session alone.
+	isLeaderScope := explicitLeaderScope(progress)
+	mainDrift := progress != nil && b.main != progressSession
+	resumeOnly := recoveryResumeOnly(
+		time.Since(run.StartedAt) >= 5*time.Minute,
+		mainDrift,
+		!c.memoryDreamCanCommit(ctx, b, progressMachine),
+		c.host.SessionBusy(ctx, progressMachine, progressSession),
+		isLeaderScope,
+	)
 	pStore, hasProv := provenance.StoreOf(c.host.Store())
 	afterRaw, hasAfterRaw := dreamAfterRaw(change)
 	var state WriteState

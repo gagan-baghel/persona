@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -478,5 +479,99 @@ func TestLiveDictationKeepsAutomaticLanguageDetection(t *testing.T) {
 				t.Fatalf("language fields %q (sent %v), want %q", langs, had, tc.want)
 			}
 		})
+	}
+}
+
+func TestTranscriptionDisconnectCancelsInFlightAndQueuedWork(t *testing.T) {
+	origDelays := retryDelays
+	retryDelays = []time.Duration{0, 0, 0}
+	t.Cleanup(func() {
+		retryDelays = origDelays
+	})
+
+	reqStarted := make(chan struct{})
+	reqCanceled := make(chan struct{})
+	releaseServer := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseServer) }) }
+	var calls atomic.Int32
+
+	sttSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if calls.Add(1) == 1 {
+			close(reqStarted)
+			select {
+			case <-r.Context().Done():
+				close(reqCanceled)
+			case <-releaseServer:
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"text":"late"}`))
+	}))
+	defer func() {
+		release()
+		sttSrv.Close()
+	}()
+
+	pl := newPlugin(settingsForm{
+		STTURL:   sttSrv.URL + "/v1",
+		Advanced: advancedSettings{LiveWindowS: 3},
+	}, "", "en", nil)
+
+	handlerDone := make(chan struct{})
+	baseHandler := pl.Handler()
+	wsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(handlerDone)
+		baseHandler.ServeHTTP(w, r)
+	}))
+	defer wsSrv.Close()
+	wsURL := "ws" + strings.TrimPrefix(wsSrv.URL, "http") + "/transcription/openai/ws"
+	dialCtx, dialCancel := context.WithTimeout(t.Context(), 5*time.Second)
+	conn, _, err := websocket.Dial(dialCtx, wsURL, nil)
+	dialCancel()
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer conn.CloseNow()
+
+	sendFrame(t, conn, wire.TranscriptionFrame{Type: wire.TFStart, Mode: wire.TranscriptionLive})
+	if f := readFrame(t, conn); f.Type != wire.TFReady {
+		t.Fatalf("expected ready, got %+v", f)
+	}
+
+	// 3.5 s of continuous speech queues chunk 1 (3.0 s) immediately and leaves 0.5 s buffered.
+	sendAudio(t, conn, makeTonePCM(3500*time.Millisecond, 2500))
+	select {
+	case <-reqStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first STT request did not start")
+	}
+
+	// TFEnd queues chunk 2 (0.5 s) and workEnd, moving run() onto <-j.workDone.
+	sendFrame(t, conn, wire.TranscriptionFrame{Type: wire.TFEnd})
+	// Drop the client connection while chunk 1 is still in flight and chunk 2 is queued.
+	_ = conn.CloseNow()
+
+	select {
+	case <-reqCanceled:
+	case <-time.After(2 * time.Second):
+		release()
+		t.Fatal("in-flight STT request was not canceled after WebSocket disconnect")
+	}
+	select {
+	case <-handlerDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("transcription handler did not exit after WebSocket disconnect")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("upstream STT calls = %d, want 1 (queued chunk must not run after disconnect)", got)
+	}
+	pl.board.mu.Lock()
+	asrState := pl.board.asr
+	pl.board.mu.Unlock()
+	if asrState != nil {
+		t.Fatalf("disconnect should not record an ASR failure on status board, got %+v", asrState)
 	}
 }

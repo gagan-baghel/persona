@@ -311,6 +311,8 @@ type Meta struct {
 	// A native plan event and the successful update_plan tool receipt can describe the same revision.
 	codexPlanCalls []codexPlanCall
 	codexLastPlan  json.RawMessage
+	// CodexPlanAt includes explicit clears, whose Plan is nil.
+	CodexPlanAt time.Time
 	// codexPending: the ids of backgrounded commands whose terminal record has not been read. A command can finish in
 	// a later turn, so task_started does not clear it; the id leaves when its completed/failed record is read.
 	// codexPendingIDs keeps them oldest first and codexPendingKept (codex.go) bounds them.
@@ -636,7 +638,9 @@ func ParseLine(seq int, line []byte, meta *Meta) []proto.Item {
 			meta.observeActivity(*it)
 		}
 		meta.trackActivity(*it)
-		it.PlanSnapshot = meta.trackPlan(*it)
+		if snapshot := meta.trackPlan(*it); snapshot != nil {
+			it.PlanSnapshot = snapshot
+		}
 		if it.Wake || it.Role == "user" && !it.Queued && it.ToolUseID == "" && (it.Kind == proto.KindText || it.Kind == proto.KindImage) {
 			// A new turn's words start afresh (TurnAnswer): a photo with no caption and a command that runs the model
 			// start one too, though they do not reach ClaudeTurnStarted.

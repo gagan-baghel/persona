@@ -561,7 +561,7 @@ func (s *Service) linkReviewer(ctx context.Context, todoID, mid, sid, cwd, agent
 			s.recordAgentIntroduced(mid, sid)
 		}
 	}
-	s.todos.mu.Unlock()
+	s.todos.unlockMutated()
 	s.todosChanged(ctx)
 	return nil
 }
@@ -1012,33 +1012,14 @@ func (s *Service) cleanAutoReview(ctx context.Context, a AutoReview) {
 
 // reviewerSessions are the reviewers linked to the todos (machine, session): hidden from the session lists, quiet.
 func (s *Service) reviewerSessions() map[[2]string]bool {
-	s.todos.mu.RLock()
-	defer s.todos.mu.RUnlock()
-	return s.reviewerSessionsLocked()
+	rev, keys := s.sessionReviewComp().ReviewerKeys(context.Background())
+	return s.todos.indexCache.Reviewers(s.todos.gen.Load(), rev, keys, s.withTodoIndexSnapshot)
 }
 
 // reviewerSessionsLocked is reviewerSessions with s.todos.mu held.
 func (s *Service) reviewerSessionsLocked() map[[2]string]bool {
-	var out map[[2]string]bool
-	for _, t := range s.todos.todos {
-		for _, a := range t.Agents {
-			if a.Source == sourceReview {
-				if out == nil {
-					out = map[[2]string]bool{}
-				}
-				out[[2]string{a.MachineID, a.SessionID}] = true
-			}
-		}
-	}
-	for _, e := range mustSessionReviews(s) {
-		if e.ReviewerID != "" {
-			if out == nil {
-				out = map[[2]string]bool{}
-			}
-			out[[2]string{e.MachineID, e.ReviewerID}] = true
-		}
-	}
-	return out
+	rev, keys := s.sessionReviewComp().ReviewerKeys(context.Background())
+	return s.todos.indexCache.ReviewersLocked(s.todos.gen.Load(), rev, keys, s.buildTodoIndexSnapshotLocked)
 }
 
 // mustSessionReviews returns the persisted explicit-review records when the store can be read, otherwise none.

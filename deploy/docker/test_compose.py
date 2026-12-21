@@ -229,7 +229,19 @@ esac
 
     def test_reject_invalid_flags(self):
         for args in (("--manager-only", "--with-manager"), ("--manager-stop-timeout", "0"),
-                     ("--drain-timeout", "-1"), ("--drain-timeout", "bad")):
+                     ("--drain-timeout", "-1"), ("--drain-timeout", "bad"),
+                     ("--standby-timeout", "0"), ("--standby-timeout", "-5"),
+                     ("--standby-timeout", "15s"), ("--standby-timeout", "bad"),
+                     ("--stop-timeout", "0"), ("--stop-timeout", "-1"),
+                     ("--stop-timeout", "15s"), ("--stop-timeout", "bad")):
+            log, _ = self.switch(*args, success=False)
+            self.assertFalse(log)
+
+    def test_double_dash_positional_image_and_extra_args(self):
+        log, _ = self.switch("--manager-only", "--", "example:next")
+        self.assertIn("--force-recreate manager image=example:next", log)
+        for args in (("--manager-only", "--image", "example:next", "--", "extra"),
+                     ("--manager-only", "--", "example:next", "extra")):
             log, _ = self.switch(*args, success=False)
             self.assertFalse(log)
 

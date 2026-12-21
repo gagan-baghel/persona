@@ -125,6 +125,11 @@ func DeliveryWaiverPurposeOK(choice string) bool {
 		if slices.Contains(deliveryWaiverActions, label) || strings.HasSuffix(label, " and close") {
 			return true
 		}
+		if target, ok := strings.CutPrefix(label, "deployed to "); ok && strings.ContainsFunc(target, func(r rune) bool {
+			return unicode.IsLetter(r) || unicode.IsDigit(r)
+		}) {
+			return true
+		}
 		if slices.ContainsFunc(deliveryWaiverClosingPhrases, func(phrase string) bool {
 			return strings.HasSuffix(label, phrase)
 		}) {
@@ -179,7 +184,7 @@ var deliveryWaiverNegativeWords = []string{
 
 // deliveryWaiverActions are exact clauses that confirm a delivery action.
 var deliveryWaiverActions = []string{
-	"accept delivery", "confirm delivery", "confirm deployment", "confirmed live", "go live", "change delivery form",
+	"close task", "accept delivery", "confirm delivery", "confirm deployment", "confirmed live", "go live", "change delivery form",
 	"关单", "关闭任务", "任务关闭", "同意关单", "确认关单", "可以关单", // i18n-ignore: literal decision data
 	"确认交付", "接受交付", "可以上线", "已部署", "确认部署", "已经上线", // i18n-ignore: literal decision data
 }

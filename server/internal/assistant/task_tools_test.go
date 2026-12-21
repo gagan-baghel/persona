@@ -172,6 +172,8 @@ func TestCoreTaskMCPListMatchesTaskPages(t *testing.T) {
 		} {
 			if got := call(tc.args); !got.IsError || !strings.Contains(got.Content[0].Text, tc.code) {
 				t.Errorf("task_list %s: %+v, want %s", tc.args, got, tc.code)
+			} else if tc.code == "invalid_task_filter" && !strings.Contains(got.Content[0].Text, "active, needs_you, closed or all") {
+				t.Errorf("missing filter values: %s", got.Content[0].Text)
 			}
 		}
 	})

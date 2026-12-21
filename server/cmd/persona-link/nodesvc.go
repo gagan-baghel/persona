@@ -177,6 +177,9 @@ func nodeInstall(e *env, from string, fromAny ...bool) error {
 		}
 		for _, step := range [][]string{{"daemon-reload"}, {"enable", "--now", e.residentUnitName()}} {
 			if out, err := e.systemctl(step...); err != nil {
+				if step[0] == "enable" {
+					_, _ = e.systemctl("disable", "--now", e.residentUnitName())
+				}
 				_ = os.Remove(file)
 				_, _ = e.systemctl("daemon-reload")
 				return link.NewTextError("link-cli.systemctl_step_failed", nil, i18n.Args{"step": strings.Join(step, " "), "error": orErr(out, err)})

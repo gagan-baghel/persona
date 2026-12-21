@@ -503,6 +503,8 @@ func TestRPCFailureLocalePreservesOutcomeAndDiagnostics(t *testing.T) {
 		{"not loaded", &rpc.Error{Code: proto.CodeNotLoaded, Message: "the runtime's own words"}, "rpc-errors.not_loaded"},
 		// an Antigravity send refused because agy could not reach Google to load the Persona tools (#31745)
 		{"agy google unreachable", &rpc.Error{Code: proto.CodeAgyMCPUnavailable, Message: "the runtime's own words", Data: json.RawMessage(`{"delivered":"none","retryable":true,"reason":"google_unreachable"}`)}, "rpc-errors.agy_google_unreachable"},
+		// a model or thinking effort change refused while Antigravity replies (#37054)
+		{"agy turn running", &rpc.Error{Code: "busy", Message: "Antigravity session is busy", Data: json.RawMessage(`{"delivered":"none","retryable":true,"reason":"agy_turn_running"}`)}, "assistant-conversation_segments.agy_turn_running"},
 		{"agy mcp unavailable", &rpc.Error{Code: proto.CodeAgyMCPUnavailable, Message: "Antigravity could not load Persona tools. Try again.", Data: json.RawMessage(`{"delivered":"none","retryable":true,"reason":"receipt_unavailable"}`)}, "rpc-errors.agy_mcp_unavailable"},
 		// an owner's message to an Agent with older ones held for it (devices held.go, #10661)
 		{"held ahead", &rpc.Error{Code: "held_ahead", Message: "the manager's own words", Data: json.RawMessage(`{"delivered":"none"}`)}, "rpc-errors.held_ahead"},

@@ -21,7 +21,7 @@ func HasPendingInput(row *proto.Session) bool {
 // DeliveryState overlays active logical input on the state derived from the runtime.
 func DeliveryState(row *proto.Session) string {
 	switch row.State {
-	case "":
+	case "", proto.StateOffline:
 		if row.Status != proto.StatusInterrupted {
 			return row.State
 		}

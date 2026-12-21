@@ -85,10 +85,10 @@ type fleetBook struct {
 	screenProbes   screencard.Probes
 	// screenDetached: screen card id -> the card its node's connection ended while it was open (fleet_ix_screen.go
 	// screenBackLocked): read again off the same dialog once the node is back, it is that card, not a new question.
-	screenDetached map[string]screenGone
+	screenDetached map[string]screencard.Gone
 	// screenHandedBack: screen card id -> the card handed back to the computer (fleet_ix_screen.go screenHandedBackLocked):
 	// the same dialog still on screen gets no new card until the agent moves on (#4867).
-	screenHandedBack map[string]screenGone
+	screenHandedBack map[string]screencard.Gone
 	// handoffBy: hand-off card id -> the approval that claimed it, with the device the hub vouched for (secret_handoff.go:
 	// only such an approval counts).
 	handoffBy map[string]handoffClaim

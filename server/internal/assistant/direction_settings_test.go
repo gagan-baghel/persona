@@ -56,7 +56,7 @@ func TestDirectionPromptSettingReadAndMainOnly(t *testing.T) {
 	}
 }
 
-func runDirectionSettingCard(t *testing.T, s *Service, machine, session, args string, allow bool, beforeAnswer func(proto.Interaction)) directionSettingCall {
+func runDirectionSettingCard(t *testing.T, s *Service, machine, session, args string, allow bool, beforeAnswer func(proto.Interaction), want ...string) directionSettingCall {
 	t.Helper()
 	done := make(chan directionSettingCall, 1)
 	go func() { done <- callDirectionSettingOn(s, machine, session, args) }()
@@ -67,7 +67,7 @@ func runDirectionSettingCard(t *testing.T, s *Service, machine, session, args st
 	if beforeAnswer != nil {
 		beforeAnswer(card)
 	}
-	answerDirectionSettingCard(t, s, card.ID, allow)
+	answerDirectionSettingCard(t, s, card.ID, allow, want...)
 	return waitDirectionSetting(t, done)
 }
 
@@ -128,6 +128,10 @@ func TestDirectionPromptSettingLeadSelfEditAndBoundaries(t *testing.T) {
 	}
 	if directionSettingNotes(s) != after || s.directionOf("conv_other").Notes != otherBefore {
 		t.Fatalf("refused edits mutated notes: lead=%q other=%q", directionSettingNotes(s), s.directionOf("conv_other").Notes)
+	}
+	got = runDirectionSettingCard(t, s, "server", "conv_lead", batchEdit, true, nil)
+	if got.isErr || directionSettingNotes(s) != "# Rules\n\nVerify on phone, web, and watch." || !s.taskLessons(t.Context()) {
+		t.Fatalf("approved batch lead self-edit = %+v, notes=%q", got, directionSettingNotes(s))
 	}
 	// Main routed on a non-default host keeps scope for direction prompts and standing authorizations; the new default host is rejected.
 	setSettings(t, s, func(v *Settings) { v.MachineID, v.MainMachineID = "other", "server" })
@@ -341,7 +345,7 @@ func TestDirectionPromptSettingDenialAndStaleCardChangeNothing(t *testing.T) {
 			if _, _, err := s.setDirectionNotes(context.Background(), "conv_lead", "newer app edit", nil); err != nil {
 				t.Fatal(err)
 			}
-		})
+		}, "approval_stale")
 		if got.isErr || !strings.Contains(got.text, "fresh approval") || directionSettingNotes(s) != "newer app edit" {
 			t.Fatalf("stale approval = %+v, notes=%q", got, directionSettingNotes(s))
 		}

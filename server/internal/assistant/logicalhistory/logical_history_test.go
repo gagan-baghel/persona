@@ -45,6 +45,60 @@ func (s inputStore) LogicalConversation(context.Context, string, string) (*db.Lo
 	return s.conv, nil
 }
 
+type conversationReadHost struct{ fakeHost }
+
+func (conversationReadHost) LogicalConversation(ctx context.Context, st ports.LogicalConversationStore, machine, session string) (*db.LogicalConversation, error) {
+	if machine != "origin" || session != "logical" {
+		return nil, errors.New("unexpected logical conversation")
+	}
+	return st.LogicalConversation(ctx, machine, session)
+}
+
+func TestReadConversationSegments(t *testing.T) {
+	base := platformtest.NewBase(t)
+	s := New(conversationReadHost{fakeHost{base}}, nil)
+	c := proto.Session{MachineID: "origin", SessionID: "logical", Agent: "codex"}
+	base.HandleCalls(func(_ context.Context, machine, method string, params any) (any, error) {
+		p := params.(map[string]any)
+		if machine != c.MachineID || method != assistantwire.DeviceSessionItems || p["session_id"] != c.SessionID || p["turns"] != 2 || p["lazy_images"] != true {
+			t.Fatalf("transcript request: %s %s %v", machine, method, p)
+		}
+		return json.RawMessage(`{"items":[{"text":"answer"}]}`), nil
+	})
+	store := &struct {
+		*platformtest.MemStore
+		ports.LogicalConversationStore
+	}{base.MemStore(), unreadStore{}}
+	base.SetStore(store)
+	read := func(include bool, want string) {
+		t.Helper()
+		items, got, err := s.ReadConversation(t.Context(), c, 0, include)
+		if err != nil || len(items) != 1 || items[0].Text != "answer" || got != want {
+			t.Fatalf("items=%v segments=%q err=%v, want %q", items, got, err, want)
+		}
+	}
+	read(false, "")
+	if _, got, err := s.ReadConversation(t.Context(), c, 0, true); !errors.Is(err, errStoreRead) || got != "" {
+		t.Fatalf("store error replaced with a synthetic segment: %q, %v", got, err)
+	}
+	store.LogicalConversationStore = inputStore{}
+	read(true, "\n\n"+`{"segments":[{"ordinal":1,"state":"active","machine_id":"origin","session_id":"logical","engine":"codex"}]}`)
+
+	conv := &db.LogicalConversation{Epoch: 7, Segments: []logwire.Segment{
+		{Ordinal: 2, State: "active", MachineID: "other", SessionID: "next", Engine: "codex", Launcher: "work", Model: "large"},
+		{Ordinal: 1, State: "retired", MachineID: "origin", SessionID: "first", Engine: "claude", SourceHistory: "private"},
+	}}
+	store.LogicalConversationStore = inputStore{conv: conv}
+	const segments = `"segments":[{"ordinal":1,"state":"retired","machine_id":"origin","session_id":"first","engine":"claude"},` +
+		`{"ordinal":2,"state":"active","machine_id":"other","session_id":"next","engine":"codex","launcher":"work","model":"large"}]}`
+	read(true, "\n\n"+`{"epoch":7,`+segments)
+	conv.ClearFloorOrdinal = 2
+	read(true, "\n\n"+`{"epoch":7,"clear_floor_ordinal":2,`+segments)
+	if conv.Segments[0].Ordinal != 2 {
+		t.Fatal("read reordered the store's segments")
+	}
+}
+
 type frozenInputHost struct {
 	fakeHost
 	t *testing.T
@@ -410,17 +464,18 @@ func TestProjectSessionsCompletenessCrossMachineAndAlias(t *testing.T) {
 		}},
 	}}
 	// Cross-machine active segment on an incomplete physical machine marks logical projection incomplete.
-	if _, known, complete, source := ld.projectSessions(nil, "mac-canon", rows, nil); !known || complete || !source {
+	segments := make(SegmentGenerations)
+	if _, known, complete, source := ld.projectSessions(nil, "mac-canon", rows, nil, segments); !known || complete || !source || len(segments) != 0 {
 		t.Fatalf("cross-machine incomplete segment: known=%v complete=%v, want true, false", known, complete)
 	}
 	devs.rows["mac-canon"][0].Status = proto.StatusWorking
-	if list, known, complete, source := ld.projectSessions(nil, "mac-canon", rows, nil); !known || complete || !source || len(list) == 0 || list[0].Status != proto.StatusWorking {
+	if list, known, complete, source := ld.projectSessions(nil, "mac-canon", rows, nil, nil); !known || complete || !source || len(list) == 0 || list[0].Status != proto.StatusWorking {
 		t.Fatal("a remote segment suppressed a local change or allowed pruning")
 	}
 	// Alias machine inherits completeness from its canonical machine.
 	devs.complete["box-remote"] = true
 	devs.complete["mac-canon"] = false
-	if _, known, complete, source := ld.projectSessions(nil, "mac-alias", nil, nil); !known || complete || source {
+	if _, known, complete, source := ld.projectSessions(nil, "mac-alias", nil, nil, nil); !known || complete || source {
 		t.Fatalf("alias of incomplete canonical machine: known=%v complete=%v, want true, false", known, complete)
 	}
 	// Losing the root while a different segment remains online does not
@@ -430,12 +485,19 @@ func TestProjectSessionsCompletenessCrossMachineAndAlias(t *testing.T) {
 	if PublicationGeneration(ld, "mac-canon") != root || PublicationGeneration(ld, "mac-alias") != root {
 		t.Fatal("a live segment replaced the physical source of the root list")
 	}
-	if _, known, complete, source := ld.projectSessions(nil, "mac-canon", rows, nil); !known || complete || source {
+	if _, known, complete, source := ld.projectSessions(nil, "mac-canon", rows, nil, segments); !known || complete || source {
 		t.Fatal("offline root adopted the active segment's list completeness")
+	}
+	if len(segments) != 1 || segments["box-remote"] != devs.generations["box-remote"] || !segments.Current(ld) {
+		t.Fatal("lost a live segment when the root was unavailable")
+	}
+	devs.generations["box-remote"] = new(byte)
+	if segments.Current(ld) {
+		t.Fatal("a reconnect spanning decoration kept the old evidence")
 	}
 	// When all contributing machines are complete, projection reports complete=true.
 	devs.complete["mac-canon"] = true
-	if _, known, complete, source := ld.projectSessions(nil, "mac-canon", rows, nil); !known || !complete || !source {
+	if _, known, complete, source := ld.projectSessions(nil, "mac-canon", rows, nil, nil); !known || !complete || !source {
 		t.Fatalf("all complete machines: known=%v complete=%v, want true, true", known, complete)
 	}
 }

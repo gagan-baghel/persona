@@ -1123,3 +1123,69 @@ func TestAdmissionLimitMachineScopeAndAliasDeduplication(t *testing.T) {
 		})
 	}
 }
+
+// Two pools on the same launcher count only their own sessions: one another pool started never fills this pool's cap,
+// one no pool started still counts, and a release that names its session makes it the reserving pool's.
+func TestCountPoolActiveTasksLeavesOutAnotherPoolsSessions(t *testing.T) {
+	h := newFakeHost(t)
+	svc := New(h)
+	ctx := context.Background()
+	for id, capVal := range map[string]int{"deploy": 1, "general": 2} {
+		if _, err := svc.saveExecutionPool(ctx, proto.ExecutionPoolConfig{
+			ID:                 proto.ExecutionPoolID(id),
+			Kind:               proto.ExecutionPoolNode,
+			MemberMode:         proto.PoolMembersExplicit,
+			Machines:           []string{"m1"},
+			Spec:               proto.ExecutionSpec{Runtime: "claude", Channel: "native:claude"},
+			MaxConcurrentTasks: capVal,
+			Aliases:            []string{id + "-alias"},
+		}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, ok := svc.PoolID(ctx, "deploy-alias"); !ok || got != "deploy" {
+		t.Fatalf("PoolID(deploy-alias) = %q, %v", got, ok)
+	}
+	if _, ok := svc.PoolID(ctx, "missing"); ok {
+		t.Fatal("PoolID found a pool that does not exist")
+	}
+
+	// An HTTP start through general names its session when it releases the reservation.
+	raw, _ := json.Marshal(assistantwire.ExecutionPoolResolveParams{Request: proto.ExecutionPoolResolveRequest{Pool: "general"}, Lang: "en"})
+	out, err := svc.HandleBus(ctx, assistantwire.MethodExecutionPoolReserve, func(v any) error { return json.Unmarshal(raw, v) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := out.(assistantwire.ExecutionPoolReserveResult)
+	relRaw, _ := json.Marshal(assistantwire.ExecutionPoolReleaseParams{ReservationID: rr.ReservationID, MachineID: "m1", SessionID: "s-general"})
+	if _, err := svc.HandleBus(ctx, assistantwire.MethodExecutionPoolRelease, func(v any) error { return json.Unmarshal(relRaw, v) }); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.PoolOwner(ctx)("m1", "s-general"); got != "general" {
+		t.Fatalf("released session owner = %q, want general", got)
+	}
+
+	h.sessions["m1"] = []proto.Session{{SessionID: "s-general", State: proto.StateWorking, Launcher: "claude", Agent: "claude"}}
+	deploy, _ := svc.lookupEffectivePool(ctx, "deploy")
+	general, _ := svc.lookupEffectivePool(ctx, "general")
+	if got := svc.countPoolActiveTasks(ctx, deploy.config); got != 0 {
+		t.Fatalf("deploy counted general's session: %d, want 0", got)
+	}
+	if got := svc.countPoolActiveTasks(ctx, general.config); got != 1 {
+		t.Fatalf("general active = %d, want 1", got)
+	}
+	reserved, id, err := svc.reserveExecutionPool(ctx, proto.ExecutionPoolResolveRequest{Pool: "deploy"}, i18n.En)
+	if err != nil || reserved.Saturated || id == "" {
+		t.Fatalf("deploy reserve refused while only general runs: %+v id=%q err=%v", reserved, id, err)
+	}
+	svc.releaseExecutionPoolSlot(id)
+
+	// A session no pool started still counts against both, as before.
+	h.sessions["m1"] = append(h.sessions["m1"], proto.Session{SessionID: "s-plain", State: proto.StateWorking, Launcher: "claude", Agent: "claude"})
+	if got := svc.countPoolActiveTasks(ctx, deploy.config); got != 1 {
+		t.Fatalf("deploy active with an unowned session = %d, want 1", got)
+	}
+	if got := svc.countPoolActiveTasks(ctx, general.config); got != 2 {
+		t.Fatalf("general active = %d, want 2", got)
+	}
+}

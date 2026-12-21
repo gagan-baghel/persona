@@ -71,6 +71,20 @@ func decodePayload(ev *Event, raw json.RawMessage) error {
 			return err
 		}
 		ev.UsageRecord = &u
+	case TypeHistoryMutation:
+		var hm HistoryMutation
+		if err := json.Unmarshal(raw, &hm); err != nil {
+			return err
+		}
+		for i := range hm.DisplayCompletions {
+			if hm.DisplayCompletions[i].TurnID == "" {
+				hm.DisplayCompletions[i].TurnID = hm.TurnID
+			}
+			if hm.DisplayCompletions[i].Item != nil {
+				hydrateItem(hm.DisplayCompletions[i].Item)
+			}
+		}
+		ev.HistoryMutation = &hm
 	case TypeResponseItem:
 		var it Item
 		if err := json.Unmarshal(raw, &it); err != nil {

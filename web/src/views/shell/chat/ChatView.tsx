@@ -3189,8 +3189,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const quiet = useMemo(() => {
     const through = detached && Date.parse(displayItems.at(-1)?.ts ?? "");
     const scoped = holdUnanchoredFeed ? NO_FEED : through === false ? displayFeed : Number.isFinite(through) ? displayFeed.filter((item) => Date.parse(item.at) <= through) : NO_FEED;
-    return splitBackgroundActivity(allLines, scoped, historyFrom);
-  }, [allLines, displayFeed, historyFrom, detached, displayItems, holdUnanchoredFeed]);
+    return splitBackgroundActivity(allLines, scoped, historyFrom, { plans: assistantPlans, todos: assistantTodos });
+  }, [allLines, displayFeed, historyFrom, detached, displayItems, holdUnanchoredFeed, assistantPlans, assistantTodos]);
   const detachedActivityNow = useRef(quiet.activity);
   detachedActivityNow.current = inlineBackgroundFold
     ? quiet.activity.filter((entry) => entry.line.foldCategory === undefined)
@@ -4209,9 +4209,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const newestPlan = useMemo(() => latestPlan(segs), [segs]);
   const sessionPlan = session?.plan;
   const planActive = Boolean(working || lastLive);
+  const pendingOwner = outgoing > 0;
   const plan = useMemo(
-    () => withSessionPlan(newestPlan, sessionPlan, { segs, hasMore: tr.hasMore, working: planActive }),
-    [newestPlan, sessionPlan, segs, tr.hasMore, planActive],
+    () => withSessionPlan(newestPlan, sessionPlan, { segs, hasMore: tr.hasMore, working: planActive, pendingOwner }),
+    [newestPlan, sessionPlan, segs, tr.hasMore, planActive, pendingOwner],
   );
   const planOut = usePlanOutOfView(scroller, plan?.id);
   // the same plan as its last exchange's header chip (SegmentView `plan`): unless a later message of the user's started

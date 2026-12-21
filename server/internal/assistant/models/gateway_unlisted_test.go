@@ -109,6 +109,28 @@ func TestFallbackLauncherSkipsUnlistedDefault(t *testing.T) {
 			t.Fatalf("explicit model changed to %+v", params)
 		}
 	})
+
+	t.Run("checks a pinned target model with an inherited override", func(t *testing.T) {
+		s := newService(t, []string{"other"}, []string{"backup-current"})
+		stored := s.StoredLaunchers(context.Background())
+		for i := range stored {
+			if stored[i].Name == "auto-code" {
+				stored[i].Fallbacks[0].Model = "primary-old"
+			}
+		}
+		putLaunchers(t, s, stored...)
+		binding := assistantwire.ModelBinding{Provider: "launcher.auto-code", Model: "forced-model"}
+		if err := s.SaveModelRecord(context.Background(), "assistant", 0, binding); err != nil {
+			t.Fatal(err)
+		}
+		params := map[string]any{"machine_id": "server"}
+		if err := s.ApplyModel(context.Background(), "assistant", params); err != nil {
+			t.Fatal(err)
+		}
+		if params["launcher"] != "backup-cli" || params["model"] != "backup-current" {
+			t.Fatalf("fallback with a retired pinned target = %+v, want backup-cli / backup-current", params)
+		}
+	})
 }
 
 func TestTierCandidatesSkipUnlistedModels(t *testing.T) {
@@ -195,6 +217,27 @@ func TestTierCandidatesSkipUnlistedModels(t *testing.T) {
 			t.Fatalf("all unlisted candidates: %v", err)
 		}
 	})
+}
+
+func TestTierCandidateFamilyPassesGatewayCatalogCheck(t *testing.T) {
+	s, f, _ := modelService(t)
+	f.launcherList = []proto.Launcher{{Name: "codex", Agent: "codex", Model: "gpt-current"}}
+	f.answerNode(assistantwire.DeviceLaunchersModels, func(string, json.RawMessage) (any, error) {
+		return proto.LauncherModels{Agent: "codex", Models: []proto.AgentModel{{ID: "gpt-current", Default: true}}}, nil
+	})
+	putLaunchers(t, s, StoredLauncher{ManagedLauncher: proto.ManagedLauncher{
+		Name: "codex", Agent: "codex", Model: "gpt-current",
+	}, GatewayCatalog: gatewayCatalogForTest("gpt-current")})
+	profile := &ModelProfile{ID: "aliases", Tiers: map[string]ModelTier{
+		"core": {Launcher: "codex", Model: "gpt"},
+	}}
+	pick, err := s.PickTierCandidate(context.Background(), "core", TierFacts{Machine: "server", Profile: profile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := pick.Tier.First(); got.Launcher != "codex" {
+		t.Fatalf("selected candidate = %+v, want codex", got)
+	}
 }
 
 func TestResolvedDefaultWarnsWhenGatewayUnlistsIt(t *testing.T) {

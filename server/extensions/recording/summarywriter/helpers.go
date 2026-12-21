@@ -3,6 +3,7 @@ package summarywriter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sort"
 	"time"
 
@@ -250,60 +251,11 @@ func (s *Service) mergeMinutes(
 		return minutesalgo.Answer{}, nil, err
 	}
 	// Zero citations in the merge means unusable.
-	if at, _ := timesOf(mergedRead).cited(merged); len(at) == 0 {
+	if at, _ := minutesalgo.TimesOf(mergedRead).Cited(merged); len(at) == 0 {
 		return minutesalgo.Answer{}, nil, minutesalgo.ErrMinutesUnusable
 	}
 	merged, mergedRead, _ = minutesalgo.CoverParts(merged, mergedRead, algoParts(collected))
 	return merged, mergedRead, nil
-}
-
-// timesOf/cited is a small citation checker over lines and an answer.
-type citationIndex struct{ lines map[int]minutesalgo.Line }
-
-func timesOf(lines []minutesalgo.Line) citationIndex {
-	idx := citationIndex{lines: map[int]minutesalgo.Line{}}
-	for _, l := range lines {
-		idx.lines[l.N] = l
-	}
-	return idx
-}
-
-func (c citationIndex) cited(a minutesalgo.Answer) (map[int]bool, error) {
-	out := map[int]bool{}
-	check := func(line, photo, art int) {
-		if line > 0 {
-			if _, ok := c.lines[line]; ok {
-				out[line] = true
-			}
-		}
-		if photo > 0 {
-			for _, l := range c.lines {
-				if l.Photo == photo {
-					out[photo] = true
-				}
-			}
-		}
-		if art > 0 {
-			for _, l := range c.lines {
-				if l.Artifact == art {
-					out[art] = true
-				}
-			}
-		}
-	}
-	for _, p := range a.Points {
-		check(p.Line, p.Photo, p.Artifact)
-	}
-	for _, d := range a.Decisions {
-		check(d.Line, d.Photo, d.Artifact)
-	}
-	for _, ac := range a.Actions {
-		check(ac.Line, ac.Photo, ac.Artifact)
-	}
-	for _, o := range a.Open {
-		check(o.Line, o.Photo, o.Artifact)
-	}
-	return out, nil
 }
 
 func mergePartToPrompt(p minutesalgo.MergePart) swprompt.MinutesPart {
@@ -365,6 +317,17 @@ func mergePartsToAlgo(parts []swprompt.MinutesPart) []minutesalgo.NotedPart {
 		for _, n := range p.Open {
 			add(n)
 		}
+		for _, d := range p.Debates {
+			nd := minutesalgo.NotedDebate{OutcomeLine: d.OutcomeLine}
+			for _, pos := range d.Positions {
+				npos := minutesalgo.NotedPosition{Line: pos.Line}
+				for _, al := range pos.Also {
+					npos.Also = append(npos.Also, minutesalgo.NotedAlso{Line: al.Line})
+				}
+				nd.Positions = append(nd.Positions, npos)
+			}
+			np.Debates = append(np.Debates, nd)
+		}
 		out = append(out, np)
 	}
 	return out
@@ -378,6 +341,8 @@ func algoParts(collected []collectedPart) []minutesalgo.Part {
 	return out
 }
 
+var errMinutesTodosNoop = errors.New("minutes todos unchanged")
+
 // SetMinutesTodos records confirmed to-do ids against minutes version. When
 // version matches the stored minutes the action ids are used directly;
 // otherwise byTask maps "who\x00what" keys for a newer minutes generation.
@@ -386,44 +351,7 @@ func (s *Service) SetMinutesTodos(ctx context.Context, id string, version int, t
 	if err != nil {
 		return nil, err
 	}
-	raw, err := s.loadPart(ctx, did, kbdoc.DocMinutes)
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) == 0 {
-		return nil, ErrNotFound
-	}
-	var doc minutesDoc
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, err
-	}
-	changed := false
-	switch {
-	case doc.Version == version:
-		for i := range doc.Actions {
-			if t := todos[doc.Actions[i].ID]; t != "" && doc.Actions[i].TodoID != t {
-				doc.Actions[i].TodoID, changed = t, true
-			}
-		}
-	case byTask != nil:
-		for i := range doc.Actions {
-			key := minutesalgo.TodoKey(doc.Actions[i].Who, doc.Actions[i].What)
-			if t := byTask[key]; t != "" && doc.Actions[i].TodoID == "" {
-				doc.Actions[i].TodoID, changed = t, true
-			}
-		}
-	default:
-		return nil, ErrMinutesStale
-	}
-	if !changed {
-		return &doc, nil
-	}
-	// Re-render is not needed for todo ids; commit the updated minutes doc
-	// against the current record revision.
-	docRaw, err := encodeDoc(&doc)
-	if err != nil {
-		return nil, err
-	}
+	var updated minutesDoc
 	_, err = s.commit(ctx, "", func(attempt int) (kbdoc.Commit, error) {
 		_, curRev, exists, rerr := s.loadMeta(ctx, did)
 		if rerr != nil {
@@ -432,14 +360,53 @@ func (s *Service) SetMinutesTodos(ctx context.Context, id string, version int, t
 		if !exists {
 			return kbdoc.Commit{}, ErrNotFound
 		}
+		raw, rerr := s.loadPart(ctx, did, kbdoc.DocMinutes)
+		if rerr != nil {
+			return kbdoc.Commit{}, rerr
+		}
+		if len(raw) == 0 {
+			return kbdoc.Commit{}, ErrNotFound
+		}
+		var doc minutesDoc
+		if uerr := json.Unmarshal(raw, &doc); uerr != nil {
+			return kbdoc.Commit{}, uerr
+		}
+		changed := false
+		switch {
+		case doc.Version == version:
+			for i := range doc.Actions {
+				if t := todos[doc.Actions[i].ID]; t != "" && doc.Actions[i].TodoID != t {
+					doc.Actions[i].TodoID, changed = t, true
+				}
+			}
+		case byTask != nil:
+			for i := range doc.Actions {
+				key := minutesalgo.TodoKey(doc.Actions[i].Who, doc.Actions[i].What)
+				if t := byTask[key]; t != "" && doc.Actions[i].TodoID == "" {
+					doc.Actions[i].TodoID, changed = t, true
+				}
+			}
+		default:
+			return kbdoc.Commit{}, ErrMinutesStale
+		}
+		updated = doc
+		if !changed {
+			return kbdoc.Commit{}, errMinutesTodosNoop
+		}
+		// Re-render is not needed for todo ids; commit the updated minutes doc
+		// against the current record revision.
+		docRaw, eerr := encodeDoc(&doc)
+		if eerr != nil {
+			return kbdoc.Commit{}, eerr
+		}
 		return kbdoc.Commit{
 			DomainID:     did,
 			BaseRevision: curRev,
 			Docs:         []kbdoc.DocPart{{Kind: kbdoc.DocMinutes, Content: docRaw}},
 		}, nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errMinutesTodosNoop) {
 		return nil, err
 	}
-	return &doc, nil
+	return &updated, nil
 }

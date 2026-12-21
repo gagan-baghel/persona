@@ -25,8 +25,33 @@ const (
 	excerptSuffix = "\n[Message truncated]"
 )
 
+// Checkpoint scope values persisted in MemoryDreamProgressRecord.Scope. They identify the pass that owns a recovered
+// run independently of the binding's current main session (the main chat can be rotated while a run is interrupted).
+const (
+	progressScopeMain   = "main"
+	progressScopeLeader = "leader"
+)
+
 type target struct {
 	machine, session, cwd, assistant string
+}
+
+// LeaderProgressKey is the per-conversation watermark setting for a direction leader's dream pass. The main chat keeps
+// the historical ProgressKey ("assistant.memory_dream"); every leader transcript gets its own key so its checkpoint
+// never overwrites the main chat's or another leader's. The value is the same MemoryDreamProgressRecord shape.
+func LeaderProgressKey(session string) string {
+	return ProgressKey + ".leader." + session
+}
+
+// preferenceCheckpoint stores the finished run's progress record under key. The package-level PreferenceCheckpoint
+// keeps the legacy main-chat key for callers that do not carry a scope.
+func preferenceCheckpoint(key string) Checkpoint {
+	return func(_ context.Context, run Run) (string, any, error) {
+		if run.Change != nil && run.Change.Progress != nil {
+			return key, *run.Change.Progress, nil
+		}
+		return "", nil, nil
+	}
 }
 
 type Snapshot = assistantwire.MemoryDreamSnapshot
@@ -44,20 +69,43 @@ type PreferencesHost interface {
 }
 
 type Preferences struct {
-	journal  Journal
-	store    Store
-	host     PreferencesHost
-	evidence bool
+	journal     Journal
+	store       Store
+	host        PreferencesHost
+	evidence    bool
+	progressKey string
+	scope       string
 }
 
 func PreferencesOn(store Store, host PreferencesHost) Preferences {
-	return Preferences{journal: At(store), store: store, host: host}
+	return Preferences{journal: At(store), store: store, host: host, progressKey: ProgressKey, scope: progressScopeMain}
+}
+
+// WithProgressKey points the pass at a per-scope watermark setting. The main chat keeps the default ProgressKey;
+// each direction leader uses LeaderProgressKey(session) so its checkpoint never overwrites another scope's.
+func (p Preferences) WithProgressKey(key string) Preferences {
+	p.progressKey = key
+	return p
+}
+
+// WithScope records the pass ownership on the persisted checkpoint so recovery identifies the scope even after the
+// binding's current main session changes. The main pass keeps the default main scope.
+func (p Preferences) WithScope(scope string) Preferences {
+	p.scope = scope
+	return p
+}
+
+func (p Preferences) key() string {
+	if p.progressKey == "" {
+		return ProgressKey
+	}
+	return p.progressKey
 }
 
 func (p Preferences) Run(ctx context.Context, machine, session, cwd, assistant string) {
 	target := target{machine: machine, session: session, cwd: cwd, assistant: assistant}
 	var progress Progress
-	if _, err := p.store.Setting(ctx, ProgressKey, &progress); err != nil {
+	if _, err := p.store.Setting(ctx, p.key(), &progress); err != nil {
 		p.host.Log("memory dreaming: read progress: %v", err)
 		return
 	}
@@ -105,6 +153,7 @@ func (p Preferences) Run(ctx context.Context, machine, session, cwd, assistant s
 	}
 
 	progress.Machine, progress.Session, progress.CheckedAt = target.machine, target.session, time.Now().UTC()
+	progress.Scope = p.scope
 	run, err := p.journal.Begin(ctx, assistantwire.MemoryDreamKindPreferences, progress.CheckedAt, p.host.Nonce())
 	if err != nil {
 		if !errors.Is(err, ErrActive) {
@@ -118,13 +167,13 @@ func (p Preferences) Run(ctx context.Context, machine, session, cwd, assistant s
 		defer cancel()
 		var checkpoint Checkpoint
 		if state != assistantwire.MemoryDreamStateFailed {
-			checkpoint = PreferenceCheckpoint
+			checkpoint = preferenceCheckpoint(p.key())
 		}
 		if err := p.journal.Finish(save, run, state, reason, time.Now(), checkpoint); err != nil {
 			p.host.Log("memory dreaming: finish run: %v", err)
 		}
 	}
-	if err := p.store.PutSetting(ctx, ProgressKey, progress); err != nil {
+	if err := p.store.PutSetting(ctx, p.key(), progress); err != nil {
 		p.host.Log("memory dreaming: save progress: %v", err)
 		finish(assistantwire.MemoryDreamStateFailed, assistantwire.MemoryDreamReasonMemory)
 		return

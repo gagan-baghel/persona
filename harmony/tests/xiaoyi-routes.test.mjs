@@ -76,3 +76,31 @@ test('formatSharedDraftText deduplicates title/url cleanly without auto-sending'
   assert.equal(formatSharedDraftText('https://example.com/a', 'Check https://example.com/a', 'https://example.com/a'), 'Check https://example.com/a');
   assert.equal(formatSharedDraftText('Only', '', 'file:///etc/passwd'), 'Only');
 });
+
+test('buildXiaoYiRouteUri preserves session routing identifiers when long payload text overflows MAX_URI_LENGTH', () => {
+  const route = createXiaoYiRoute('session');
+  route.profile = 'hub-1';
+  route.manager = 'work';
+  route.machine = 'devbox';
+  route.session = 'sess-99';
+  route.title = 'Long shared note';
+  route.text = '你'.repeat(3000); // > 16384 bytes once percent-encoded
+
+  const uri = buildXiaoYiRouteUri(route);
+  assert.ok(uri.length <= 16384);
+  const parsed = parseXiaoYiUri(uri);
+  assert.ok(parsed, 'overflowing text must not produce an unparseable session URI');
+  assert.equal(parsed.dest, 'session');
+  assert.equal(parsed.profile, 'hub-1');
+  assert.equal(parsed.manager, 'work');
+  assert.equal(parsed.machine, 'devbox');
+  assert.equal(parsed.session, 'sess-99');
+  assert.equal(parsed.title, 'Long shared note');
+});
+
+test('parseXiaoYiUri preserves literal + in /notifications/<id> path segment focus', () => {
+  const parsed = parseXiaoYiUri('persona://open/notifications/notif+42');
+  assert.ok(parsed);
+  assert.equal(parsed.dest, 'inbox_history');
+  assert.equal(parsed.focus, 'notif+42');
+});

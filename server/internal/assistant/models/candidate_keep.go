@@ -121,7 +121,7 @@ func (s *Component) keepTierCandidate(ctx context.Context, p *ModelProfile, avai
 		return false
 	}
 	c := list[i]
-	if _, unlisted := s.unlistedTierCandidate(ctx, c); unlisted {
+	if _, unlisted := s.unlistedTierCandidate(ctx, avail.machine, c); unlisted {
 		return false
 	}
 	var status launcherAvailabilityResult

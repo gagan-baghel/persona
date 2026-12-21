@@ -488,23 +488,23 @@ func (d *logicalDevices) Sessions(machine string) ([]proto.Session, bool) {
 }
 
 func (d *logicalDevices) readSessions(dst []proto.Session, machine string, useLastGood bool) ([]proto.Session, bool, error) {
-	list, found, _, _, err := d.ReadSessionsSnapshot(dst, machine, useLastGood)
+	list, found, _, _, err := d.ReadSessionsSnapshot(dst, machine, useLastGood, nil)
 	return list, found, err
 }
 
 // ReadSessionsSnapshot returns both projection and source completeness from
 // one read. An unavailable segment on another machine must prevent pruning,
 // but must not suppress a complete report from this machine after reconnect.
-func (d *logicalDevices) ReadSessionsSnapshot(dst []proto.Session, machine string, useLastGood bool) (list []proto.Session, found, complete, sourceComplete bool, err error) {
+func (d *logicalDevices) ReadSessionsSnapshot(dst []proto.Session, machine string, useLastGood bool, segments SegmentGenerations) (list []proto.Session, found, complete, sourceComplete bool, err error) {
 	rows, index, err := d.s.ReadLogicalIndex(useLastGood, useLastGood)
 	if err != nil {
 		return nil, false, false, false, err
 	}
-	list, found, complete, sourceComplete = d.projectSessions(dst, machine, rows, index)
+	list, found, complete, sourceComplete = d.projectSessions(dst, machine, rows, index, segments)
 	return list, found, complete, sourceComplete, nil
 }
 
-func (d *logicalDevices) projectSessions(dst []proto.Session, machine string, rows []db.LogicalConversation, index map[[2]string]*db.LogicalConversation) ([]proto.Session, bool, bool, bool) {
+func (d *logicalDevices) projectSessions(dst []proto.Session, machine string, rows []db.LogicalConversation, index map[[2]string]*db.LogicalConversation, segments SegmentGenerations) ([]proto.Session, bool, bool, bool) {
 	out, known, complete := dst, false, true
 	// The canonical machine already lists the ordinary physical sessions of its aliases.
 	if d.Devices.Canonical(machine) == machine {
@@ -534,12 +534,21 @@ func (d *logicalDevices) projectSessions(dst []proto.Session, machine string, ro
 	for i := range rows {
 		c := &rows[i]
 		if c.MachineID == machine {
-			if a, ok := c.Active(); ok && complete {
+			if a, ok := c.Active(); ok && (complete || segments != nil) {
 				am := d.Devices.Canonical(a.MachineID)
 				if am != "" && !checkedMachines[am] {
 					checkedMachines[am] = true
-					if _, _, aComplete := fleetinventory.SnapshotDeviceSessions(d.Devices, nil, am); !aComplete {
+					// Even when this root cannot prune, a newly complete active
+					// segment can restore the Hub's unknown rows. Keep only
+					// evidence read on the connection that produced the rows.
+					var generation *byte
+					if segments != nil {
+						generation = PublicationGeneration(d.Devices, am)
+					}
+					if _, found, ready := fleetinventory.SnapshotDeviceSessions(d.Devices, nil, am); !ready {
 						complete = false
+					} else if segments != nil && found {
+						segments[am] = generation
 					}
 				}
 			}

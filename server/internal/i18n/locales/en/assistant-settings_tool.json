@@ -528,6 +528,8 @@
   "title_memory_extension_standing_bytes": "Memory extension's always-on memory size",
   "change_memory_extension_standing_bytes": "Memory extension's always-on memory size: {before} KB → {after} KB. Applies from the next message; a larger size adds up to that much text to every main-chat message.",
   "title_memory_dreaming": "Consolidate preferences into memory",
+  "title_memory_dreaming_leaders": "Also learn from direction-leader chats",
+  "change_memory_dreaming_leaders": "“Also learn from direction-leader chats”: {before} → {after}. Applies from the next idle check; the consolidated note still goes to the main memory.",
   "change_memory_dreaming": "“Consolidate preferences into memory”: {before} → {after}",
   "title_outbound_voice_gate": "Outbound voice check",
   "change_outbound_voice_gate": "“Outbound voice check”: {before} → {after}",

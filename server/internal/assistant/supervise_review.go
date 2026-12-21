@@ -20,9 +20,9 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/decisionbrief"
 	"github.com/nwverse/persona/server/internal/assistant/deliveryverify"
 	"github.com/nwverse/persona/server/internal/assistant/directionwake"
-	"github.com/nwverse/persona/server/internal/assistant/dispatchguard"
 	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
 	"github.com/nwverse/persona/server/internal/assistant/matter/gate"
+	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/parkconsent"
 	"github.com/nwverse/persona/server/internal/assistant/parkwatch"
@@ -159,7 +159,7 @@ type taskReviewCall struct {
 
 // checkTaskReviewParkAdmission: the stricter supervisor-park gates on read evidence (never nil); a linked card the owner
 // has (verifyParkInteraction) is the wait itself. Agent wait_until and old evidence skip it; running turns are refused.
-func (s *Service) checkTaskReviewParkAdmission(ctx context.Context, t Todo, p Parked) error {
+func (s *Service) checkTaskReviewParkAdmission(ctx context.Context, t Todo, p Parked, connections taskapp.ParkConnections) error {
 	s.fleet.mu.Lock()
 	c := s.fleet.interactions[p.Evidence.InteractionID]
 	ownerHasCard := p.Evidence.NextActor == "owner" && c != nil && c.told && !c.claimed
@@ -171,14 +171,23 @@ func (s *Service) checkTaskReviewParkAdmission(ctx context.Context, t Todo, p Pa
 		if a.ReleasedAt != nil || a.DismissedAt != nil || a.SessionID == "" {
 			continue
 		}
-		row, stopped, listed, listErr := s.todoAgentStopPresenceRow(ctx, a)
+		connections.Observe(a.MachineID, s.machineProofEpoch)
+		list, _, complete, listErr := s.sessionsMutedWithCompleteness(ctx, a.MachineID)
 		if listErr != nil {
 			return fmt.Errorf("parked is refused: cannot confirm that Agent %s is not executing (%v); retry when its computer is reachable", short(a.SessionID), listErr)
 		}
-		if listed && !stopped && dispatchguard.Executing(row) {
+		listed, executing := taskapp.ParkPresence(s.deletionRows(ctx, a.MachineID, list, false), a.SessionID, func(c proto.Session) (time.Time, bool) {
+			c.MachineID = cmp.Or(c.MachineID, s.canonical(a.MachineID))
+			return taskReportedDone(t, c)
+		})
+		if executing || s.queuedFor(a.SessionID) > 0 {
 			return fmt.Errorf("parked is refused: Agent %s on %s is still executing a turn or background work; wait for it to stop and submit task_review again", short(a.SessionID), a.MachineID)
 		}
-		if !listed && !s.todoAgentConfirmedMissing(ctx, a) {
+		confirmed := a.MachineID != "" && complete && ctx.Err() == nil && s.machineFresh(a.MachineID)
+		if confirmed && !listed {
+			_, confirmed = taskapp.ProbeSessionStop(ctx, a.MachineID, a.SessionID, s.call, s.machineFresh, s.machineProofEpoch)
+		}
+		if !confirmed {
 			return fmt.Errorf("parked is refused: cannot confirm that Agent %s is stopped; retry when its computer is reachable", short(a.SessionID))
 		}
 	}
@@ -459,6 +468,11 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	if err := restated(t, a.Verdict, decision); err != nil {
 		return "", err
 	}
+	if a.Verdict == reviewRework {
+		if err := deliveryverify.AuthMissingReworkError(todoDeliveryVerification(t), func() bool { return s.githubAuthReady(ctx) }, a.Note, a.Checks); err != nil {
+			return "", err
+		}
+	}
 	if a.Verdict == reviewRework && !decided {
 		if blocked, safetyCap, count := t.Supervision.reworkBlockedWithLimit(a.ReworkKind, modelLed, reworkCap); blocked {
 			return "", taskapp.ReworkCapError(t.ID, safetyCap, count, effectiveMaxReworkRounds(reworkCap), maxReworkRounds)
@@ -648,6 +662,8 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		return "", fmt.Errorf("task %s is supervised by a task leader agent: parking applies to tasks a conversation supervises", t.ID)
 	}
 	var target parkTarget
+	var parkChecked time.Time
+	parkConnections := taskapp.ParkConnections{}
 	var mrTimedRecheck bool
 	if parkRequested && coverReg.targetID == "" {
 		if e := park.Evidence; e != nil && e.PREvent != "" && githubParkPRURL(e.URL) == "" {
@@ -682,7 +698,8 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			if err := verifyParkTarget(t, target); err != nil {
 				return "", err
 			}
-			if err := s.checkTaskReviewParkAdmission(ctx, t, park); err != nil {
+			parkChecked = time.Now()
+			if err := s.checkTaskReviewParkAdmission(ctx, t, park, parkConnections); err != nil {
 				return "", err
 			}
 		}
@@ -837,6 +854,12 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 					return false
 				}
 				if verdict == reviewParked {
+					if !parkChecked.IsZero() && (ctx.Err() != nil || !slices.EqualFunc(t.Agents, cur.Agents, sameOwnerResultAgent) ||
+						!s.taskWorkCurrent(t.ID, parkChecked) || s.taskStartOnWay(t.ID) ||
+						!parkConnections.Current(s.machineFresh, s.machineProofEpoch)) {
+						parkTargetErr = errors.New("task changed before parking was recorded; review it again")
+						return false
+					}
 					parkTargetErr = verifyParkTarget(cur, target)
 					if parkTargetErr == nil && park.ownerDate {
 						_, parkTargetErr = gate.Park(ctx, s.todoDB(), cur.ID, park.WaitingOn, park.Evidence.Target, time.Now(), park.Until)
@@ -1381,6 +1404,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		if !ledgerChanged {
 			return "", errors.New("task changed before parking was recorded; review it again")
 		}
+		s.dropPendingSignals(t.ID, truth.Unattended)
 		if p := v.parking(); p != nil && p.Evidence != nil && p.Evidence.Kind == "watch" {
 			s.logf("task %s: watch parked at %s until %s", t.ID, p.At.Format(time.RFC3339Nano), p.Until.Format(time.RFC3339Nano))
 			s.startParkWatchSweep(context.WithoutCancel(ctx), time.Now().UTC())

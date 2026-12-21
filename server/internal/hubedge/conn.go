@@ -304,6 +304,32 @@ func (s *Slot) SwitchControlled(ctx context.Context, binary string, expect int64
 	return s.switchRequest(ctx, Msg{T: MsgSwitch, Binary: binary, Kind: KindUpdate, Expect: expect, Controlled: true, Idle: idle})
 }
 
+// SwitchWithHandover requests a slot switch carrying an optional child-mode hot-handover generation.
+func (s *Slot) SwitchWithHandover(ctx context.Context, binary, prev, kind string, expect, handoverGen int64, idle bool) error {
+	return s.switchRequest(ctx, Msg{
+		T:           MsgSwitch,
+		Binary:      binary,
+		Prev:        prev,
+		Kind:        kind,
+		Expect:      expect,
+		Idle:        idle,
+		HandoverGen: handoverGen,
+	})
+}
+
+// SwitchRollbackHandover requests an early KindRollback slot switch carrying <gen>:takeback for child-mode handover.
+func (s *Slot) SwitchRollbackHandover(ctx context.Context, binary, prev string, expect, handoverGen int64) error {
+	return s.switchRequest(ctx, Msg{
+		T:                MsgSwitch,
+		Binary:           binary,
+		Prev:             prev,
+		Kind:             KindRollback,
+		Expect:           expect,
+		HandoverGen:      handoverGen,
+		HandoverTakeBack: handoverGen > 0,
+	})
+}
+
 type switchReceipt struct {
 	done chan struct{}
 	err  error // published before done closes

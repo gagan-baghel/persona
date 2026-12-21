@@ -175,6 +175,10 @@ func TestMain(m *testing.M) {
 		serveRepositoryProviderExtensionForTest()
 		return
 	}
+	if os.Getenv("PERSONA_TEST_PLUGIN") == "deployverify" {
+		serveDeploymentVerifierExtensionForTest()
+		return
+	}
 	if os.Getenv("PERSONA_TEST_PLUGIN") == "secretuser" {
 		serveSecretUserExtensionForTest()
 		return

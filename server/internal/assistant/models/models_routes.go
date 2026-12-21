@@ -195,13 +195,18 @@ func (c *Component) describeModelPurpose(ctx context.Context, p ModelPurpose, pr
 				break
 			}
 		}
-	} else if p.Kind == "launcher" && p.MachineID != "" {
-		if d, ok := c.host.Device(ctx, p.MachineID); ok {
-			if !d.Online {
-				p.Status = Mc(l, "status_machine_offline")
-			} else if d.Version != "" && !d.ModelConfiguration {
-				p.Status = Mc(l, "status_node_outdated")
+	} else if p.Kind == "launcher" {
+		if p.MachineID != "" {
+			if d, ok := c.host.Device(ctx, p.MachineID); ok {
+				if !d.Online {
+					p.Status = Mc(l, "status_machine_offline")
+				} else if d.Version != "" && !d.ModelConfiguration {
+					p.Status = Mc(l, "status_node_outdated")
+				}
 			}
+		}
+		if circuit := c.purposeHealth.LauncherPurposeSnapshot(p.ID, p.Effective.Provider, p.Effective.Model); circuit != nil {
+			p.Circuit = circuit
 		}
 	}
 	if p.Disabled { // switched off (triage_operations.go): nothing runs, so no warning about how it would run
@@ -378,6 +383,7 @@ func (c *Component) larkAgentIncompatibleStatus(ctx context.Context, l i18n.Lang
 }
 
 func (c *Component) ModelConfigRoutes() {
+	c.host.Handle("GET /api/v1/model-config/catalog", c.serveExtensionModelCatalog)
 	c.host.Handle("GET /api/v1/model-config", func(w http.ResponseWriter, r *http.Request) {
 		// Every purpose shares the provider list, settings reads and device inventory.
 		ctx := c.host.WithRequestDeviceMemo(r.Context())
@@ -482,6 +488,12 @@ func (c *Component) ModelConfigRoutes() {
 		}()
 		c.models.Mu.Lock()
 		defer c.models.Mu.Unlock()
+		freshCtx, err := c.withFreshManagedSnapshot(ctx)
+		if err != nil {
+			apierr.Write(w, http.StatusInternalServerError, err)
+			return
+		}
+		ctx = freshCtx
 		providers := c.ModelProviders(ctx)
 		p, err := c.ModelPurpose(ctx, id, providers)
 		if err != nil {

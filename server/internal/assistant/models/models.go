@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/launcherlist"
 	"github.com/nwverse/persona/server/internal/assistant/models/fallback"
 	"github.com/nwverse/persona/server/internal/assistant/models/staleread"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -480,7 +481,13 @@ type modelsState struct {
 	ZshrcRefreshing   bool                                 `json:"-"` // one background refresh fills the last-seen snapshot at a time
 	ZshrcRefreshAgain bool                                 `json:"-"` // a directory change or reconnect came during the refresh
 	// ZshrcSync: how each machine's list came in the last time they were asked (设置 › 模型供应商's 各台电脑).
-	ZshrcSync map[string]LauncherSync `json:"-"`
+	ZshrcSync           map[string]LauncherSync `json:"-"`
+	zshrcGen            uint64
+	zshrcMissAt         time.Time
+	zshrcMissStore      platform.Store
+	zshrcMissComparable bool
+
+	managedCache managedLaunchersCache
 
 	launcherRecoveryAt  map[[2]string]time.Time // machine and launcher, guarded by ZshrcMu
 	launcherRecoveryNow func() time.Time

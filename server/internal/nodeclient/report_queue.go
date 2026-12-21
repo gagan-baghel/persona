@@ -21,6 +21,8 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/secretkey"
+	"github.com/nwverse/persona/server/internal/textfmt"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // ReportQueuePath is the node-local transport spool, not authoritative task state.
@@ -196,23 +198,8 @@ func storeReport(r Request, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	tmp, err := os.CreateTemp(dir, ".pending-")
-	if err != nil {
-		return "", err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err = tmp.Write(raw); err == nil {
-		err = tmp.Sync()
-	}
-	closeErr := tmp.Close()
-	if err != nil {
-		return "", err
-	}
-	if closeErr != nil {
-		return "", closeErr
-	}
 	path := filepath.Join(dir, id+".json")
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := writeReportFile(path, raw); err != nil {
 		return "", err
 	}
 	if r.Kind == BoundReport {
@@ -229,19 +216,36 @@ func storeReport(r Request, id string) (string, error) {
 	return path, nil
 }
 
+func writeReportFile(path string, raw []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".pending-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err = tmp.Write(raw); err == nil {
+		err = tmp.Sync()
+	}
+	closeErr := tmp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
 func sendStoredReport(ctx context.Context, r Request, path string, send Dialer) ([]byte, error) {
 	line, err := send(ctx, r)
 	if reportAcknowledged(line, err) {
 		_ = os.Remove(path)
 		return line, err
 	}
-	if reportPermanentlyRefused(line, err) {
-		moved, dlErr := deadLetterReport(path)
-		if dlErr != nil {
+	if refusal, ok := permanentReportRefusal(line, err); ok {
+		if dlErr := deadLetterReport(r, path, refusal, true); dlErr != nil {
 			log.Printf("worker report %s: could not move to dead-letter: %v", filepath.Base(path), dlErr)
 			return line, nil
 		}
-		recordDeadLetter(r, path, line, moved, true)
 		// Replace the bare hub rejection with an explicit not-delivered result and
 		// the correction path, so the worker never mistakes a dead-lettered
 		// report for one the supervisor received.
@@ -260,28 +264,74 @@ func reportAcknowledged(line []byte, err error) bool {
 	return err == nil && json.Unmarshal(line, &res) == nil && !res.IsError && len(res.Content) > 0
 }
 
-func reportPermanentlyRefused(line []byte, err error) bool {
+func permanentReportRefusal(line []byte, err error) (proto.ToolResult, bool) {
 	var res proto.ToolResult
-	return err == nil && json.Unmarshal(line, &res) == nil && res.IsError &&
+	permanent := err == nil && json.Unmarshal(line, &res) == nil && res.IsError &&
 		res.ErrorKind != proto.ToolErrorUnavailable && res.ErrorKind != proto.ToolErrorRateLimited
+	return res, permanent
 }
 
-// deadLetterReport moves one refused record into the dead-letter directory.
-// moved is false when a concurrent call already settled the record (the source
-// file is gone), so callers raise visibility exactly once per report.
-func deadLetterReport(path string) (moved bool, err error) {
+// Only the caller that moves the report may annotate it and raise the alert.
+func deadLetterReport(r Request, path string, refusal proto.ToolResult, interactive bool) error {
 	dir := filepath.Join(filepath.Dir(path), "dead-letter")
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return false, err
+		return err
 	}
-	if err := os.Rename(path, filepath.Join(dir, filepath.Base(path))); err != nil {
+	dst := filepath.Join(dir, filepath.Base(path))
+	if err := os.Rename(path, dst); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return false, nil // a concurrent call already settled the record
+			return nil // a concurrent call already settled the record
 		}
-		return false, err
+		return err
+	}
+	// The socket returns a tool result, with no HTTP status. Keep only its
+	// diagnostic text and optional error kind, never the raw reply or views.
+	var reason string
+	for _, block := range refusal.Content {
+		if (block.Type == "text" || block.Type == "") && strings.TrimSpace(block.Text) != "" {
+			reason = safeReportDiagnostic(block.Text, 4096)
+			break
+		}
+	}
+	if err := saveReportRejection(dst, reason, safeReportDiagnostic(refusal.ErrorKind, 64)); err != nil {
+		// The original is already safe. Still record the reason in the ledger.
+		log.Printf("worker report %s: could not save rejection: %v", filepath.Base(path), err)
 	}
 	log.Printf("worker report %s: permanently refused, moved to dead-letter", filepath.Base(path))
-	return true, nil
+	safe, _ := json.Marshal(proto.TextResult(reason, true))
+	recordDeadLetter(r, path, safe, true, interactive)
+	return nil
+}
+
+func safeReportDiagnostic(s string, limit int) string {
+	s = transcript.MaskSecrets(strings.TrimSpace(s))
+	return textfmt.ClipBytes(deadLetterURLRe.ReplaceAllString(s, "<url>"), limit)
+}
+
+// Keep the request at the top level for older readers, including fields this
+// node may not know about. Replace it atomically so a failed write loses nothing.
+func saveReportRejection(path, reason, kind string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	if fields == nil {
+		return errors.New("missing report object")
+	}
+	fields["rejection"], _ = json.Marshal(struct {
+		IsError   bool   `json:"is_error"`
+		ErrorKind string `json:"error_kind,omitempty"`
+		Reason    string `json:"reason,omitempty"`
+	}{true, kind, reason})
+	raw, err = json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	return writeReportFile(path, raw)
 }
 
 // ReplayReports retries unsettled reports. Callers provide scoped delivery.
@@ -341,12 +391,10 @@ func ReplayReports(ctx context.Context, send Dialer) error {
 			if err := os.Remove(report.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
-		} else if reportPermanentlyRefused(line, err) {
-			moved, dlErr := deadLetterReport(report.path)
-			if dlErr != nil {
+		} else if refusal, ok := permanentReportRefusal(line, err); ok {
+			if dlErr := deadLetterReport(report.req, report.path, refusal, false); dlErr != nil {
 				return dlErr
 			}
-			recordDeadLetter(report.req, report.path, line, moved, false)
 		}
 	}
 	return nil

@@ -5512,37 +5512,50 @@ test('desktop close R9 hardening: F1-F6, Carbon S1a P1-1/P2-1, and N4 A->B->A se
   profiles[dirB].steps = [doneSteps(3)[0], doneSteps(3)[1], waitCmd(2, 'echo f3')]
   const askBeforeF3 = node.asked.length
   await runtime.listNow()
-  await waitUntil('F3 card', () => node.asked.length > askBeforeF3)
-  const f3Card = node.asked.at(-1)
-  const cancelsBeforeF3 = calls.filter(c => c.method === 'CancelCascadeInvocation').length
-  // 7a. Running transition during 2nd step fetch (when both summaries omit waitingSteps):
-  let stepFetches = 0
-  onCall = async (_h, m) => {
-    if (m === 'GetCascadeTrajectorySteps') {
-      stepFetches++
-      if (stepFetches === 2) { profiles[dirB].convState = 'RUN_STATE_RUNNING'; profiles[dirB].trajStatus = 'CASCADE_RUN_STATUS_RUNNING' }
-    }
+  // Resolving the previous card schedules a background list. Its step
+  // and trajectory reads must not count as the close request's own pair.
+  // Hold only background inventory calls while exercising the close paths.
+  let releasePoll
+  const heldPoll = new Promise(resolve => { releasePoll = resolve })
+  onConv = async (_h, method) => {
+    if (method === 'ListConversations') await heldPoll
   }
-  await assert.rejects(node.peer.call('session.close', { session_id: sessionId, force: true, expected_rev: 3, interaction_id: f3Card.id }), err => err?.code === 'agent_busy')
-  assert.equal(stepFetches, 2)
-  onCall = null
-  profiles[dirB].convState = 'RUN_STATE_IDLE'; profiles[dirB].trajStatus = 'CASCADE_RUN_STATUS_WAITING_FOR_USER'
-  // 7b. Sparse 1-step page returning only index 2 out of stepCount 3:
-  profiles[dirB].steps = [waitCmd(2, 'echo f3')]
-  await assert.rejects(node.peer.call('session.close', { session_id: sessionId, force: true, expected_rev: 3, interaction_id: f3Card.id }), err => err?.code === 'agent_busy')
-  profiles[dirB].steps = [doneSteps(3)[0], doneSteps(3)[1], waitCmd(2, 'echo f3')]
-  // 7c. Extra first-summary wait disappearing before second summary:
-  let trajReads = 0
-  onCall = async (_h, m) => {
-    if (m === 'GetAllCascadeTrajectories') {
-      trajReads++
-      const ws = trajReads === 1 ? [waitCmd(1, 'echo extra'), waitCmd(2, 'echo f3')] : [waitCmd(2, 'echo f3')]
-      return { trajectorySummaries: { [id]: { trajectoryId: 'traj-r9', stepCount: 3, lastModifiedTime: nowIso, createdTime: nowIso, status: 'CASCADE_RUN_STATUS_WAITING_FOR_USER', waitingSteps: ws } } }
+  try {
+    await waitUntil('F3 card', () => node.asked.length > askBeforeF3)
+    const f3Card = node.asked.at(-1)
+    const cancelsBeforeF3 = calls.filter(c => c.method === 'CancelCascadeInvocation').length
+    // 7a. Running transition during 2nd step fetch (when both summaries omit waitingSteps):
+    let stepFetches = 0
+    onCall = async (_h, m) => {
+      if (m === 'GetCascadeTrajectorySteps') {
+        stepFetches++
+        if (stepFetches === 2) { profiles[dirB].convState = 'RUN_STATE_RUNNING'; profiles[dirB].trajStatus = 'CASCADE_RUN_STATUS_RUNNING' }
+      }
     }
+    await assert.rejects(node.peer.call('session.close', { session_id: sessionId, force: true, expected_rev: 3, interaction_id: f3Card.id }), err => err?.code === 'agent_busy')
+    assert.equal(stepFetches, 2)
+    onCall = null
+    profiles[dirB].convState = 'RUN_STATE_IDLE'; profiles[dirB].trajStatus = 'CASCADE_RUN_STATUS_WAITING_FOR_USER'
+    // 7b. Sparse 1-step page returning only index 2 out of stepCount 3:
+    profiles[dirB].steps = [waitCmd(2, 'echo f3')]
+    await assert.rejects(node.peer.call('session.close', { session_id: sessionId, force: true, expected_rev: 3, interaction_id: f3Card.id }), err => err?.code === 'agent_busy')
+    profiles[dirB].steps = [doneSteps(3)[0], doneSteps(3)[1], waitCmd(2, 'echo f3')]
+    // 7c. Extra first-summary wait disappearing before second summary:
+    let trajReads = 0
+    onCall = async (_h, m) => {
+      if (m === 'GetAllCascadeTrajectories') {
+        trajReads++
+        const ws = trajReads === 1 ? [waitCmd(1, 'echo extra'), waitCmd(2, 'echo f3')] : [waitCmd(2, 'echo f3')]
+        return { trajectorySummaries: { [id]: { trajectoryId: 'traj-r9', stepCount: 3, lastModifiedTime: nowIso, createdTime: nowIso, status: 'CASCADE_RUN_STATUS_WAITING_FOR_USER', waitingSteps: ws } } }
+      }
+    }
+    await assert.rejects(node.peer.call('session.close', { session_id: sessionId, force: true, expected_rev: 3, interaction_id: f3Card.id }), err => err?.code === 'agent_busy')
+    onCall = null
+    assert.equal(calls.filter(c => c.method === 'CancelCascadeInvocation').length, cancelsBeforeF3)
+  } finally {
+    onCall = onConv = null
+    releasePoll()
   }
-  await assert.rejects(node.peer.call('session.close', { session_id: sessionId, force: true, expected_rev: 3, interaction_id: f3Card.id }), err => err?.code === 'agent_busy')
-  onCall = null
-  assert.equal(calls.filter(c => c.method === 'CancelCascadeInvocation').length, cancelsBeforeF3)
 
   // 8. Astra F4 + Carbon S1a P2-1: Malformed indices, unknown/unspecified/padded statuses, and zero/omitted count unindexed waits rejected by idle_retire.
   const badF4Cases = [

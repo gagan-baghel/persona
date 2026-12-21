@@ -430,6 +430,8 @@ type NotifyResult struct {
 	Devices      *int   `json:"devices,omitempty"`
 	Kept         int    `json:"kept,omitempty"`
 	Queued       bool   `json:"-"`
+	// Unknown distinguishes a duplicate whose original outcome is unavailable from an allowed delivery.
+	Unknown bool `json:"unknown,omitempty"`
 }
 
 // Notification is one notification intent: a push (kind assistant) to every device whose settings take it, like an

@@ -24,13 +24,14 @@ import (
 
 // Outer envelope type names.
 const (
-	TypeSessionMeta  = "session_meta"
-	TypeEventMsg     = "event_msg"
-	TypeResponseItem = "response_item"
-	TypeTurnContext  = "turn_context"
-	TypeTokenUsage   = "token_usage_record"
-	TypeWorldState   = "world_state"
-	TypeCompacted    = "compacted"
+	TypeSessionMeta     = "session_meta"
+	TypeEventMsg        = "event_msg"
+	TypeResponseItem    = "response_item"
+	TypeTurnContext     = "turn_context"
+	TypeTokenUsage      = "token_usage_record"
+	TypeWorldState      = "world_state"
+	TypeCompacted       = "compacted"
+	TypeHistoryMutation = "history_mutation"
 )
 
 // Payload type discriminators for event_msg / response_item bodies.
@@ -80,10 +81,28 @@ type Event struct {
 	Item *Item
 	// UsageRecord is populated for token_usage_record lines.
 	UsageRecord *UsageRecord
+	// HistoryMutation is populated for history_mutation lines carrying
+	// display_completions.
+	HistoryMutation *HistoryMutation
 
 	// Payload is the raw payload JSON, retained for fields this SDK does not
 	// model. It is never nil for a line that carried a payload.
 	Payload json.RawMessage
+}
+
+// DisplayCompletion is one completed display item carried by a
+// history_mutation rollout record.
+type DisplayCompletion struct {
+	TurnID string `json:"turn_id"`
+	Item   *Item  `json:"item"`
+}
+
+// HistoryMutation models the display fields of a history_mutation rollout
+// payload. The raw model-context "items" array is deliberately omitted so
+// large post-compaction mutations stay cheap to decode.
+type HistoryMutation struct {
+	TurnID             string              `json:"turn_id"`
+	DisplayCompletions []DisplayCompletion `json:"display_completions"`
 }
 
 // SessionMeta is the first line of a rollout: the session identity and cwd.
@@ -254,7 +273,7 @@ func (it *Item) TextContent() string {
 	}
 	var parts []string
 	for _, c := range it.Content {
-		if c.Type == "text" || c.Type == "input_text" || c.Type == "output_text" {
+		if c.Type == "text" || c.Type == "Text" || c.Type == "input_text" || c.Type == "output_text" {
 			if c.Text != "" {
 				parts = append(parts, c.Text)
 			}

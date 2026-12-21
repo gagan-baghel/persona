@@ -103,8 +103,9 @@ type Driver struct {
 	approverMu sync.RWMutex
 	approver   Approver
 
-	appMu sync.Mutex
-	app   *apprun.Server
+	appMu     sync.Mutex
+	app       *apprun.Server
+	appClosed bool
 
 	mu       sync.Mutex
 	sessions map[string]*sessionState
@@ -152,6 +153,11 @@ type sessionState struct {
 	// rollout backs the session (fake/test app-servers or not-yet-flushed
 	// threads). Disk-backed sessions page from the store instead.
 	log []runtimesdk.SessionItem
+	// logHistory binds log to one rollout source generation (HistoryToken). A
+	// generation change (truncation, in-place rewrite, or atomic replace)
+	// discards pre-rewrite live items instead of merging them into the new
+	// rollout.
+	logHistory string
 	// diskKnown reports that a rollout projection has been seeded for this
 	// state; once true the store is the paging authority.
 	diskKnown bool
@@ -279,6 +285,7 @@ func (d *Driver) Close() error {
 	}
 	_ = d.rt.Close()
 	d.appMu.Lock()
+	d.appClosed = true
 	app := d.app
 	d.app = nil
 	d.appMu.Unlock()

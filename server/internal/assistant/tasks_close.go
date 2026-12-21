@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/assistant/idleclose"
+	"github.com/nwverse/persona/server/internal/assistant/screencard"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -185,6 +186,13 @@ func (s *Service) closeDoneTaskAgents(ctx context.Context, refused taskCloseRefu
 	}
 	for _, item := range ready {
 		a, key, id, c, w := item.a, item.key, item.id, item.c, item.w
+		if !w.resumed && screencard.Ended(c) {
+			s.withdrawScreenCards(c, nil)
+		} else if !w.resumed && s.taskScreenStale(ctx, a.machine, c, now) && s.doneTaskAgentStillLinked(a) {
+			if ids := s.taskStartupScreenCards(a.machine, a.session); len(ids) > 0 && len(ids) >= c.PendingInteractions {
+				s.withdrawScreenCards(c, screencard.TaskScreenOccurrence(ids, now))
+			}
+		}
 		if seen.resumedFor(a.machine, c, w) {
 			continue
 		}

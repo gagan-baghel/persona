@@ -52,7 +52,7 @@ import { PaneActions } from "./terminal/PaneActions";
 import { ModeToggle } from "./terminal/ModeToggle";
 import { ShortcutsEditor, ShortcutsPopover } from "./terminal/Shortcuts";
 import { Surface } from "./terminal/Surface";
-import { TerminalLabsDialog, TerminalOptions } from "./terminal/TerminalOptions";
+import { TerminalOptions } from "./terminal/TerminalOptions";
 import { UploadStatus } from "./terminal/UploadStatus";
 import { t } from "../../i18n";
 import { useSidePanelHeader } from "../../lib/panel";
@@ -148,7 +148,6 @@ export function PaneTerminal({
   const [options, setOptions] = useState<HTMLElement | null>(null);
   const [editing, setEditing] = useState(false);
   const [headerShortcuts, setHeaderShortcuts] = useState(false);
-  const [labs, setLabs] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const [find, dispatchFind] = useReducer(findReducer, FIND_CLOSED);
   const [menu, setMenu] = useState<{ x: number; y: number; selection: boolean } | null>(null);
@@ -614,7 +613,6 @@ export function PaneTerminal({
           keyBar={keyBar}
           onKeyBar={chooseKeyBar}
           onEditShortcuts={() => setEditing(true)}
-          onOpenLabs={() => setLabs(true)}
           onClose={() => setOptions(null)}
         />
       )}
@@ -631,7 +629,6 @@ export function PaneTerminal({
           width={176}
         />
       )}
-      <TerminalLabsDialog open={labs} onClose={() => setLabs(false)} />
       <ShortcutsEditor
         open={editing}
         defaults={shortcutDefaults}

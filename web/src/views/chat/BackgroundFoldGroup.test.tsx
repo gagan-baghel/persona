@@ -478,7 +478,7 @@ describe("groupAssistantLines coalescing automated feed notices and auto-section
       answer("a2#0", 8, at("2026-12-10T10:00:05Z"), "Everything is green."),
     ];
     const lines = chatLines(items, { background: true, main: true, pushGrading: true });
-    const fLead = inboxForward("f-lead", at("2026-12-10T09:08:00Z"), "fallback");
+    const fLead = inboxForward("f-lead", at("2026-12-10T09:08:00Z"), "queued");
     const fMid = prEventRouted("f-mid", at("2026-12-10T09:20:00Z"));
     const fTail = inboxForward("f-tail", at("2026-12-10T09:35:00Z"), "forwarded");
 
@@ -553,6 +553,30 @@ describe("groupAssistantLines coalescing automated feed notices and auto-section
     expect(host.textContent).toContain("Second background check clear.");
     act(() => { undoReveals(); });
     expect(groupEl.getAttribute("data-background-fold-state")).toBe("collapsed");
+  });
+
+  it("keeps a failed Inbox forward receipt out of background groups and splits the run around it", () => {
+    const items: Item[] = [
+      supervisionInput("bg1#0", 1, at("2026-12-10T09:10:00Z")),
+      answer("bg1-a#0", 2, at("2026-12-10T09:10:05Z"), "Bg 1"),
+      supervisionInput("bg2#0", 3, at("2026-12-10T09:20:00Z")),
+      answer("bg2-a#0", 4, at("2026-12-10T09:20:05Z"), "Bg 2"),
+    ];
+    const lines = chatLines(items, { background: true, main: true, pushGrading: true });
+    const ok1 = inboxForward("f-ok-1", at("2026-12-10T09:11:00Z"), "forwarded");
+    const failed = inboxForward("f-failed", at("2026-12-10T09:15:00Z"), "failed");
+    const fallback = inboxForward("f-fallback", at("2026-12-10T09:16:00Z"), "fallback");
+    const ok2 = inboxForward("f-ok-2", at("2026-12-10T09:21:00Z"), "resumed");
+    const grouped = groupAssistantLines(displayLines(lines, [ok1, failed, fallback, ok2]), { coalesceBackground: true });
+    const groups = grouped.filter((g): g is Extract<typeof g, { kind: "background_group" }> => g.kind === "background_group");
+    expect(groups).toHaveLength(2);
+    const entryIds = groups.flatMap((g) => g.entries?.map((e) => e.id) ?? []);
+    expect(entryIds).toContain("feed-f-ok-1");
+    expect(entryIds).toContain("feed-f-ok-2");
+    expect(entryIds).not.toContain("feed-f-failed");
+    expect(entryIds).not.toContain("feed-f-fallback");
+    expect(grouped).toContainEqual(expect.objectContaining({ kind: "feed", item: failed }));
+    expect(grouped).toContainEqual(expect.objectContaining({ kind: "feed", item: fallback }));
   });
 
   it("never folds manual section dividers, owner answer relays, user-authored routed messages, decision cards, or standalone auto-sections", () => {

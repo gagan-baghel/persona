@@ -5,7 +5,6 @@ import (
 	"context"
 	"math"
 	"slices"
-	"sort"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/archiveread"
@@ -116,7 +115,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			}) // after the items that came before it
 		case wasWorking && (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle || taskapp.ProvenStoppedRow(sess)) && (reconnectStop || taskapp.ProvenStoppedRow(sess)):
 			unsure = append(unsure, sess) // reconnectedTurnEnd, once the list is kept
-		case wasWorking && (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle):
+		case wasWorking && fleetstate.TurnEnded(&sess):
 			// After its finished push is decided against the mark; held while its background work runs.
 			defer s.justMeEnded(machine, sess.SessionID, backgroundRunning(sess))
 			s.clearDeliveryFollowupTurn(sess.SessionID)
@@ -128,7 +127,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			ref := SessionRef{MachineID: machine, SessionID: sess.SessionID}
 			s.inOrder(func() { s.scheduleTaskTurnSettle(context.Background(), ref.MachineID, ref.SessionID) })
 		}
-		if !wasWorking && prev != "" && (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle) && !was.LateRecovery && lateRecovery {
+		if !wasWorking && prev != "" && fleetstate.TurnEnded(&sess) && !was.LateRecovery && lateRecovery {
 			ref := SessionRef{MachineID: machine, SessionID: sess.SessionID}
 			s.inOrder(func() { go s.workTurnEnded(context.Background(), ref.MachineID, ref.SessionID) })
 		}
@@ -149,7 +148,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 				})
 			}
 		}
-		if sess.Status != prev && sess.Status != proto.StatusWorking && !(wasWorking && (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle)) {
+		if sess.Status != prev && sess.Status != proto.StatusWorking && !(wasWorking && fleetstate.TurnEnded(&sess)) {
 			// An interruption can stop the node without a done edge.
 			if wasWorking && sess.Status == proto.StatusInterrupted {
 				s.endSupervisionTurn(context.Background(), sess.SessionID, now, false)
@@ -386,7 +385,7 @@ func (s *Service) fleetKeep(machine string, list []proto.Session, conn time.Time
 		p := turnPrev{Status: sess.Status, NativeLoop: sess.Loop != nil, GoalTurn: sess.GoalTurn(), WokeByTask: sess.WokeByTask, Rev: sess.Rev, CapacityTurn: models.SessionTurnOutcomeOf(sess),
 			LastText: sess.LastText, UpdatedAt: sess.UpdatedAt, Launcher: sess.Launcher, LastNonPlanMode: lastNonPlan, ReadOnly: ro, A2AIdle: a2aIdle(*sess),
 			LateRecovery: models.TurnErrorTransient(*sess) || models.UpstreamInvalidArgument(*sess) || sess.TurnErrorKind == proto.TurnErrorUsageLimit}
-		if sess.Status == proto.StatusUnknown {
+		if sess.Status == proto.StatusUnknown && !fleetstate.TurnEnded(sess) {
 			if was := before[sess.SessionID]; was.Status == proto.StatusWorking || was.WorkingBeforeUnknown {
 				p.WorkingBeforeUnknown = true
 				p.ReconnectedBeforeUnknown = reconnected || was.ReconnectedBeforeUnknown
@@ -465,11 +464,12 @@ func (s *Service) publishListAtArchiveMark(machine string, fixed ...uint64) ([]p
 		mark = fixed[0]
 	}
 	generation := logicalhistory.PublicationGeneration(s.devs, machine)
-	list, known, complete, sourceComplete := publicationSnapshot(s, machine, nil, true)
+	segments := make(logicalhistory.SegmentGenerations)
+	list, known, complete, sourceComplete := logicalhistory.ReadSnapshot(s.devs, machine, nil, true, segments)
 	if !known || logicalhistory.PublicationGeneration(s.devs, machine) != generation {
 		return nil, false
 	}
-	delivery, ready := f.sent.Delivery(machine, generation, sourceComplete)
+	delivery, ready := f.sent.Delivery(machine, generation, sourceComplete, segments)
 	if !ready {
 		return nil, false
 	}
@@ -489,7 +489,7 @@ func (s *Service) publishListAtArchiveMark(machine string, fixed ...uint64) ([]p
 	// A review's reviewer is no agent of the user's (supervise_autoreview.go): its result is on the task it reviewed. Forked background supervisor round branches and shadowed cross-machine copies are hidden from the published list.
 	pubCtx := context.Background()
 	pubCfg := s.settings(pubCtx)
-	hide := s.reviewerSessions()
+	hide := logicalrow.CloneHiddenKeys(s.reviewerSessions())
 	hide = logicalrow.MergeHiddenKeys(hide, s.hiddenBackgroundRoundForks(pubCtx, machine, list))
 	hide = logicalrow.MergeHiddenKeys(hide, s.shadowedAssistantKeys(pubCfg, machine, list))
 	if apart {
@@ -504,7 +504,7 @@ func (s *Service) publishListAtArchiveMark(machine string, fixed ...uint64) ([]p
 	}
 	list = fleetinventory.FilterVisibleSessions(machine, list, hide, reviewWorktrees)
 	// Decoration can overlap a replacement of the device connection.
-	if !delivery.Begin(logicalhistory.PublicationGeneration(s.devs, machine)) {
+	if !segments.Current(s.devs) || !delivery.Begin(logicalhistory.PublicationGeneration(s.devs, machine)) {
 		return nil, false
 	}
 	archivedOK := !apart || f.sent.TellArchived(machine, archived, hide, s.attachArchivedViews, s.hub.Tell)
@@ -586,47 +586,9 @@ func (s *Service) decorateSessionSnapshot(machine string, list []proto.Session, 
 
 // addHeldRows keeps held messages reachable when their Agent is absent from a complete node list. It only changes the displayed inventory: a real listed row always wins, and the placeholder goes when no message is held for it.
 func (s *Service) addHeldRows(machine string, list []proto.Session, held map[string][]proto.UndeliveredMessage) []proto.Session {
-	f := &s.fleet
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if len(held) == 0 {
-		delete(f.heldRows, machine)
-		return list
-	}
-	previous := f.heldRows[machine]
-	next := make(map[string]proto.Session, len(held))
-	listed := make(map[string]bool, len(list))
-	for i := range list {
-		sid := list[i].SessionID
-		listed[sid] = true
-		if len(held[sid]) > 0 {
-			next[sid] = archiveSnapshot(list[i])
-		}
-	}
-	missing := make([]string, 0, len(held))
-	for sid, messages := range held {
-		if len(messages) > 0 && !listed[sid] {
-			missing = append(missing, sid)
-		}
-	}
-	sort.Strings(missing)
-	for _, sid := range missing {
-		if row, ok := previous[sid]; ok {
-			next[sid] = row
-			list = append(list, archiveSnapshot(row)) // a fresh copy: decoration must not change the cache
-		} else {
-			list = append(list, proto.Session{MachineID: machine, SessionID: sid, Status: proto.StatusOffline})
-		}
-	}
-	if len(next) == 0 {
-		delete(f.heldRows, machine)
-	} else {
-		if f.heldRows == nil {
-			f.heldRows = map[string]map[string]proto.Session{}
-		}
-		f.heldRows[machine] = next
-	}
-	return list
+	s.fleet.mu.Lock()
+	defer s.fleet.mu.Unlock()
+	return fleetinventory.AddHeldRows(&s.fleet.heldRows, machine, list, held, archiveSnapshot)
 }
 
 type inventoryOption struct {
@@ -696,6 +658,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 	}
 	if complete {
 		list = s.addHeldRows(machine, list, held)
+		list = s.preserveOfflineConversations(context.Background(), s.settings(context.Background()), machine, list)
 	}
 	// A done turn nobody has seen is Just finished when it ended after this (#9751).
 	finishedSince := time.Now().Add(-justFinishedFor(s.triageCfg(context.Background())))
@@ -747,7 +710,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 			fleetinventory.RestoreAsideParent(&list[i])
 			list[i].ModelPick = v.ModelPick // what its next messages run on (model_pick.go)
 			models.FillRequestedModel(&list[i])
-			reconcileFoldedEffort(&list[i])
+			models.ReconcileFoldedEffort(&list[i])
 			// Messages from other conversations wait in the assistant while it runs: shown like typed-ahead input, after the user's own (the node's), and counted so the apps leave them alone: the assistant delivers them when the turn ends, and the queue's actions are claude's (#4342).
 			if q := v.Queued; len(q) > 0 {
 				list[i].Queued = append(slices.Clip(list[i].Queued), q...) // the node's slice is shared: never write into it
@@ -763,7 +726,9 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 			kept := u // an Agent's, fresh from HeldMessages; its own variable, so only a row with some is allocated
 			list[i].Undelivered = &kept
 		}
-		list[i].SeenAt = seen[list[i].SessionID]
+		if t := seen[list[i].SessionID]; !t.IsZero() || !list[i].LogicalPlaceholder {
+			list[i].SeenAt = t
+		}
 		logicalrow.ApplySeenFallback(&list[i])
 		fleetview.LocalizeSession(lang, &list[i])
 		if list[i].StartErrorCode != "" {
@@ -807,18 +772,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		decorateLimit(&list[i]) // a subscription's usage limit and when it resets (limitwait)
 		list[i].TurnErrorCode = sessionTurnErrorCode(list[i])
 		putUpstreamTurn(&list[i], upstream)
-		if list[i].TurnError != "" {
-			if proto.UnrecoverableTurnErrorCode(list[i].TurnError) != "" {
-				list[i].TurnErrorKind = proto.TurnErrorUnrecoverable
-			}
-			if list[i].TurnErrorCode == proto.TurnErrorModelFallbackUnavailable {
-				list[i].TurnErrorKind = proto.TurnErrorUser
-			}
-			// Not worth a "Continue": the user signs in, fixes the key or the model; agents_work already retries the other transient 5xx.
-			if list[i].TurnErrorKind == "" && userTurnError(list[i].TurnErrorCode) && !models.TransientError(list[i].TurnError) {
-				list[i].TurnErrorKind = proto.TurnErrorUser
-			}
-		}
+		fleetstate.ClassifyTurnError(&list[i], userTurnError, models.TransientError)
 		if staleBlockedTerminal {
 			list[i].Status = proto.StatusIdle // mask for workOf/decorateAwaits only; restored below
 		}
@@ -865,8 +819,6 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 	}
 	return s.deletionRows(context.Background(), machine, list, false)
 }
-
-func reconcileFoldedEffort(row *proto.Session) { models.ReconcileFoldedEffort(row) }
 
 // decoratedSession decorates one row alone: a live row via listedSession, or an archived row from its growing record (archivedRow), rather than rebuilding the machine's whole list for each finished turn.
 func (s *Service) decoratedSession(machine, sid string) (proto.Session, bool) {
@@ -973,27 +925,46 @@ func todoWorkSource(todos map[string]*Todo) convworkapply.TodoSource {
 	}
 }
 
-// todoOriginsByID maps todo ids to the conversation that opened them for fold-time child deduplication.
-func (s *Service) todoOriginsByID() map[string]string {
+func (s *Service) withTodoWorkSource(fn func(uint64, convworkapply.TodoSource)) {
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
-	out := map[string]string{}
+	fn(s.todos.gen.Load(), todoWorkSource(s.todos.todos))
+}
+
+func (s *Service) buildTodoIndexSnapshotLocked() fleetinventory.TodoIndexSnapshot {
+	var b fleetinventory.TodoIndexBuilder
 	for _, t := range s.todos.todos {
-		if t != nil && t.Origin != "" {
-			out[t.ID] = t.Origin
+		if t == nil {
+			continue
+		}
+		openOrFailed := t.DoneAt == nil || t.StartError != ""
+		b.AddTodo(t.ID, t.Origin, openOrFailed)
+		for _, a := range t.Agents {
+			b.AddAgent(t.ID, a.MachineID, a.SessionID, a.Source == sourceReview, a.Source == sourceLeader, !openOrFailed)
 		}
 	}
-	return out
+	return b.Build()
 }
+
+func (s *Service) withTodoIndexSnapshot(fn func(uint64, func() fleetinventory.TodoIndexSnapshot)) {
+	s.todos.mu.RLock()
+	defer s.todos.mu.RUnlock()
+	fn(s.todos.gen.Load(), s.buildTodoIndexSnapshotLocked)
+}
+
+func (s *Service) todoIndexSnapshot() fleetinventory.TodoIndexSnapshot {
+	return s.todos.indexCache.Snapshot(s.todos.gen.Load(), s.withTodoIndexSnapshot)
+}
+
+// todoOriginsByID maps todo ids to the conversation that opened them for fold-time child deduplication.
+func (s *Service) todoOriginsByID() map[string]string { return s.todoIndexSnapshot().Origins() }
 
 // decorateConversationWork runs after folding, so Hierarchy.Children and Fold.TodoLinked are the single source for child sessions (cross-machine, multi-level and archive/hide filtered).
 func (s *Service) decorateConversationWork(mid string, list []proto.Session) {
 	s.fleet.foldMu.Lock()
 	fold := s.fleet.folds[mid]
 	s.fleet.foldMu.Unlock()
-	s.todos.mu.RLock()
-	convworkapply.Decorate(list, todoWorkSource(s.todos.todos), fold.TodoLinked())
-	s.todos.mu.RUnlock()
+	s.todos.workCache.DecorateCached(list, time.Now(), s.todos.gen.Load(), s.withTodoWorkSource, fold.TodoLinked())
 }
 
 func (s *Service) supervisedQuietUnreadEnabled() bool {

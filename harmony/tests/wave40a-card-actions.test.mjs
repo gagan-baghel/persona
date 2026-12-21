@@ -632,3 +632,34 @@ test('UI source guards: zero hex literals, zero JSON.stringify ForEach keys, D4 
   assert.match(verifySrc, /card_action_verify_stale/);
   assert.match(verifySrc, /enterTextInput\(\)/);
 });
+
+test('outwardPlace strips userinfo, outwardSafeMarkdown rewrites balanced-paren URLs and quoted ref defs, and outwardPlainText preserves inline code spans', () => {
+  // 1. outwardPlace must expose the real host and strip userinfo credentials
+  assert.equal(outwardPlace('https://trusted.example@evil.example/login'), 'evil.example');
+  assert.equal(outwardPlace('https://user:secret@docs.example.com:8443/path'), 'docs.example.com:8443');
+  assert.equal(outwardPlace('https://docs.example.com:443/path'), 'docs.example.com');
+  assert.equal(outwardPlace('http://docs.example.com:80/path'), 'docs.example.com');
+
+  // 2. Balanced-parentheses URLs in Markdown images & links must be rewritten (no live auto-loading image bypass)
+  const md = outwardSafeMarkdown(
+    [
+      '![Diagram](https://img.example.com/chart_(1).png)',
+      'See [Wiki](https://en.wikipedia.org/wiki/Markdown_(markup)) and [Angle](<https://docs.example.com/a_(b)>)',
+      '> [ref]: https://hidden.example.com/pic.jpg'
+    ].join('\n')
+  );
+  assert.equal(/!\[Diagram\]/.test(md), false, 'image URL with balanced parens must not stay as auto-loading Markdown image');
+  assert.match(md, /\[Picture: img\.example\.com · Diagram\]\(https:\/\/img\.example\.com\/chart_\(1\)\.png\)/);
+  assert.match(md, /\[Wiki\]\(https:\/\/en\.wikipedia\.org\/wiki\/Markdown_\(markup\)\) \(en\.wikipedia\.org\)/);
+  assert.match(md, /\[Angle\]\(https:\/\/docs\.example\.com\/a_\(b\)\) \(docs\.example\.com\)/);
+  assert.match(md, /^> \\\[ref\]: https:\/\/hidden\.example\.com\/pic\.jpg$/m);
+
+  // 3. outwardPlainText handles balanced-paren URLs and preserves inline backtick code spans
+  const plain = outwardPlainText(
+    'See [Wiki](https://en.wikipedia.org/wiki/Markdown_(markup)), ![Chart](https://img.example.com/chart_(1).png), and run `echo [docs](https://docs.example.com/a)`'
+  );
+  assert.equal(
+    plain,
+    'See Wiki (en.wikipedia.org), Picture: img.example.com · Chart, and run `echo [docs](https://docs.example.com/a)`'
+  );
+});

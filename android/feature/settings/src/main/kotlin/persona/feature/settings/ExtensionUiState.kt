@@ -1268,6 +1268,12 @@ internal class ExtensionViewModel(
      */
     suspend fun keepFresh() {
         state.map(ExtensionViewText::refreshAt).distinctUntilChanged().collectLatest { at ->
+            // The response that moved refreshAt may have cancelled its own invalidation follow-up. This new round is
+            // active again, so retry it before a null refreshAt can park a visible page. Hidden or loading pages wait.
+            if (stale && shown && !state.value.loading) {
+                stale = false
+                load(keepTyped = true)
+            }
             at ?: return@collectLatest
             delay((at - now()).coerceAtLeast(0))
             load(keepTyped = true)

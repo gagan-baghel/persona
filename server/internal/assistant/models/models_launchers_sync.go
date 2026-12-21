@@ -135,7 +135,13 @@ func (c *Component) refreshGatewayModels(ctx context.Context, l StoredLauncher, 
 
 func (c *Component) saveGatewayCatalog(ctx context.Context, fetched StoredLauncher, catalog *gatewayModelCatalog) bool {
 	c.models.Mu.Lock()
-	defer c.models.Mu.Unlock()
+	publish := false
+	defer func() {
+		c.models.Mu.Unlock()
+		if publish {
+			c.PushManaged(context.WithoutCancel(ctx), "")
+		}
+	}()
 	if ctx.Err() != nil {
 		return false
 	}
@@ -148,13 +154,16 @@ func (c *Component) saveGatewayCatalog(ctx context.Context, fetched StoredLaunch
 		gatewayDiscoveryConnection(list[i]) != gatewayDiscoveryConnection(fetched) {
 		return false
 	}
+	beforeRev := list[i].SavedRev()
 	list[i].GatewayCatalog = catalog
+	changedResolution := beforeRev != list[i].SavedRev()
 	if err := c.PutSetting(ctx, LaunchersManagedKey, persistedLaunchers(list)); err != nil {
 		return false
 	}
-	// The catalog is a manager projection. Publishing it as node configuration would change the provider's revision
-	// or restart a running process even though the user did not edit the provider.
+	// Catalog rows stay a manager projection. Only a changed alias resolution changes the delivered Rev and
+	// publishes it; an unchanged result neither invalidates pulled node entries nor interrupts running processes.
 	c.invalidateGatewayModelRows(fetched.Name)
+	publish = changedResolution
 	return true
 }
 
@@ -343,9 +352,25 @@ func UnlistedGatewayModel(l StoredLauncher, model string) (string, bool) {
 	return model, true
 }
 
-// unlistedFallbackTarget judges only an automatic target/default choice. A caller's explicit model remains forced.
+// UnlistedGatewayCandidate resolves an accepted family or catalog alias before checking the saved gateway catalog.
+// Unknown catalogs and launchers stay unknown; an empty candidate model still checks the launcher's default.
+func (c *Component) UnlistedGatewayCandidate(ctx context.Context, machine, launcher, model string) (string, bool) {
+	l, ok := c.ManagedNamed(ctx, launcher)
+	if !ok {
+		return "", false
+	}
+	if l.GatewayCatalog != nil && len(l.GatewayCatalog.Models) > 0 && strings.TrimSpace(model) != "" {
+		if resolved, offered := c.ResolveCandidateModel(ctx, machine, launcher, model); offered {
+			model = resolved
+		}
+	}
+	return UnlistedGatewayModel(l, model)
+}
+
+// unlistedFallbackTarget judges only an automatic target/default choice. Expansion carries a caller's forced model
+// into targets that do not pin their own; a different pinned model remains subject to the catalog check.
 func unlistedFallbackTarget(stored []StoredLauncher, target proto.FallbackTarget, forcedModel string) (string, bool) {
-	if strings.TrimSpace(forcedModel) != "" {
+	if forced, model := strings.TrimSpace(forcedModel), strings.TrimSpace(target.Model); forced != "" && (model == "" || model == forced) {
 		return "", false
 	}
 	name, ok := strings.CutPrefix(target.Provider, "launcher.")

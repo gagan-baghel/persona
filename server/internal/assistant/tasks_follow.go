@@ -692,6 +692,9 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 	rawAgents, reached := s.taskAgentsReached(ctx, t)
 	gone := supersededAgents(t, rawAgents)
 	curRaw := currentTaskAgents(rawAgents, gone)
+	if reached {
+		curRaw = s.stoppedHistory(ctx, t, curRaw, gone)
+	}
 	provenStopped := map[[2]string]bool{}
 	for _, c := range curRaw {
 		if taskapp.ProvenStoppedRow(c) {

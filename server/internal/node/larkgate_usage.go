@@ -28,6 +28,6 @@ func (n *Node) hasGateUsageWrapper(launchCwd string, g proto.CommandGate) bool {
 	if launchCwd == "" || !safeCommandName(g.Command) || script == "" {
 		return false
 	}
-	body, err := readSafeRegularBodyFile(filepath.Join(n.assistantBin(launchCwd), g.Command))
+	body, err := larkgate.ReadSafeRegularBodyFile(filepath.Join(n.assistantBin(launchCwd), g.Command))
 	return err == nil && string(body) == gateCommandWrapper(g, script)
 }

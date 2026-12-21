@@ -1005,6 +1005,15 @@ var Points = map[string]Point{
 		}
 		return p.ID, checkRepositoryProvider(p)
 	}},
+	// deployment_verifiers: a read-only verifier that checks whether a target environment is running a commit
+	// for repositories on the declared hosts or exact repositories (deploy.check; deployment.schema.json).
+	"deployment_verifiers": {Name: "deployment_verifiers", Namespace: "deploy", Version: 1, NeedsRPC: true, Item: func(raw json.RawMessage) (string, error) {
+		var p DeploymentVerifierItem
+		if err := strict(raw, &p); err != nil {
+			return "", err
+		}
+		return string(p.ID), checkDeploymentVerifier(p)
+	}},
 	// text_lookup: a dictionary the apps ask for the meaning of a word the user taps (text_lookup.state / lookup / save /
 	// remove, docs/extensions/extensions.md "Looking up a word"). Only English for now.
 	"text_lookup": {Name: "text_lookup", Namespace: "text_lookup", Version: 1, NeedsRPC: true, Item: func(raw json.RawMessage) (string, error) {

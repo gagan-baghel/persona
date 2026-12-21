@@ -117,6 +117,8 @@ type Msg struct {
 	Idle                 bool              `json:"idle,omitempty"`                   // switch: recheck with the requesting slot right before release
 	Busy                 bool              `json:"busy,omitempty"`                   // switch_failed: aborted because the requesting slot answered busy
 	Seq                  int64             `json:"seq,omitempty"`                    // ask_idle / idle correlation number
+	HandoverGen          int64             `json:"handover_gen,omitempty"`           // child-mode manager handover generation (G+1)
+	HandoverTakeBack     bool              `json:"handover_takeback,omitempty"`      // child-mode rollback asks old child for <G+1>:takeback
 	OK                   bool              `json:"ok,omitempty"`
 	Reason               string            `json:"reason,omitempty"`
 }
@@ -210,8 +212,9 @@ func Status(control string) (Msg, error) {
 }
 
 // Hold queues new connections before an external stop and permits eligible relays to replay.
+// It is used by an explicit deployment cutover, which does not require fleet idleness.
 func Hold(control string) (Msg, error) {
-	return command(control, Msg{T: MsgHold}, 10*time.Second, nil)
+	return command(control, Msg{T: MsgHold, Kind: KindDeploy}, 10*time.Second, nil)
 }
 
 // Unhold resumes routing to the serving slot after a canceled cutover.

@@ -187,6 +187,10 @@ const ConfigDirClaudeOnly = "config_dir is only supported for Claude assistant c
 
 // StartParams is assistant.start's params.
 type StartParams struct {
+	// Task explicitly creates a managed task with its own conversation and scoped shared memory.
+	// TaskText retains an adapter's raw request before its message-source envelope is added.
+	TaskText            string        `json:"-"`
+	Task                bool          `json:"task,omitempty"`
 	RequireLauncher     bool          `json:"-"` // start on the requested preset or refuse before sending
 	TaskModel           *ModelBinding `json:"-"`
 	Cwd                 string        `json:"-"` // internal scheduled task directory; validated on the target computer
