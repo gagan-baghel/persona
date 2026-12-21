@@ -733,8 +733,11 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 			}
 		}
 	}
-	if err := permconfirm.RefuseUnstartablePlan(len(p.Tasks), scope == nil && !automatic, func(i int) assistantwire.TaskPermissionPreview { return s.previewTaskPermission(ctx, p.Tasks[i], "") }); err != nil {
-		return "", err // what the owner's Start card would show as a task nobody can start
+	if err := permconfirm.RefuseUnstartablePlan(scope == nil && !automatic, func() (assistantwire.PlanPermissionReview, error) {
+		rev, err := s.reviewPlanPermissions(ctx, p, nil, planStartOptions{}) // the review the owner's Start card shows
+		return rev.Review(), err
+	}); err != nil {
+		return "", err
 	}
 	var replacement *TaskPlan
 	if automatic && pending != nil {
@@ -964,7 +967,6 @@ func (s *Service) applyPlanPrivacy(ctx context.Context, machine, sessionID strin
 	}
 	return policy, space
 }
-
 func (s *Service) appendPlanFeed(ctx context.Context, sessionID string, plan *TaskPlan, now time.Time) {
 	stored := *s.planWithSpace(ctx, plan)
 	stored.Start = nil
@@ -972,12 +974,10 @@ func (s *Service) appendPlanFeed(ctx context.Context, sessionID string, plan *Ta
 		s.logf("task plan %s: feed: %v", plan.ID, err)
 	}
 }
-
 func (s *Service) planReceiptNotes(ctx context.Context, tasks []PlanTask, startHints, conflicts string) string {
 	return startHints + s.inboxPlanNotes(ctx, tasks) + conflicts + taskPlanEstimateNotes(tasks) +
 		taskPlanDueNotes(tasks, s.location(ctx)) + taskPlanRoutingNotes(tasks)
 }
-
 func (s *Service) planReceiptLinks(ctx context.Context, tasks []PlanTask) string {
 	web := s.webBase(ctx)
 	if web == "" {
@@ -1110,11 +1110,9 @@ func applyPlanEdit(t *PlanTask, e PlanTask) error {
 	}
 	return nil
 }
-
 func agyRestrictionLabel(origin string, guest bool) string {
 	return planproposal.AgyRestrictionLabel(origin, guest)
 }
-
 func (s *Service) writePlanStartErr(w http.ResponseWriter, r *http.Request, err error) {
 	lang := s.requestLang(r)
 	permconfirm.WritePlanStartErr(w, lang, err, func(w http.ResponseWriter) bool {
@@ -1354,6 +1352,11 @@ func (s *Service) reviewPlanPermissions(ctx context.Context, p *TaskPlan, edits 
 			}
 			if cand.Machine == "" && cand.Pool == "" && !cand.backendWorkspace() && !cand.containerWorkspace() {
 				if err := s.normalizePlacementConstraints(ctx, &cand); err == nil {
+					cand.PlacementConstraints = permconfirm.StartableCandidates(cand.PlacementConstraints, s.devices(ctx), func(id string) assistantwire.TaskPermissionPreview {
+						placed := cand
+						placed.Machine = id
+						return s.previewTaskPermission(ctx, placed, requested)
+					})
 					if m, ok, _ := s.recommendPlanMachine(ctx, cand, newPlacement("auto", "enforce")); ok {
 						cand.Machine = m.ID
 					}
@@ -1445,7 +1448,6 @@ func (s *Service) planPushOver(id string) { s.resolveCard(id) }
 func (s *Service) planSupervisorOrchestrates(ctx context.Context, machine, sessionID string, tasks []PlanTask) bool {
 	return s.hasPlanSupervisionRole(ctx, machine, sessionID) && s.planCapabilityCovers(ctx, machine, sessionID, tasks)
 }
-
 func (s *Service) hasPlanSupervisionRole(ctx context.Context, machine, sessionID string) bool {
 	home := cmp.Or(machine, s.directionMachine(ctx, s.settings(ctx), sessionID))
 	isMain := machine == "" && s.isMain(ctx, sessionID) || machine != "" && s.isMainOn(ctx, machine, sessionID)
@@ -1460,7 +1462,6 @@ func (s *Service) hasPlanSupervisionRole(ctx context.Context, machine, sessionID
 			return false, false
 		})
 }
-
 func (s *Service) callerCapabilityCeiling(ctx context.Context, machine, sessionID string, assistantEntry ...bool) (string, string) {
 	machine = s.canonical(machine)
 	resolved, resOK := s.resolvedLaunchFor(ctx, machine, sessionID)
@@ -1477,7 +1478,6 @@ func (s *Service) callerCapabilityCeiling(ctx context.Context, machine, sessionI
 	trusted := (len(assistantEntry) > 0 && assistantEntry[0] && !s.dispatchedAgent(ctx, machine, sessionID)) || s.isMain(ctx, sessionID) || s.supervisionRoleOf(ctx, sessionID).IsLeader() || ok && c.Assistant
 	return permconfirm.CallerCapabilityCeiling(sessionID, resOK, resolved.Capability, resolved.LegacyMode, roErr != nil, readonly, proof.Valid() && proof.Session == sessionID, proof.Class, trusted, c.PermissionMode)
 }
-
 func (s *Service) planCallerCapabilityCeiling(ctx context.Context, machine, sessionID string) int {
 	level, _ := s.callerCapabilityCeiling(ctx, machine, sessionID, true)
 	return dispatchcap.PlanCeilingRank(level)

@@ -385,15 +385,54 @@ func RefuseUnstartable(p assistantwire.TaskPermissionPreview) error {
 		p.Launcher, p.Machine, models.KindName(p.Agent), p.Requested, modeCapability(p.Requested), acceptedCapabilities(p.AllowedModes))
 }
 
-// RefuseUnstartablePlan applies RefuseUnstartable to a plan's n tasks when the owner's Start card is what would start
-// them (card); preview(i) is task i's card preview.
-func RefuseUnstartablePlan(n int, card bool, preview func(int) assistantwire.TaskPermissionPreview) error {
-	for i := 0; card && i < n; i++ {
-		if err := RefuseUnstartable(preview(i)); err != nil {
+// RefuseUnstartablePlan refuses a plan the owner's Start card is what would start (card) when review, the card's own
+// permission review, finds a task in it that cannot start (RefuseUnstartable). A review that fails refuses nothing:
+// the card then says what it can.
+func RefuseUnstartablePlan(card bool, review func() (assistantwire.PlanPermissionReview, error)) error {
+	if !card {
+		return nil
+	}
+	rev, err := review()
+	if err != nil {
+		return nil
+	}
+	for i, p := range rev.Permissions {
+		if err := RefuseUnstartable(p); err != nil {
 			return fmt.Errorf("task %d: %w", i+1, err)
 		}
 	}
 	return nil
+}
+
+// StartableCandidates narrows the placement of a task the owner's Start card will place (no machine named) to the
+// computers where its card preview, preview(id) with the task placed on id, can start it: one whose launcher cannot
+// run the mode asked (unsupported) is dropped, so the card never offers a task nobody can start and nothing is
+// downgraded to fit. The candidates are the task's own candidate_machines, else every device. pc comes back as it is
+// when none is dropped, or when every one would be (the card then says why).
+func StartableCandidates(pc *assistantwire.PlacementConstraints, devices []assistantwire.Device, preview func(string) assistantwire.TaskPermissionPreview) *assistantwire.PlacementConstraints {
+	var ids, keep []string
+	if pc != nil {
+		ids = pc.CandidateMachines
+	}
+	if len(ids) == 0 {
+		for _, d := range devices {
+			ids = append(ids, d.ID)
+		}
+	}
+	for _, id := range ids {
+		if preview(id).Reason != "unsupported" {
+			keep = append(keep, id)
+		}
+	}
+	if len(keep) == 0 || len(keep) == len(ids) {
+		return pc
+	}
+	narrowed := assistantwire.PlacementConstraints{}
+	if pc != nil {
+		narrowed = *pc
+	}
+	narrowed.CandidateMachines = keep
+	return &narrowed
 }
 
 // modeCapability is the task_plan capability that asks for mode.

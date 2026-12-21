@@ -1,6 +1,8 @@
 package permconfirm_test
 
 import (
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -57,15 +59,46 @@ func TestRefuseUnstartableNamesAcceptedCapabilities(t *testing.T) {
 	if err := permconfirm.RefuseUnstartable(p); err == nil || !strings.Contains(err.Error(), "any permission mode") {
 		t.Fatalf("refusal with no modes = %v", err)
 	}
-	if err := permconfirm.RefuseUnstartablePlan(2, false, func(int) assistantwire.TaskPermissionPreview { return p }); err != nil {
+	review := func() (assistantwire.PlanPermissionReview, error) {
+		return assistantwire.PlanPermissionReview{Permissions: []assistantwire.TaskPermissionPreview{{}, p}}, nil
+	}
+	if err := permconfirm.RefuseUnstartablePlan(false, review); err != nil {
 		t.Fatalf("a plan that starts by itself was refused: %v", err)
 	}
-	if err := permconfirm.RefuseUnstartablePlan(2, true, func(i int) assistantwire.TaskPermissionPreview {
-		if i == 0 {
-			return assistantwire.TaskPermissionPreview{}
-		}
-		return p
-	}); err == nil || !strings.HasPrefix(err.Error(), "task 2: ") {
+	if err := permconfirm.RefuseUnstartablePlan(true, review); err == nil || !strings.HasPrefix(err.Error(), "task 2: ") {
 		t.Fatalf("card plan refusal = %v, want task 2 named", err)
+	}
+	if err := permconfirm.RefuseUnstartablePlan(true, func() (assistantwire.PlanPermissionReview, error) {
+		return assistantwire.PlanPermissionReview{}, errors.New("review failed")
+	}); err != nil {
+		t.Fatalf("a failed review refused the plan: %v", err)
+	}
+}
+
+// The Start card places a task that names no computer only on one whose launcher can start it as asked; nothing is
+// narrowed when no computer is refused or when every one is.
+func TestStartableCandidatesDropsComputersThatCannotStartTheTask(t *testing.T) {
+	devices := []assistantwire.Device{{ID: "mac"}, {ID: "box"}, {ID: "spare"}}
+	refuse := func(ids ...string) func(string) assistantwire.TaskPermissionPreview {
+		return func(id string) assistantwire.TaskPermissionPreview {
+			if slices.Contains(ids, id) {
+				return assistantwire.TaskPermissionPreview{Reason: "unsupported"}
+			}
+			return assistantwire.TaskPermissionPreview{Reason: "unverified"}
+		}
+	}
+	got := permconfirm.StartableCandidates(&assistantwire.PlacementConstraints{OS: "darwin"}, devices, refuse("mac"))
+	if got == nil || got.OS != "darwin" || !slices.Equal(got.CandidateMachines, []string{"box", "spare"}) {
+		t.Fatalf("narrowed = %+v, want box and spare with the task's own constraints kept", got)
+	}
+	got = permconfirm.StartableCandidates(&assistantwire.PlacementConstraints{CandidateMachines: []string{"mac", "spare"}}, devices, refuse("mac"))
+	if !slices.Equal(got.CandidateMachines, []string{"spare"}) {
+		t.Fatalf("narrowed own candidates = %v, want spare", got.CandidateMachines)
+	}
+	if got := permconfirm.StartableCandidates(nil, devices, refuse()); got != nil {
+		t.Fatalf("nothing refused, yet narrowed to %+v", got)
+	}
+	if got := permconfirm.StartableCandidates(nil, devices, refuse("mac", "box", "spare")); got != nil {
+		t.Fatalf("every computer refused, yet narrowed to %+v", got)
 	}
 }
