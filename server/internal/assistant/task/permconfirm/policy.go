@@ -298,7 +298,7 @@ func EvaluateResolvedPermission(
 			MarkAgentManaged(p)
 			return
 		}
-		if p.Reason = "unverified"; !readonlyIntent {
+		if *p = Unverified(*p, CauseAgentUnknown); !readonlyIntent {
 			p.Requested = cmp.Or(taskPerm, dispatchcap.TaskWorkspaceMode(taskCap, r, callerPerm, false), r.ConfiguredLegacyMode())
 		}
 		return
@@ -353,7 +353,7 @@ func EvaluateResolvedPermission(
 // UnverifiedPreview builds an unverified preview for a task whose target cannot be verified ahead of start.
 func UnverifiedPreview(title, prompt, machine, cwd string, workspace any, launcher, runDir, requested string, rolePipeline any) assistantwire.TaskPermissionPreview {
 	return assistantwire.TaskPermissionPreview{
-		Requested: requested, Reason: "unverified", Machine: machine,
+		Requested: requested, Reason: "unverified", UnverifiedCause: CauseTargetUnresolved, Machine: machine,
 		Launcher: launcher, Workspace: runDir, AllowedModes: []string{},
 		Revision: Revision([]any{title, prompt, machine, cwd, workspace, launcher, requested, rolePipeline}),
 	}
@@ -483,14 +483,14 @@ func samePreviewSlice(a, b []assistantwire.TaskPermissionPreview) bool {
 	}
 	for i := range a {
 		pa, pb := a[i], b[i]
-		// owner_confirmable is the server's own note on the row, derived from the rest of it: a client from before the
-		// field drops it when it sends the preview back, and ownerConfirms reads it from the fresh row only.
-		pa.OwnerConfirmable, pb.OwnerConfirmable = false, false
-		if len(pa.AllowedModes) == 0 && len(pb.AllowedModes) == 0 {
-			pa.AllowedModes, pb.AllowedModes = nil, nil
-		}
 		if ownerConfirms(pa, pb) {
 			pa.Source = pb.Source // the owner's confirmation marks the row it confirms, nothing else differs
+		}
+		// owner_confirmable and unverified_cause are the server's own notes on the row, derived from the rest of it: a
+		// client from before a note drops it when it sends the preview back, and ownerConfirms reads the fresh row only.
+		pa.OwnerConfirmable, pb.OwnerConfirmable, pa.UnverifiedCause, pb.UnverifiedCause = false, false, "", ""
+		if len(pa.AllowedModes) == 0 && len(pb.AllowedModes) == 0 {
+			pa.AllowedModes, pb.AllowedModes = nil, nil
 		}
 		if !reflect.DeepEqual(pa, pb) {
 			return false

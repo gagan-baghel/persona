@@ -1266,7 +1266,7 @@ func (s *Service) previewTaskPermission(ctx context.Context, t PlanTask, request
 	}
 	m, ok := s.machineByName(ctx, t.Machine)
 	if !ok || !m.Reachable {
-		return p
+		return permconfirm.Unverified(p, permconfirm.CauseComputerOffline)
 	}
 	t.Machine, t.MachinePolicy = m.ID, machineFixed
 	if defaults, _, apply := s.taskStartDefaults(ctx, &t); apply {

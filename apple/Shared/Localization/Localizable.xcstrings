@@ -330006,6 +330006,167 @@
         }
       }
     },
+    "Persona can’t tell which Agent the launcher “%@” runs, so it can’t check this permission for you. [Agent Permissions]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona can’t tell which Agent the launcher “%@” runs, so it can’t check this permission for you."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ランチャー「%@」がどの Agent を実行するか Persona では判別できないため、この権限を確認できません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona 认不出启动器「%@」会运行哪个 Agent，没法替你核对权限。"
+          }
+        }
+      }
+    },
+    "Persona can’t tell which Agent this task’s launcher runs, so it can’t check this permission for you. [Agent Permissions]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona can’t tell which Agent this task’s launcher runs, so it can’t check this permission for you."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このタスクのランチャーがどの Agent を実行するか Persona では判別できないため、この権限を確認できません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona 认不出这项任务的启动器会运行哪个 Agent，没法替你核对权限。"
+          }
+        }
+      }
+    },
+    "Ask Persona to switch to a launcher it recognizes, such as Claude Code or Codex, or tap “%@” to pick another computer. [Agent Permissions]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ask Persona to switch to a launcher it recognizes, such as Claude Code or Codex, or tap “%@” to pick another computer."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Claude Code や Codex など判別できるランチャーに切り替えるよう Persona に頼むか、「%@」で別のコンピュータを選んでください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可以跟 Persona 说换成 Claude Code 或 Codex 这类认得出的启动器，或者点「%@」换一台电脑。"
+          }
+        }
+      }
+    },
+    "%@ isn’t connected right now. [Agent Permissions]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ isn’t connected right now."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ は今つながっていません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 现在没连上。"
+          }
+        }
+      }
+    },
+    "Start it once the computer is back, or tap “%@” to pick another one. [Agent Permissions]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start it once the computer is back, or tap “%@” to pick another one."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "つながってから開始するか、「%@」で別のコンピュータを選んでください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等它连上后再开，或者点「%@」换一台电脑。"
+          }
+        }
+      }
+    },
+    "Persona couldn’t settle ahead of time the computer, folder or launcher this task needs. [Agent Permissions]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona couldn’t settle ahead of time the computer, folder or launcher this task needs."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このタスクに必要なコンピュータ・フォルダ・ランチャーを、Persona が事前に決められませんでした。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona 没法提前定下这项任务要用的电脑、文件夹或启动器。"
+          }
+        }
+      }
+    },
+    "Tap “%@” to pick a computer, or tell Persona what to change. [Agent Permissions]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap “%@” to pick a computer, or tell Persona what to change."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」でコンピュータを選ぶか、どう変えるかを Persona に伝えてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点「%@」选好电脑，或者跟 Persona 说要怎么调整。"
+          }
+        }
+      }
+    },
     "Persona can’t confirm which Agent will run on this computer. If you confirm, it starts with the selected permission. [Agent Permissions]": {
       "extractionState": "manual",
       "localizations": {
