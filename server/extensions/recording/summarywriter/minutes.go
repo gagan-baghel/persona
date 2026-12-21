@@ -426,6 +426,9 @@ func (s *Service) completeJSON(ctx context.Context, purpose, system, user string
 
 // recordMinutesFailure applies the legacy failure counters and state plan.
 func (s *Service) recordMinutesFailure(ctx context.Context, did kbdoc.DomainID, err error) (*minutesResult, error) {
+	if isModelOutage(err) || errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+		return nil, err
+	}
 	now := s.clock()
 	reason, timeout := classifyMinutesError(err)
 	becameFailed := false

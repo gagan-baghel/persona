@@ -3,6 +3,7 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -274,8 +276,15 @@ func answerCard(t *testing.T, ctx context.Context, s *assistant.Service, cardID 
 
 func answerCardExpectEnded(t *testing.T, ctx context.Context, s *assistant.Service, cardID string, allow bool) {
 	t.Helper()
-	if err := tryAnswerCard(ctx, s, cardID, allow); err == nil {
-		t.Fatalf("answer card %s: expected terminal not-pending error, got nil", cardID)
+	err := tryAnswerCard(ctx, s, cardID, allow)
+	if !errors.Is(err, approvaldurable.ErrNotPending) {
+		t.Fatalf("answer card %s: err = %v, want approvaldurable.ErrNotPending", cardID, err)
+	}
+	got := i18n.Localize(err, i18n.En)
+	wantStale := i18n.T(i18n.En, "assistant-answered.ended_stale")
+	wantConflict := i18n.T(i18n.En, "assistant-models.err_conflict")
+	if got != wantStale && got != wantConflict {
+		t.Fatalf("answer card %s: localized error = %q, want %q or %q (approval_stale)", cardID, got, wantStale, wantConflict)
 	}
 }
 
@@ -541,7 +550,7 @@ func TestPersonaSettingsBatchDeclineAndStaleAtomicity(t *testing.T) {
 	if err := store.PutSetting(ctx, "tasks.trust", []string{"retired|/srv/old/app|edit", "box|/srv/dev/concurrent|edit"}); err != nil {
 		t.Fatal(err)
 	}
-	answerCard(t, ctx, s, card.ID, true)
+	answerCardExpectEnded(t, ctx, s, card.ID, true)
 	res = <-done
 	if res.IsError || !strings.Contains(res.Content[0].Text, "fresh approval") {
 		t.Fatalf("expected stale fresh-approval message, got %+v", res)
@@ -567,7 +576,7 @@ func TestPersonaSettingsBatchDeclineAndStaleAtomicity(t *testing.T) {
 	if err := store.PutSetting(ctx, "assistant", map[string]any{"leader_acceptance_prompt": "Concurrent prompt"}); err != nil {
 		t.Fatal(err)
 	}
-	answerCard(t, ctx, s, card.ID, true)
+	answerCardExpectEnded(t, ctx, s, card.ID, true)
 	res = <-done
 	if res.IsError || !strings.Contains(res.Content[0].Text, "fresh approval") {
 		t.Fatalf("expected stale fresh-approval message on setting race, got %+v", res)

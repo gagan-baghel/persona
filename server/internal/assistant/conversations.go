@@ -875,7 +875,8 @@ func (s *Service) admitRelay(to string, msg relayMsg, durable bool) (int, error)
 	applyAdmit := func(rs *relayState) {
 		item := msg
 		item.QueuedAt, item.Depth = now, len(rs.Queue[to])+1
-		rs.Queue[to] = reconcile.AdmitWakeIntoQueue(rs.Queue[to], item, b.draining[to], metaOf,
+		pinHead := b.draining[to] || len(rs.Queue[to]) > 0 && isRelayHeadPinned(rs.Queue[to][0])
+		queue := reconcile.AdmitWakeIntoQueue(rs.Queue[to], item, b.draining[to], metaOf,
 			func(cur, inc relayMsg) relayMsg {
 				if cur.OnceID == "" {
 					cur.OnceID = relayMsgID(to, cur)
@@ -899,6 +900,7 @@ func (s *Service) admitRelay(to string, msg relayMsg, durable bool) (int, error)
 				}
 				return inc
 			})
+		rs.Queue[to] = supervisequeue.OrderQueued(queue, pinHead, relayQueueTier)
 		if signals, structured := decodeDigestSignals(item.Signals); item.Tool == superviseTool && structured {
 			ackSupervisePendingLocked(rs.SupervisePending, signals)
 			if len(rs.SupervisePending) == 0 {
@@ -1301,7 +1303,7 @@ func (s *Service) conversationsInScope(ctx context.Context, withArchived bool, c
 				continue
 			}
 			targetSpace := spaceOf(c)
-			if s.crossSpaceDenied(ctx, callerSpace, targetSpace) || !listScopeIncludes(scope, targetSpace) {
+			if s.crossSpaceDenied(ctx, callerSpace, targetSpace) || spaceprofileadapt.CheckListScope(scope, targetSpace) != nil {
 				continue
 			}
 			c.MachineID = cmp.Or(c.MachineID, machine)
@@ -1317,17 +1319,22 @@ func (s *Service) conversationsInScope(ctx context.Context, withArchived bool, c
 			continue // never let a DB placeholder replace a row a computer actually listed
 		}
 		targetSpace := spaceOf(c)
-		if s.crossSpaceDenied(ctx, callerSpace, targetSpace) || !listScopeIncludes(scope, targetSpace) {
+		if s.crossSpaceDenied(ctx, callerSpace, targetSpace) || spaceprofileadapt.CheckListScope(scope, targetSpace) != nil {
 			continue
 		}
 		list = append(list, c)
 	}
+	if !s.crossSpaceDenied(ctx, callerSpace, "") && spaceprofileadapt.CheckListScope(scope, "") == nil {
+		list = s.preserveOfflineConversations(ctx, here, "", list)
+	}
 	return s.dedupeAssistantConversations(here, list), here.Main
 }
-func listScopeIncludes(scope spaceprofile.ListScope, raw string) bool {
-	slug, f := kitoutcome.Unpack(spaceprofileadapt.SlugOf(raw))
-	return f == nil && scope.Includes(slug)
+
+// ListScopeIncludes lets the schedule host share the conversation tool's scope validation.
+func (scheduleHost) ListScopeIncludes(scope spaceprofile.ListScope, raw string) bool {
+	return spaceprofileadapt.CheckListScope(scope, raw) == nil
 }
+
 func (s *Service) resolveListScopeJSON(ctx context.Context, self string, raw json.RawMessage) (string, spaceprofile.ListScope, error) {
 	callerSpace, _ := s.knownSpace(ctx, self)
 	resolved, f := kitoutcome.Unpack(spaceprofileadapt.ResolveListScopeJSON(callerSpace, string(raw)))
@@ -1691,7 +1698,7 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 	if err != nil {
 		return "", err
 	}
-	event := s.relaySystemEvent(sctx, relayMsgID(relayNewKey, msg), msg)
+	event := s.conversationOpeningEvent(sctx, msg)
 	c, err := s.startSystemEvent(sctx, targetMachine, event, func(machine, body string) (proto.Session, error) {
 		delivery := msg
 		delivery.Text, speed = body, s.models().AssistantStartSpeedOf(sctx, cmp.Or(machine, s.settings(sctx).MachineID), preset)
@@ -1851,7 +1858,7 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	var fanoutPrev time.Time
 	var fanoutHadPrev bool
 	fanoutAt := time.Now()
-	if quote == nil && !effectiveUrgent {
+	if quote == nil && (!cfg.UrgentRelay || !effectiveUrgent) {
 		admitted, prev, hadPrev := s.admitFanout(ctx, self, c.SessionID, fanoutAt)
 		if !admitted {
 			n, ok := s.keepRelayLater(c.SessionID, relayMsg{From: self, FromTitle: from, Tool: "conversation_send", Text: a.Text, At: fanoutAt.UTC(), DeferredWake: true, ContentTaint: ct})

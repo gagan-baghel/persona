@@ -55,7 +55,6 @@
   "relay_wait_owner_turn": "用户正在目标对话中进行当前轮次",
   "relay_wait_running": "目标对话仍在执行当前轮次",
   "relay_wait_running_pos": "目标对话仍在执行当前轮次（队列第 {pos}/{total} 位）",
-  "relay_wait_owner_presence": "用户刚在该对话发过消息，正在等待 2 分钟静默窗口结束",
   "relay_wait_queued_pos": "正在前面排队消息之后等待（队列第 {pos}/{total} 位）",
   "relay_wait_default": "正在等待目标对话接收排队消息",
   "a2a_wait_behind_task": "前面仍有更早的 A2A 任务正在目标会话中执行。",

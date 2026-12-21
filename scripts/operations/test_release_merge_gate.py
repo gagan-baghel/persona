@@ -40,7 +40,7 @@ class ReleaseMergeGateTests(unittest.TestCase):
                          artifacts=[{"name": "latest.json", "sha256": "a"*64}])
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "plan.json"
-            path.write_text(json.dumps(self.plan))
+            path.write_text(json.dumps(self.plan), encoding="utf-8")
             self.proof = gate.checks.receipt(path, 121, 901, "d"*64)
         self.artifact = {"name": "release-pr-verified-7-" + MERGE, "expired": False, "id": 901,
                          "workflow_run": {"id": 121}, "digest": "sha256:" + "d"*64}

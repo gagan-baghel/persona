@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	kitoutcome "github.com/nwverse/persona/server/internal/domainkit/outcome"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // relayLaterSend is the quiet context reserved before the first node write under a delivery ID (an assistant.send
@@ -219,8 +220,8 @@ func (s *Service) keepRelayLaterWithStatus(to string, msg relayMsg, now time.Tim
 		b.st.Later = map[string][]relayMsg{}
 	}
 	q := b.st.Later[to]
-	if msg.Tool == prFollowupTool && msg.OnceID != "" && slices.ContainsFunc(q, func(old relayMsg) bool {
-		return old.Tool == msg.Tool && old.OnceID == msg.OnceID
+	if msg.Tool != externalQuietTool && msg.OnceID != "" && slices.ContainsFunc(q, func(old relayMsg) bool {
+		return old.Tool == msg.Tool && old.OnceID == msg.OnceID && (msg.Tool == prFollowupTool || old.Text == msg.Text && old.Signals == msg.Signals)
 	}) {
 		s.deleteRelayLaterBestEffortLocked(ls, expiredIDs, nil, noted)
 		return len(q), now.Add(relayLaterKeep), true, nil
@@ -701,7 +702,7 @@ func (s *Service) budgetQuietRelays(ctx context.Context, machine, session, once 
 	instruction, _, _ := strings.Cut(rest, "\n")
 	event := systemEvent{budget: eventFYIBytes, key: once, title: "Quiet conversation relays", source: "conversations",
 		status: "fyi", payload: text}
-	frame := len(head) + len(instruction) + len(closing) + 2 + len(eventSummaryJSON(strings.Repeat("0", eventIDLen), event, ""))
+	frame := len(head) + len(instruction) + len(closing) + 2 + len(textfmt.SystemEventJSON(strings.Repeat("0", eventIDLen), textfmt.NewSystemEvent(event.key, event.title, event.source, event.status, event.link, event.payload, event.excerpt, event.excerptBytes), ""))
 	event.excerptBytes = max(eventFYIBytes-frame, eventExcerptBytes)
 	event.excerpt = relayfold.Index(relayLaterItems(carry.Items, s.location(ctx)), answerLanguage(s.hello(ctx).Locale), event.excerptBytes)
 	body, err := s.budgetSystemEvent(ctx, machine, session, event)

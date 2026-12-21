@@ -1483,6 +1483,13 @@ class TasksStore(
         reloadTodos()
     }
 
+    /** Hot-swaps the active role of a running role-orchestration pipeline and reloads todos. */
+    fun hotSwapRolePipeline(todo: Todo, role: String, reason: String? = null, onError: (Throwable) -> Unit) =
+        act("pipeline-swap:${todo.id}", onError) {
+            withManager(todo.manager) { api.hotSwapRolePipeline(todo.id, todo.manager, role, reason) }
+            reloadTodos()
+        }
+
     /** The current plan/feature-backed launcher suggestion, including a taken-over to-do without `plan_id`. */
     fun launcherForRetry(todo: Todo): String? =
         persona.core.domain.tasks.retryLauncher(planTaskOf(todo, plans.value), features?.value.orEmpty())

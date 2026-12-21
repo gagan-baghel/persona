@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { appendFile, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, realpath, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -182,4 +182,48 @@ test('opt-in includeIde lists editor transcripts read-only without changing defa
   assert.equal(rows[0].title, 'IDE chat')
   assert.deepEqual(rows[0].capabilities, { read: true, send: false })
   assert.equal(rows[0].read_only_reason, 'cursor_ide_read_only')
+})
+
+test('resolveProjectCwd backtracks past greedy sibling prefixes and falls back to transcriptCwd on unresolved slugs', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'persona-cursor-cwd-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  // Case 1: both <root>/foo-bar and <root>/foo/bar-baz exist.
+  const wrongSibling = join(root, 'foo-bar')
+  const nestedTarget = join(root, 'foo', 'bar-baz')
+  const actualWorkspace = join(root, 'actual-workspace')
+  await Promise.all([
+    mkdir(wrongSibling, { recursive: true }),
+    mkdir(nestedTarget, { recursive: true }),
+    mkdir(actualWorkspace, { recursive: true }),
+  ])
+
+  const nestedSlug = nestedTarget.slice(1).replace(/[/. _]/g, '-')
+  const staleSlug = join(root, 'deleted-repo').slice(1).replace(/[/. _]/g, '-')
+  const nestedDir = join(root, 'projects', nestedSlug, 'agent-transcripts')
+  const staleDir = join(root, 'projects', staleSlug, 'agent-transcripts')
+  await Promise.all([mkdir(nestedDir, { recursive: true }), mkdir(staleDir, { recursive: true })])
+
+  await writeFile(join(nestedDir, cli + '.jsonl'), line('user', 'nested project chat') + '\n')
+  await writeFile(
+    join(staleDir, editor + '.jsonl'),
+    line('user', `Workspace Path: ${actualWorkspace}\nhello from moved repo`) + '\n',
+  )
+
+  const store = cursorStore(root, { includeIde: true })
+  await store.refresh()
+  const byId = Object.fromEntries(store.rows().map(row => [row.session_id, row]))
+
+  assert.equal(
+    byId['cursor-cli-' + cli]?.cwd,
+    nestedTarget,
+    'must backtrack past foo-bar sibling to resolve foo/bar-baz',
+  )
+  assert.equal(
+    byId['cursor-cli-' + editor]?.cwd,
+    actualWorkspace,
+    'must not return partial ancestor directory when suffix is missing, allowing transcriptCwd fallback',
+  )
 })

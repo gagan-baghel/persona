@@ -3501,7 +3501,11 @@ when a hello no longer says it. The first screen and the early catalogs carry no
   the SDK's own match is exact, so for a request with a query it finds no entry, and `net.ts` adds that request's
   timings too (`http.request.*` and `network.protocol.*`, under the SDK's names). An entry's times are placed in Unix
   time with the origin as it is when the entry comes (`Date.now() - performance.now()`), as the SDK corrects its own
-  after the computer sleeps; with `performance.timeOrigin` no request matched after the first sleep (#36708).
+  after the computer sleeps; with `performance.timeOrigin` no request matched after the first sleep (#36708). A page
+  load's span also says how the page loaded (#36787): whether it was visible then (`document.visibility_at_load`, from
+  the browser's visibility-state entries), when a page that loaded hidden was first shown (`document.visible_after_ms`:
+  a tab opened or restored in the background paints only once shown, and its load and first paint include the wait),
+  whether the browser had discarded the tab (`document.was_discarded`) and how it came (`navigation.type`).
 - **Failed requests and the browser's reports**: an API request the server answered with a 5xx becomes an event
   (`httpClientIntegration`) with its route template, method, status, response size and listed headers; the browser's
   own reports (deprecations, interventions, crashes; `reportingObserverIntegration`) become events too. Every event's

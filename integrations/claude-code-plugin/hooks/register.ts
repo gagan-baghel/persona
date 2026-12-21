@@ -444,6 +444,20 @@ export const register: Register = on => {
     // detected inside poll (see the loop comment above); bumping the generation here would kill
     // polling and the permission/question bridge until the plugin is reloaded (ARK P1 on #24299).
     const terminal = e.reason === 'other' || e.reason === 'logout' || e.reason === 'prompt_input_exit'
+    const rec = asRecord(e)
+    const endedSession = typeof rec?.sessionId === 'string'
+      ? rec.sessionId
+      : typeof rec?.session_id === 'string'
+        ? rec.session_id
+        : ''
+    try {
+      handleSessionEnd($, activePerms, endedSession, terminal)
+    } catch {
+      // Session cleanup never blocks session end.
+    }
+    if (terminal || endedSession === '' || permissionAuth?.session === endedSession) {
+      permissionAuth = undefined
+    }
     if (terminal) {
       // The detached poll loop started in session.start is inside a 25 s held /poll and is not
       // awaited by the session-end chain. Bump the generation so the while-loop guard exits once
@@ -546,6 +560,36 @@ function handleTurnDone(
       turn_id: turnId,
       ...(agentId !== '' ? { agent_id: agentId } : {}),
       reason: 'turn_complete',
+    })
+  }
+}
+
+function handleSessionEnd(
+  $: Engine,
+  activePerms: Map<string, ActivePerm>,
+  endedSession: string,
+  terminal: boolean,
+): void {
+  if (activePerms.size === 0) return
+  const byTarget = new Map<string, { sock: string; sessionId: string; reqIds: string[] }>()
+  for (const entry of [...activePerms.values()]) {
+    if (!terminal && endedSession !== '' && entry.sessionId !== endedSession) continue
+    entry.cancel()
+    activePerms.delete(entry.reqId)
+    if (entry.sock === '' || entry.sessionId === '') continue
+    const targetKey = `${entry.sock}\0${entry.sessionId}`
+    let group = byTarget.get(targetKey)
+    if (group === undefined) {
+      group = { sock: entry.sock, sessionId: entry.sessionId, reqIds: [] }
+      byTarget.set(targetKey, group)
+    }
+    group.reqIds.push(entry.reqId)
+  }
+  for (const group of byTarget.values()) {
+    void notifyPermissionDone($, group.sock, {
+      session_id: group.sessionId,
+      req_ids: group.reqIds,
+      reason: 'session_end',
     })
   }
 }

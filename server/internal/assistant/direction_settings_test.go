@@ -56,7 +56,7 @@ func TestDirectionPromptSettingReadAndMainOnly(t *testing.T) {
 	}
 }
 
-func runDirectionSettingCard(t *testing.T, s *Service, machine, session, args string, allow bool, beforeAnswer func(proto.Interaction)) directionSettingCall {
+func runDirectionSettingCard(t *testing.T, s *Service, machine, session, args string, allow bool, beforeAnswer func(proto.Interaction), want ...string) directionSettingCall {
 	t.Helper()
 	done := make(chan directionSettingCall, 1)
 	go func() { done <- callDirectionSettingOn(s, machine, session, args) }()
@@ -67,7 +67,7 @@ func runDirectionSettingCard(t *testing.T, s *Service, machine, session, args st
 	if beforeAnswer != nil {
 		beforeAnswer(card)
 	}
-	answerDirectionSettingCard(t, s, card.ID, allow)
+	answerDirectionSettingCard(t, s, card.ID, allow, want...)
 	return waitDirectionSetting(t, done)
 }
 
@@ -345,7 +345,7 @@ func TestDirectionPromptSettingDenialAndStaleCardChangeNothing(t *testing.T) {
 			if _, _, err := s.setDirectionNotes(context.Background(), "conv_lead", "newer app edit", nil); err != nil {
 				t.Fatal(err)
 			}
-		})
+		}, "approval_stale")
 		if got.isErr || !strings.Contains(got.text, "fresh approval") || directionSettingNotes(s) != "newer app edit" {
 			t.Fatalf("stale approval = %+v, notes=%q", got, directionSettingNotes(s))
 		}

@@ -22,7 +22,7 @@ func TestConversationOrigins(t *testing.T) {
 	}
 	got, err := d.ConversationOrigins(ctx)
 	at := time.Date(2026, 12, 3, 2, 38, 52, 0, time.UTC)
-	if err != nil || got["duty"] != (ConversationOrigin{MachineID: "server", Origin: "extension", Ext: "example-duty", At: at}) ||
+	if err != nil || got["duty"] != (ConversationOrigin{MachineID: "server", Origin: "extension", Ref: "example-duty", Ext: "example-duty", At: at}) ||
 		got["mine"] != (ConversationOrigin{MachineID: "server", Origin: "user"}) {
 		t.Fatalf("the book: %+v %v", got, err)
 	}
@@ -56,5 +56,15 @@ func TestConversationOrigins(t *testing.T) {
 	}
 	if got, err := d.SearchLastActivity(ctx); err != nil || !got["mine"].Equal(at.Add(time.Hour)) || len(got) != 1 {
 		t.Fatalf("the latest message each conversation's index holds: %v %v", got, err)
+	}
+	present, err := d.ConversationItemsPresent(ctx, "server", "mine", []string{"i1", "missing"})
+	if err != nil || len(present) != 1 || !present["i1"] {
+		t.Fatalf("the conversation's items: %v %v", present, err)
+	}
+	if other, err := d.ConversationItemsPresent(ctx, "server", "other", []string{"i1"}); err != nil || len(other) != 0 {
+		t.Fatalf("another conversation's items: %v %v", other, err)
+	}
+	if none, err := d.ConversationItemsPresent(ctx, "server", "mine", nil); err != nil || len(none) != 0 {
+		t.Fatalf("no items asked: %v %v", none, err)
 	}
 }

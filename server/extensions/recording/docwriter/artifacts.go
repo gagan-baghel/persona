@@ -335,6 +335,11 @@ func (s *Service) UpdateArtifact(ctx context.Context, id string, n int, upd Arti
 	if len([]rune(reason)) > materialalgo.MaxArtifactReason {
 		return nil, validationError(materialalgo.ErrBadArtifact, "unreadable reason is at most %d characters", materialalgo.MaxArtifactReason)
 	}
+	if _, _, exists, err := s.loadMeta(ctx, did); err != nil {
+		return nil, err
+	} else if !exists {
+		return nil, ErrNotFound
+	}
 
 	out := &ArtifactOutcome{N: n}
 	var target materialalgo.StoredArtifact

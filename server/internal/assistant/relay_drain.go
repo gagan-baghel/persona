@@ -102,14 +102,18 @@ func relayKind(msg relayMsg) string {
 	return roundNotice
 }
 
-// holdMainBackground holds main-chat background relays in relayState.Later when assistant.main_background_holds_turn is on.
-func (s *Service) holdMainBackground(ctx context.Context, to string, msg relayMsg) bool {
-	cfg := s.settings(ctx)
-	if !cfg.mainBackgroundHoldsTurn() || to == "" || to != cfg.Main || msg.TodoDeliveryID != "" || msg.Tool == superviseTool && supervisequeue.HasDeliveryTrackedSignal(msg.Signals) || !supervisequeue.HoldsMainTurn(msg.Tool, msg.State, msg.Card, msg.Urgent || relaypriority.IsUrgent(msg.Priority, false), msg.Quote != nil || msg.Handover != "", msg.Answers != "", msg.Interject, msg.Owner) {
-		return false
+func mainBackgroundHoldApplies(cfg Settings, to string, msg relayMsg) bool {
+	return cfg.mainBackgroundHoldsTurn() && to != "" && to == cfg.Main && msg.TodoDeliveryID == "" && (msg.Tool != superviseTool || !supervisequeue.HasDeliveryTrackedSignal(msg.Signals)) && supervisequeue.HoldsMainTurn(msg.Tool, msg.State, msg.Card, msg.Urgent || relaypriority.IsUrgent(msg.Priority, false), msg.Quote != nil || msg.Handover != "", msg.Answers != "", msg.Interject, msg.Owner)
+}
+
+// Once the hold applies, a failed keep must never fall through to waking main.
+func (s *Service) holdMainBackground(ctx context.Context, to string, msg relayMsg) (bool, error) {
+	if !mainBackgroundHoldApplies(s.settings(ctx), to, msg) {
+		return false, nil
 	}
-	_, ok := s.keepRelayLater(to, msg)
-	return ok
+	msg.OnceID = relayMsgID(to, msg)
+	_, _, _, err := s.keepRelayLaterWithStatus(to, msg, s.relays.clock())
+	return true, err
 }
 
 // queuedAs is msg taking queued message old's place: it has waited since old was queued.
@@ -193,7 +197,7 @@ func (b *relayBook) pickLocked(to string, lead bool, now time.Time, urgentRelay 
 		if m.Withdrawn {
 			lookAfter, backoff = 0, 0
 		}
-		items[j] = supervisequeue.NewRelayCandidate(max(b.holdLocked(to, m, now, urgentRelay), lookAfter, backoff), hasStuck && m == last, m.Owner, urgentRelay && m.Tool == "conversation_send" && relaypriority.IsUrgent(m.Priority, false), m.rankInWith(lead, urgentRelay), m.queuedSince())
+		items[j] = supervisequeue.NewRelayCandidate(max(b.holdLocked(to, m, now, urgentRelay), lookAfter, backoff), hasStuck && m == last, m.Owner, urgentRelay && relaypriority.QueueTier(m.Tool, m.Priority) < 2, m.rankInWith(lead, urgentRelay), m.queuedSince())
 	}
 	return supervisequeue.PickRelayIndex(items, now, relayRankMaxWait, urgentRelay)
 }
@@ -749,7 +753,7 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			}
 			compactDeferred := false
 			compactTracked := false
-			if !stale && !keep && !landed {
+			if !stale && !keep && !landed && !mainBackgroundHoldApplies(s.settings(ctx), id, msg) {
 				if wait, hold, tracked := s.maybeCompactMainBeforeRelay(ctx, machine, id, msg, true); hold {
 					keep, retry, compactDeferred, compactTracked = true, wait, true, tracked
 				}
@@ -1315,16 +1319,16 @@ func (s *Service) sweepRelayQueueAlerts(ctx context.Context, now time.Time) {
 	if mins <= 0 {
 		return
 	}
+	now = now.Round(0)
 	threshold := time.Duration(mins) * time.Minute
 	type alertItem struct {
-		to, from, excerpt, attemptWait  string
-		idx, pos, total                 int
-		queuedAt                        time.Time
-		waited                          time.Duration
-		ownerTurn, ownerPres, rateLimit bool
+		to, from, excerpt, attemptWait string
+		idx, pos, total                int
+		queuedAt                       time.Time
+		waited                         time.Duration
+		ownerTurn, rateLimit           bool
 	}
 	b := &s.relays
-	limits := b.timings()
 	b.mu.Lock()
 	if !s.relayLocked(ctx) || len(b.st.Queue) == 0 {
 		b.mu.Unlock()
@@ -1332,9 +1336,6 @@ func (s *Service) sweepRelayQueueAlerts(ctx context.Context, now time.Time) {
 	}
 	var alerts []alertItem
 	for to, q := range b.st.Queue {
-		_, ownerTurn := b.ownerTurns[to]
-		spoke, hasSpoke := b.st.Spoke[to]
-		ownerPres := hasSpoke && now.Sub(spoke) < limits.present
 		for j := range q {
 			if j == 0 && b.draining[to] {
 				continue
@@ -1344,8 +1345,9 @@ func (s *Service) sweepRelayQueueAlerts(ctx context.Context, now time.Time) {
 				continue
 			}
 			m.QueueAlerted = true
-			alerts = append(alerts, alertItem{
-				to: to, from: m.From, excerpt: clip(oneLine(m.Text), 120), attemptWait: m.attemptWaitKey(), idx: j, pos: j + 1, total: len(q), queuedAt: m.queuedSince(), waited: now.Sub(m.queuedSince()), ownerTurn: ownerTurn, ownerPres: ownerPres, rateLimit: m.Due.After(now)})
+			queued, limited := m.queuedSince().Round(0), m.Due.Round(0).After(now)
+			alerts = append(alerts, alertItem{to: to, from: m.From, excerpt: clip(oneLine(m.Text), 120), attemptWait: m.attemptWaitKey(), idx: j, pos: j + 1, total: len(q), queuedAt: queued, waited: now.Sub(queued),
+				ownerTurn: !limited && b.holdLocked(to, *m, now, here.UrgentRelay) > 0, rateLimit: limited})
 		}
 	}
 	if len(alerts) == 0 {
@@ -1375,7 +1377,7 @@ func (s *Service) sweepRelayQueueAlerts(ctx context.Context, now time.Time) {
 		} else if machine != "" && s.a2aTargetMachineOffline(ctx, a2aRef{Machine: machine, Session: a.to}) {
 			offline = true
 		}
-		text := supervisequeue.RenderRelayQueueTimeout(lang, promptLang, loc, a.to, name, a.excerpt, a.queuedAt, a.waited, running, starting, a.ownerTurn, a.ownerPres, a.rateLimit, offline, a.pos, a.total, a.attemptWait)
+		text := supervisequeue.RenderRelayQueueTimeout(lang, promptLang, loc, a.to, name, a.excerpt, a.queuedAt, a.waited, running, starting, a.ownerTurn, a.rateLimit, offline, a.pos, a.total, a.attemptWait)
 		s.relayOrQueue(ctx, a.from, relayMsg{From: a.to, FromTitle: name, Tool: relaypriority.RelayAlertTool, Text: text, At: now.UTC()})
 	}
 }

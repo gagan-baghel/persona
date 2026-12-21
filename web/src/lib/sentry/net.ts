@@ -42,6 +42,38 @@ export function connectionAttributes(nav: { onLine?: boolean; connection?: unkno
   return out;
 }
 
+interface PerfLike {
+  getEntriesByType?(type: string): { name: string; startTime: number; type?: string }[];
+}
+
+/** How the page loaded, for its page load's span: whether it was visible then (`document.visibility_at_load`, from the
+ *  browser's visibility-state entries, which start with the page), when it was first shown if it loaded hidden
+ *  (`document.visible_after_ms`: a tab opened or restored in the background paints only once shown, and its page load
+ *  and first paint then include the wait), whether the browser had discarded the tab and loaded it again on return
+ *  (`document.was_discarded`) and how it came (`navigation.type`: navigate, reload, back_forward, prerender; #36787). Read when
+ *  the span leaves, so a page shown in the meantime says when. Whatever the browser does not tell is left out. */
+export function loadAttributes(
+  perf: PerfLike | undefined = typeof performance === "undefined" ? undefined : performance,
+  doc: { wasDiscarded?: unknown } | undefined = typeof document === "undefined" ? undefined : (document as { wasDiscarded?: unknown }),
+): Attrs {
+  const out: Attrs = {};
+  try {
+    const states = perf?.getEntriesByType?.("visibility-state") ?? [];
+    const first = states[0];
+    if (first && (first.name === "visible" || first.name === "hidden")) out["document.visibility_at_load"] = first.name;
+    if (first?.name === "hidden") {
+      const shown = states.find((e) => e.name === "visible");
+      if (shown && Number.isFinite(shown.startTime)) out["document.visible_after_ms"] = Math.round(shown.startTime);
+    }
+    const nav = perf?.getEntriesByType?.("navigation")?.[0];
+    if (nav?.type && /^(?:navigate|reload|back_forward|prerender)$/.test(nav.type)) out["navigation.type"] = nav.type;
+  } catch {
+    // a browser without these entries: nothing said
+  }
+  if (typeof doc?.wasDiscarded === "boolean") out["document.was_discarded"] = doc.wasDiscarded;
+  return out;
+}
+
 /** A response's kept headers as span attributes. */
 export function responseHeaderAttributes(headers: { get(name: string): string | null } | undefined): Attrs {
   const out: Attrs = {};

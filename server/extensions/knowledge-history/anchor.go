@@ -2011,28 +2011,37 @@ func (d *historyDriver) refreshAnchorHits(ctx context.Context, e Assets, w histo
 		return d.pause(ctx, d.pauseWait(code), pauseFor(code))
 	}
 	cut := e.CutoffFor(w.need.Days)
+	rules := e.Selection().Anchors(d.source, w.chat.FiledAs)
 	var msgs []history.SourceMessage
 	seen := map[string]bool{}
+	nearMine := map[string]bool{}
 	for _, a := range fresh.Anchors {
-		if a.Chat != w.chat.ID || a.Message == nil || !positions[a.Position] {
+		if a.Chat != w.chat.ID || a.Message == nil || !positions[a.Position] || !a.At.IsZero() && a.At.Before(cut) {
 			continue
 		}
-		if _, ok := historyAnchorKind(a, w.need); !ok {
+		mine, ok := historyAnchorKind(a, w.need)
+		if !ok {
 			continue
 		}
 		m := anchorMessage(a)
-		if !m.At.IsZero() && m.At.Before(cut) {
+		mine = mine || w.need.Mine && m.Mine
+		mention := w.need.Mentions && !(w.chat.Bot && w.need.IgnoreBotSenders) && rules.Mention(m)
+		if m.At.Before(cut) || (!mine && !mention) {
 			continue
 		}
 		// Duplicate hits may carry the same message at multiple positions.
 		k := historyKey(m)
+		// An unflagged hit supplies mine context without asserting authorship.
+		if mine && !m.Mine {
+			nearMine[k] = true
+		}
 		if seen[k] {
 			continue
 		}
 		seen[k] = true
 		msgs = append(msgs, m)
 	}
-	return d.writeAnchorHits(ctx, e, w, st, msgs, nil)
+	return d.writeAnchorHits(ctx, e, w, st, msgs, nearMine)
 }
 
 func (d *historyDriver) writeAnchorHits(ctx context.Context, e Assets, w historyWork, st *history.HistoryState, msgs []history.SourceMessage, nearMine map[string]bool) error {

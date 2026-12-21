@@ -25,7 +25,7 @@ var ErrCaptureBridgeConfig = meetingbook.ErrCaptureBridgeConfig
 
 // NewCaptureBridge builds the strongly typed Core capture client for one
 // extension run. Production traffic is not switched to it in this change.
-func NewCaptureBridge(socketPath, token string, opts ...CaptureBridgeOption) (meetingbook.CapturePort, error) {
+func NewCaptureBridge(socketPath, token string, opts ...CaptureBridgeOption) (meetingbook.CaptureBridgePort, error) {
 	return meetingbook.NewCaptureBridge(socketPath, token, opts...)
 }
 

@@ -44,6 +44,7 @@ type sessionProtocolServer struct {
 	mu        sync.Mutex
 	seen      map[string]int
 	rollbacks int
+	releases  int
 }
 
 func newSessionProtocolServer(t *testing.T, token string, handler http.HandlerFunc) *sessionProtocolServer {
@@ -122,14 +123,18 @@ func TestClientAllMethodsProtocol(t *testing.T) {
 			writeSessionTestJSON(w, http.StatusOK, runningResponse{Running: true})
 		case pathJustMeMark:
 			writeSessionTestJSON(w, http.StatusOK, justMeMarkResponse{MarkID: "mark-1"})
-		case pathJustMeRollback:
+		case pathJustMeRollback, pathJustMeRelease:
 			var req justMeRollbackRequest
 			decodeSessionTestBody(t, raw, &req)
 			if req.MarkID != "mark-1" {
-				t.Errorf("rollback mark = %q", req.MarkID)
+				t.Errorf("%s mark = %q", r.URL.Path, req.MarkID)
 			}
 			s.mu.Lock()
-			s.rollbacks++
+			if r.URL.Path == pathJustMeRollback {
+				s.rollbacks++
+			} else {
+				s.releases++
+			}
 			s.mu.Unlock()
 			writeSessionTestJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		case pathGuestOf:
@@ -178,9 +183,14 @@ func TestClientAllMethodsProtocol(t *testing.T) {
 	if running, err := c.SessionTurnAgentRunning(ctx, "m"); err != nil || !running {
 		t.Fatalf("TurnAgentRunning = %v, %v", running, err)
 	}
-	rollback := c.SessionJustMeMark("m", "just")
+	rollback, release := c.SessionJustMeMarkLease("m", "just")
 	rollback()
-	rollback() // sync.Once: one HTTP rollback
+	release()
+	rollback() // shared once: one HTTP rollback
+	rollback, release = c.SessionJustMeMarkLease("m", "just")
+	release()
+	rollback()
+	release() // shared once: one HTTP release
 	if tools, guest, err := c.GuestOf(ctx, "m", "room"); err != nil || !guest || len(tools) != 1 || tools[0] != "read" {
 		t.Fatalf("GuestOf = %v, %v, %v", tools, guest, err)
 	}
@@ -199,7 +209,7 @@ func TestClientAllMethodsProtocol(t *testing.T) {
 
 	paths := []string{
 		pathTurnSent, pathTurnUnsent, pathTurnStopped, pathTurnRunning,
-		pathTurnAgentRunning, pathJustMeMark, pathJustMeRollback, pathGuestOf,
+		pathTurnAgentRunning, pathJustMeMark, pathJustMeRollback, pathJustMeRelease, pathGuestOf,
 		pathRoomOf, pathGuestSetRoom, pathGuestDrop, pathIsRoom,
 	}
 	for _, path := range paths {
@@ -209,9 +219,49 @@ func TestClientAllMethodsProtocol(t *testing.T) {
 	}
 	s.mu.Lock()
 	rollbacks := s.rollbacks
+	releases := s.releases
 	s.mu.Unlock()
 	if rollbacks != 1 {
 		t.Fatalf("rollback requests = %d, want 1", rollbacks)
+	}
+	if releases != 1 {
+		t.Fatalf("release requests = %d, want 1", releases)
+	}
+}
+
+func TestClientJustMeLeaseMarkFailureIsNoop(t *testing.T) {
+	const token = "run-token"
+	var s *sessionProtocolServer
+	s = newSessionProtocolServer(t, token, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		s.mu.Lock()
+		s.seen[r.URL.Path]++
+		s.mu.Unlock()
+		if r.URL.Path == pathJustMeMark {
+			writeSessionTestJSON(w, http.StatusInternalServerError, map[string]string{"error": "session_backend"})
+			return
+		}
+		t.Errorf("unexpected settle request %s", r.URL.Path)
+		w.WriteHeader(http.StatusOK)
+	})
+	c, err := NewClient(s.path, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	rollback, release := c.SessionJustMeMarkLease("m", "broken")
+	rollback()
+	release()
+	rollback()
+	if got := s.count(pathJustMeRollback); got != 0 {
+		t.Fatalf("rollback calls after failed mark = %d", got)
+	}
+	if got := s.count(pathJustMeRelease); got != 0 {
+		t.Fatalf("release calls after failed mark = %d", got)
 	}
 }
 

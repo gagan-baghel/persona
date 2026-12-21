@@ -22,6 +22,7 @@ const (
 	pathTurnAgentRunning = "/session/turn/agent-running"
 	pathJustMeMark       = "/session/justme/mark"
 	pathJustMeRollback   = "/session/justme/rollback"
+	pathJustMeRelease    = "/session/justme/release"
 	pathGuestOf          = "/session/guest/of"
 	pathRoomOf           = "/session/room/of"
 	pathGuestSetRoom     = "/session/guest/set-room"
@@ -337,21 +338,35 @@ func (c *Client) SessionTurnAgentRunning(ctx context.Context, machine string) (b
 // closure rolls it back at most once; a failed mark is a no-op closure because
 // the Port surface cannot return an error here.
 func (c *Client) SessionJustMeMark(machine, session string) func() {
+	rollback, _ := c.SessionJustMeMarkLease(machine, session)
+	return rollback
+}
+
+// SessionJustMeMarkLease asks the Core for a provisional Just-me mark and
+// returns its rollback and release closures. Rollback undoes an undelivered
+// mark; release only forgets the Core's handle after a known successful send.
+// The two closures share one at-most-once gate, so whichever settles first
+// wins and the other becomes a no-op. A failed mark returns two no-ops.
+func (c *Client) SessionJustMeMarkLease(machine, session string) (rollback, release func()) {
+	noop := func() {}
 	ctx, cancel := context.WithTimeout(context.Background(), c.callWait)
 	var out justMeMarkResponse
 	err := c.call(ctx, pathJustMeMark, machineRequest{Machine: machine, Session: session}, &out)
 	cancel()
 	if err != nil || out.MarkID == "" {
-		return func() {}
+		return noop, noop
 	}
 	var once sync.Once
-	return func() {
-		once.Do(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), justMeRollbackTimeout)
-			defer cancel()
-			_ = c.call(ctx, pathJustMeRollback, justMeRollbackRequest{MarkID: out.MarkID}, nil)
-		})
+	settle := func(path string) func() {
+		return func() {
+			once.Do(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), justMeRollbackTimeout)
+				defer cancel()
+				_ = c.call(ctx, path, justMeRollbackRequest{MarkID: out.MarkID}, nil)
+			})
+		}
 	}
+	return settle(pathJustMeRollback), settle(pathJustMeRelease)
 }
 
 // GuestOf reports machine's session is a guest and returns its tools.

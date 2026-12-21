@@ -3,6 +3,7 @@ package docwriter_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/nwverse/persona/sdk/go/kbdoc"
@@ -99,5 +100,15 @@ func TestAddArtifactImageOnMatchedExistingUsesExistingAssetID(t *testing.T) {
 				t.Fatalf("unexpected orphaned asset written under incoming ID %q (len=%d)", orphanAsset, len(got))
 			}
 		})
+	}
+}
+
+func TestUpdateArtifactMissingRecordingReturnsErrNotFound(t *testing.T) {
+	ctx := context.Background()
+	_, svc := newMemService(t)
+
+	missingID := "00000000-0000-4000-8000-000000000099"
+	if _, err := svc.UpdateArtifact(ctx, missingID, 1, docwriter.ArtifactUpdate{Title: "updated"}); !errors.Is(err, docwriter.ErrNotFound) {
+		t.Fatalf("UpdateArtifact on missing recording want ErrNotFound, got %v", err)
 	}
 }

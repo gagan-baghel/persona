@@ -203,7 +203,12 @@ func (c *Client) handleServerRequest(req *ServerRequest) {
 			_ = c.sendError(req.ID, CodeInternalError, fmt.Sprintf("appserver: encode approval result: %v", mErr))
 			return
 		}
-		_ = c.sendRawResult(req.ID, raw)
+		if sErr := c.sendRawResult(req.ID, raw); sErr != nil {
+			var tooLarge frameTooLargeError
+			if errors.As(sErr, &tooLarge) {
+				_ = c.sendError(req.ID, CodeInternalError, sErr.Error())
+			}
+		}
 	}()
 }
 
@@ -223,6 +228,9 @@ func (c *Client) Call(ctx context.Context, method string, params any, resultOut 
 	if err != nil {
 		return err
 	}
+	if err := c.checkFrameSize(line); err != nil {
+		return err
+	}
 	ch := make(chan callResult, 1)
 	key := id.String()
 
@@ -238,6 +246,10 @@ func (c *Client) Call(ctx context.Context, method string, params any, resultOut 
 		c.mu.Lock()
 		delete(c.pending, key)
 		c.mu.Unlock()
+		var tooLarge frameTooLargeError
+		if errors.As(err, &tooLarge) {
+			return err
+		}
 		c.close(err)
 		return ErrClosed
 	}
@@ -297,7 +309,17 @@ func (c *Client) sendError(id ID, code int, message string) error {
 	return c.writeLine(line)
 }
 
+func (c *Client) checkFrameSize(line []byte) error {
+	if c.maxFrame > 0 && len(line) > c.maxFrame {
+		return frameTooLargeError{limit: c.maxFrame}
+	}
+	return nil
+}
+
 func (c *Client) writeLine(line []byte) error {
+	if err := c.checkFrameSize(line); err != nil {
+		return err
+	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	c.mu.Lock()

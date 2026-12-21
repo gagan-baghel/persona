@@ -108,6 +108,15 @@ func (e *CaptureBridgeError) Unwrap() error {
 // here lets extension wiring stay independent of the recording package path.
 type CapturePort = recordinghost.Capture
 
+// CaptureBridgePort is the capture contract plus the reverse-dispatch entry
+// points the extension calls back into. The concrete optional-capability
+// wrappers preserve this interface through their embedded base.
+type CaptureBridgePort interface {
+	CapturePort
+	DispatchMinutes(ctx context.Context, kind recordingwire.CaptureKind, rec recordingwire.Recording, minutes recordingwire.Minutes) bool
+	ReadCaptureDoc(ctx context.Context, kind recordingwire.CaptureKind, in recordingwire.CaptureDocRead) (recordingwire.CaptureDoc, bool, error)
+}
+
 // CaptureBridgeOption advertises an optional capture capability supported by
 // the extension run. Capability wrappers are only returned when enabled, so
 // ProjectCapture's type assertions stay truthful.
@@ -156,7 +165,7 @@ type CaptureBridge struct {
 	feeds           map[*captureBridgeFeed]struct{}
 }
 
-var _ recordinghost.Capture = (*CaptureBridge)(nil)
+var _ CaptureBridgePort = (*CaptureBridge)(nil)
 
 // captureBridgeAsk adds the optional caption-ask capability.
 type captureBridgeAsk struct{ *CaptureBridge }
@@ -180,9 +189,9 @@ type captureBridgeAskMark struct {
 
 // NewCaptureBridge builds a Capture proxy for one extension run. The token is
 // the run-scoped bearer token; missing configuration fails closed. The return
-// type is recordinghost.Capture because the concrete method set depends on
-// which optional capabilities the extension advertised.
-func NewCaptureBridge(socketPath, token string, opts ...CaptureBridgeOption) (recordinghost.Capture, error) {
+// type exposes the reverse-dispatch surface as well as recordinghost.Capture;
+// the optional ask and owner-asked methods still depend on the options.
+func NewCaptureBridge(socketPath, token string, opts ...CaptureBridgeOption) (CaptureBridgePort, error) {
 	b, cfg, err := newCaptureBridge(socketPath, token, opts...)
 	if err != nil {
 		return nil, err
@@ -743,16 +752,16 @@ func (b *CaptureBridge) RegisterWaitStopper(kind recordingwire.CaptureKind, fn r
 	b.mu.Unlock()
 }
 
-// dispatchMinutes invokes one kind's minutes handler for a reverse callback.
-func (b *CaptureBridge) dispatchMinutes(ctx context.Context, kind recordingwire.CaptureKind, rec recordingwire.Recording, minutes recordingwire.Minutes) bool {
+// DispatchMinutes invokes one kind's minutes handler for a reverse callback.
+func (b *CaptureBridge) DispatchMinutes(ctx context.Context, kind recordingwire.CaptureKind, rec recordingwire.Recording, minutes recordingwire.Minutes) bool {
 	b.mu.RLock()
 	fn := b.minutesHandlers[kind]
 	b.mu.RUnlock()
 	return fn != nil && fn(ctx, rec, minutes)
 }
 
-// readCaptureDoc invokes one kind's document reader for a reverse callback.
-func (b *CaptureBridge) readCaptureDoc(ctx context.Context, kind recordingwire.CaptureKind, in recordingwire.CaptureDocRead) (recordingwire.CaptureDoc, bool, error) {
+// ReadCaptureDoc invokes one kind's document reader for a reverse callback.
+func (b *CaptureBridge) ReadCaptureDoc(ctx context.Context, kind recordingwire.CaptureKind, in recordingwire.CaptureDocRead) (recordingwire.CaptureDoc, bool, error) {
 	b.mu.RLock()
 	fn := b.docReaders[kind]
 	b.mu.RUnlock()

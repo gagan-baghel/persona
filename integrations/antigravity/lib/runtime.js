@@ -5232,32 +5232,48 @@ function flushDeferredMcpInvalidation(runner, rawId) {
     runner.acp?.invalidateMcp(rawId);
   }
 }
+// A turn's setup refused for good before anything reached Antigravity (definiteRefusal: channel_required, #36759)
+// refuses every queued input that would set up the same way, those without a channel of their own. They all leave
+// the queue at once, each answered with the same refusal, so a backlog costs one turn setup. Going through them one
+// setup at a time ran a conversation's 103 queued inputs back to back and the runtime out of heap (#37348). An input
+// that brings its own channel stays and goes on. Holding any of them would stall the queue behind them and could
+// deliver them later behind the hub's back; the row's turn error says why (promptFailures).
+function refuseQueued(rawId, pid, head, error) {
+  const queue = queuedTurns.get(pid) ?? [];
+  const refused = queue.filter(entry => !entry.continuation && !entry.params?.channel);
+  const held = !!head.input && !head.continuation && queuedInputs.contains(rawId, head.input);
+  if (!held && !refused.length) return;
+  queuedTurns.set(pid, held ? [head, ...queue] : queue);
+  replaceQueue(pid, queue.filter(entry => !refused.includes(entry)));
+  for (const entry of refused) {
+    entry.reject?.(error);
+    entry.resolve = entry.reject = undefined;
+  }
+  if (!stopped) promptFailures.set(rawId, { input: inputKey(rawId), fields: { turn_error: error.message, turn_error_after_work: false } });
+  log(`agy queue refused for good (${pid}): ${refused.length + (held ? 1 : 0)} input(s)`);
+  rt.sessionsChanged(0);
+}
 async function runQueue(rawId, pid, runner, entry) {
   const abandoned = () => stopped || runner.parkQueue || archived.has(rawId) || unreadableSessions.has(rawId);
   try {
     while (entry) {
-      let refused = false;
+      let refusal;
       try {
         await runTurn(rawId, pid, runner, entry);
       } catch (error) {
         entry.reject?.(error);
         if (!error.acpFailureLogged) log(`agy prompt setup failed (${pid})`);
-        refused = definiteRefusal(error);
+        if (definiteRefusal(error)) refusal = error;
       }
-      // A synthetic echo can precede setup. Park an unacknowledged head ahead of
-      // the tail, even if the write failed after reaching ACP.
-      if (entry.input && !entry.continuation && !runner.turn?.written && !stopped &&
+      if (refusal && !runner.turn?.written && !stopped && !archived.has(rawId)) {
+        refuseQueued(rawId, pid, entry, refusal);
+      } else if (entry.input && !entry.continuation && !runner.turn?.written && !stopped &&
           !archived.has(rawId) && queuedInputs.contains(rawId, entry.input)) {
-        const rest = queuedTurns.get(pid) ?? [];
-        queuedTurns.set(pid, [entry, ...rest]);
-        if (!refused) {
-          entry.parkedBeforeWrite = sendable(entry);
-          break;
-        }
-        // Refused for good before anything reached Antigravity (#36759): holding it would stall the queue behind it
-        // and could deliver it later behind the hub's back. It leaves; its row shows why (promptFailures).
-        replaceQueue(pid, rest);
-        log(`agy queued input refused for good (${pid})`);
+        // A synthetic echo can precede setup. Park an unacknowledged head ahead of
+        // the tail, even if the write failed after reaching ACP.
+        queuedTurns.set(pid, [entry, ...(queuedTurns.get(pid) ?? [])]);
+        entry.parkedBeforeWrite = sendable(entry);
+        break;
       }
       if (abandoned()) break;
       if (queueHead(pid) && repeatedStreamTimeout(exportedTranscriptOf(rawId).steps, runner.turn?.exportedBaseMax)) {

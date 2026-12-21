@@ -302,6 +302,9 @@ interface TasksApi {
     /** What an assistant's HTML page asked for through its bridge, after the user confirmed it. */
     suspend fun viewHtmlAction(conversation: String, key: String, input: persona.core.contracts.generated.ExtensionAssistantHTMLActionInput): AssistantViewAnswer =
         error("viewHtmlAction not implemented")
+
+    /** Hot-swaps the active role of a running role-orchestration pipeline (`POST /api/v1/tasks/{id}/pipeline/hot-swap`). */
+    suspend fun hotSwapRolePipeline(todoId: String, manager: String?, role: String, reason: String? = null) = Unit
 }
 
 /** An owner's answer to a decision (`POST /api/v1/todos/{id}/accept`): an option by its label, or a fixed response. */

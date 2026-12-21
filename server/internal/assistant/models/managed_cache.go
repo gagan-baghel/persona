@@ -169,15 +169,42 @@ func storeIsComparable(st platform.Store) bool {
 	if st == nil {
 		return false
 	}
-	return reflect.TypeOf(st).Comparable() && storeComparable(st, st)
+	return comparableStoreType(reflect.TypeOf(st))
 }
 
-// storeComparable compares two stores without panicking when a comparable shell (a struct with an any field, such
-// as DBOverride) holds an uncomparable value.
-func storeComparable(a, b platform.Store) (eq bool) {
-	defer func() { _ = recover() }()
-	return a == b
+// comparableStoreType reports whether comparing two values of t is safe without a panic. A pointer compares safely
+// whatever it points to; every other struct or array field must be statically comparable and contain no interface,
+// func, map or slice, because an interface field may hold an uncomparable value at run time (for example DBOverride).
+func comparableStoreType(t reflect.Type) bool {
+	if t == nil || !t.Comparable() {
+		return false
+	}
+	switch t.Kind() {
+	case reflect.Pointer:
+		return true
+	case reflect.Interface, reflect.Func, reflect.Map, reflect.Slice:
+		return false
+	case reflect.Array:
+		return comparableStoreType(t.Elem())
+	case reflect.Struct:
+		for i := 0; i < t.NumField(); i++ {
+			ft := t.Field(i).Type
+			if ft.Kind() == reflect.Pointer {
+				continue
+			}
+			if !comparableStoreType(ft) {
+				return false
+			}
+		}
+		return true
+	default:
+		return true
+	}
 }
+
+// storeComparable compares stores whose dynamic types storeIsComparable accepted, or one of them with another type
+// (interface comparison of different dynamic types is always safe).
+func storeComparable(a, b platform.Store) bool { return a == b }
 
 func (mc *managedLaunchersCache) nowLocked() time.Time {
 	if mc.now != nil {

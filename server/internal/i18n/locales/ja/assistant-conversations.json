@@ -55,7 +55,6 @@
   "relay_wait_owner_turn": "ユーザーが相手先の会話でターンを実行中です",
   "relay_wait_running": "相手先の会話がまだターンを実行中です",
   "relay_wait_running_pos": "相手先の会話がまだターンを実行中です（キュー内 {pos}/{total} 番目）",
-  "relay_wait_owner_presence": "ユーザーが直前に発言したため静観ウィンドウで待機中です",
   "relay_wait_queued_pos": "先行するキューメッセージの後ろで待機中です（{pos}/{total} 番目）",
   "relay_wait_default": "相手先の会話がキュー配信を受け付けるのを待っています",
   "a2a_wait_behind_task": "相手先セッションで先行する A2A タスクが処理中です。",

@@ -36,13 +36,11 @@ const (
 	sessionBridgeTokenEnv  = "PERSONA_SESSION_BRIDGE_TOKEN"
 
 	sessionBridgeBodyMost = 64 << 10
-)
 
-// sessionBridgeConsumerIDs is the only extension allowed to receive a session
-// grant in this wave.
-var sessionBridgeConsumerIDs = map[string]struct{}{
-	"recording": {},
-}
+	// sessionBridgeMaxMarksPerGrant bounds rollback handles retained for one
+	// extension run even when a caller never releases or rolls them back.
+	sessionBridgeMaxMarksPerGrant = 64
+)
 
 // sessionBridgeBackend is the Core session surface. *meetingsessionapp.PortAdapter
 // satisfies it structurally; tests can substitute a recording of the calls.
@@ -64,20 +62,25 @@ type sessionBridgeBackend interface {
 type sessionMark struct {
 	grant    *bridgeGrant
 	rollback func()
+	machine  string
+	session  string
+	seq      uint64
 }
 
 // sessionBridge is the host side of the session seam.
 type sessionBridge struct {
-	path string
-	ln   net.Listener
-	srv  *http.Server
-	port sessionBridgeBackend
-	logf func(string, ...any)
+	path      string
+	ln        net.Listener
+	srv       *http.Server
+	port      sessionBridgeBackend
+	logf      func(string, ...any)
+	consumers bridgeConsumers
 
 	mu       sync.Mutex
 	grants   map[string]*bridgeGrant // token hash -> live grant
 	seqByExt map[string]uint64
 	marks    map[string]sessionMark // mark id -> rollback and owning grant
+	markSeq  uint64
 	closed   bool
 }
 
@@ -85,14 +88,14 @@ type sessionBridge struct {
 // directory), backed by the single resident PortAdapter. It is idempotent: a
 // second call returns the running bridge. Production traffic is not switched
 // here; later Wave C wiring decides when the extension uses it.
-func (h *Manager) StartSessionBridge(path string, port sessionBridgeBackend) (*sessionBridge, error) {
+func (h *Manager) StartSessionBridge(path string, port sessionBridgeBackend, allowedConsumers ...string) (*sessionBridge, error) {
 	if h.sessionBridge != nil {
 		return h.sessionBridge, nil
 	}
 	if path == "" {
 		path = filepath.Join(h.cfg.dir, "session-bridge.sock")
 	}
-	b, err := startSessionBridge(path, port, h.logf)
+	b, err := startSessionBridge(path, port, h.logf, allowedConsumers...)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +104,7 @@ func (h *Manager) StartSessionBridge(path string, port sessionBridgeBackend) (*s
 }
 
 // startSessionBridge listens and serves without a Manager; used by tests.
-func startSessionBridge(path string, port sessionBridgeBackend, logf func(string, ...any)) (*sessionBridge, error) {
+func startSessionBridge(path string, port sessionBridgeBackend, logf func(string, ...any), allowedConsumers ...string) (*sessionBridge, error) {
 	if port == nil {
 		return nil, errors.New("session bridge: nil session backend")
 	}
@@ -115,13 +118,14 @@ func startSessionBridge(path string, port sessionBridgeBackend, logf func(string
 	}
 	_ = os.Chmod(path, 0o600)
 	b := &sessionBridge{
-		path:     path,
-		ln:       ln,
-		port:     port,
-		logf:     logf,
-		grants:   map[string]*bridgeGrant{},
-		seqByExt: map[string]uint64{},
-		marks:    map[string]sessionMark{},
+		path:      path,
+		ln:        ln,
+		port:      port,
+		logf:      logf,
+		consumers: newBridgeConsumers(allowedConsumers...),
+		grants:    map[string]*bridgeGrant{},
+		seqByExt:  map[string]uint64{},
+		marks:     map[string]sessionMark{},
 	}
 	mux := http.NewServeMux()
 	// These are the bridge's own Unix-socket endpoints, not Hub HTTP routes.
@@ -135,6 +139,7 @@ func startSessionBridge(path string, port sessionBridgeBackend, logf func(string
 		"/session/turn/agent-running": b.handleTurnAgentRunning,
 		"/session/justme/mark":        b.handleJustMeMark,
 		"/session/justme/rollback":    b.handleJustMeRollback,
+		"/session/justme/release":     b.handleJustMeRelease,
 		"/session/guest/of":           b.handleGuestOf,
 		"/session/room/of":            b.handleRoomOf,
 		"/session/guest/set-room":     b.handleGuestSetRoom,
@@ -282,7 +287,7 @@ func (h *Manager) bindSessionBridge(id string, spec *host.Spec) {
 	if b == nil {
 		return
 	}
-	if _, ok := sessionBridgeConsumerIDs[id]; !ok {
+	if !b.consumers.allows(id) {
 		return
 	}
 	prevStart := spec.StartEnv
@@ -542,12 +547,62 @@ func (b *sessionBridge) handleJustMeMark(w http.ResponseWriter, r *http.Request)
 		writeDomainBridgeError(w, http.StatusUnauthorized, "unauthorized", "instance grant was revoked")
 		return
 	}
-	b.marks[markID] = sessionMark{grant: g, rollback: rollback}
+	b.markSeq++
+	for id, previous := range b.marks {
+		if previous.grant == g && previous.machine == req.Machine && previous.session == req.Session {
+			// The Service replaced the earlier provisional mark, so its
+			// rollback is already a no-op; forgetting the handle is enough.
+			delete(b.marks, id)
+		}
+	}
+	b.marks[markID] = sessionMark{
+		grant:    g,
+		rollback: rollback,
+		machine:  req.Machine,
+		session:  req.Session,
+		seq:      b.markSeq,
+	}
+	b.evictOldestMarksLocked(g)
 	b.mu.Unlock()
 	writeSessionResult(w, http.StatusOK, sessionJustMeMarkResponse{MarkID: markID})
 }
 
+// evictOldestMarksLocked keeps one grant's retained handles bounded. The caller
+// holds b.mu. Eviction forgets the handle without running its rollback.
+func (b *sessionBridge) evictOldestMarksLocked(g *bridgeGrant) {
+	for {
+		count := 0
+		oldestID := ""
+		var oldestSeq uint64
+		for id, mark := range b.marks {
+			if mark.grant != g {
+				continue
+			}
+			count++
+			if oldestID == "" || mark.seq < oldestSeq {
+				oldestID = id
+				oldestSeq = mark.seq
+			}
+		}
+		if count <= sessionBridgeMaxMarksPerGrant {
+			return
+		}
+		delete(b.marks, oldestID)
+	}
+}
+
 func (b *sessionBridge) handleJustMeRollback(w http.ResponseWriter, r *http.Request) {
+	b.handleJustMeSettle(w, r, true)
+}
+
+func (b *sessionBridge) handleJustMeRelease(w http.ResponseWriter, r *http.Request) {
+	b.handleJustMeSettle(w, r, false)
+}
+
+// handleJustMeSettle consumes a mark for its owning grant. Rollback runs the
+// Service undo; release only forgets the handle after a known successful send.
+// Missing ids are successful so client retries are idempotent.
+func (b *sessionBridge) handleJustMeSettle(w http.ResponseWriter, r *http.Request, rollback bool) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
@@ -572,10 +627,9 @@ func (b *sessionBridge) handleJustMeRollback(w http.ResponseWriter, r *http.Requ
 	}
 	delete(b.marks, req.MarkID)
 	b.mu.Unlock()
-	if exists {
+	if exists && rollback && mark.rollback != nil {
 		mark.rollback()
 	}
-	// Missing ids are success: a retry after a completed rollback is a no-op.
 	writeSessionResult(w, http.StatusOK, sessionOKResponse{OK: true})
 }
 

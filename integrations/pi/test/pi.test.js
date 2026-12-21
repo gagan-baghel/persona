@@ -1536,3 +1536,49 @@ test('pi history omits disk sessions without a real modified timestamp instead o
     'disk rows without a valid real modified timestamp must not be stamped with Date.now() and leak into the window',
   )
 })
+
+test('piWebOf honors -H host and pi-web HTTP calls bracket bare IPv6 hosts', async (t) => {
+  assert.deepEqual(
+    piWebOf(['node', '/x/@agegr/pi-web/node_modules/next/dist/bin/next', 'start', '-p', '30199', '-H', '127.0.0.2'], {}),
+    { port: 30199, host: '127.0.0.2', password: undefined },
+  )
+  assert.equal(
+    piWebOf(['node', '/x/@agegr/pi-web/node_modules/next/dist/bin/next', 'start', '-p', '30199', '-H', '::1'], {}).host,
+    '::1',
+  )
+  assert.equal(
+    piWebOf(['node', '/x/@agegr/pi-web/node_modules/next/dist/bin/next', 'start', '-H', '[::]'], {}).host,
+    '127.0.0.1',
+  )
+  assert.equal(
+    piWebOf(['node', 'pi'], { PERSONA_PI_HOST: 'web', PI_WEB_HOSTNAME: '[::]' }).host,
+    '127.0.0.1',
+  )
+
+  const n = await startFakeNode(t)
+  const seenUrls = []
+  const host = createPiHost({
+    SessionManager: { listAll: async () => [], open: () => sessionManager('x', '/', []) },
+    web: { port: 30141, host: '::1' },
+    fetch: async (url) => {
+      // Real fetch parses URLs via WHATWG URL; verify no bare IPv6 host syntax error occurs.
+      const parsed = new URL(url)
+      seenUrls.push(parsed.href)
+      if (parsed.pathname === '/api/agent/debug') return new Response(JSON.stringify({ sessions: [] }), { status: 200 })
+      return new Response(JSON.stringify({ sessionId: 's-v6' }), { status: 200 })
+    },
+    pid: 4242,
+  }, { socketPath: n.path, retryMs: 20, pushDelayMs: 5, approve: ['bash'] })
+  t.after(() => host.stop())
+
+  const a = piSession('s-v6-live')
+  host.register(a.pi)
+  await a.fire('session_start')
+  await n.ready
+  n.resolve = () => ({ allow: true })
+  await a.fire('tool_call', { toolName: 'bash', toolCallId: 'c-v6', input: { command: 'ls' } })
+  await n.peer.call('session.start', { cwd: '/w/app' })
+
+  assert.ok(seenUrls.includes('http://[::1]:30141/api/agent/debug'), `expected bracketed IPv6 debug URL, got ${JSON.stringify(seenUrls)}`)
+  assert.ok(seenUrls.includes('http://[::1]:30141/api/agent/new'), `expected bracketed IPv6 webCall URL, got ${JSON.stringify(seenUrls)}`)
+})

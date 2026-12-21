@@ -122,29 +122,24 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
             guard enabled else { return "" }
             if let stages, !stages.isEmpty {
                 let parts = stages.compactMap { stage -> String? in
-                    switch stage.kind {
-                    case .investigate: return String(localized: "Investigate")
-                    case .design: return String(localized: "Design")
-                    case .implement: return String(localized: "Implement")
-                    case .verify: return String(localized: "Verify")
-                    case .review: return String(localized: "Review")
-                    case .custom: return String(localized: "Custom")
-                    case .unknown(let raw):
-                        let role = stage.role?.rawValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                        if !role.isEmpty { return role }
-                        let fallback = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                        return fallback.isEmpty ? nil : fallback
-                    case nil:
-                        let r = stage.role?.rawValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                        return r.isEmpty ? nil : r
+                    if let kind = stage.kind {
+                        if case .unknown(let raw) = kind {
+                            let role = stage.role?.rawValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                            if !role.isEmpty { return role }
+                            let fallback = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                            return fallback.isEmpty ? nil : fallback
+                        }
+                        return kind.displayName
                     }
+                    let r = stage.role?.rawValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    return r.isEmpty ? nil : r
                 }
                 if !parts.isEmpty { return parts.joined(separator: " › ") }
             }
             return [
-                String(localized: "Investigate"),
-                String(localized: "Implement"),
-                String(localized: "Review"),
+                RolePipelineStageKind.investigate.displayName,
+                RolePipelineStageKind.implement.displayName,
+                RolePipelineStageKind.review.displayName,
             ].joined(separator: " › ")
         }
     }
@@ -1043,12 +1038,18 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
     var wait: TodoWait?
     /// Read-only goal review for tasks without formal `done_when` criteria (`goal_review`); nil on older hubs.
     var goalReview: TodoGoalReview?
+    /// Compact summary of the task's role-orchestration pipeline (`role_pipeline`); nil when absent or on older hubs.
+    var rolePipeline: RolePipelineSummary?
+    /// Owning direction conversation (`direction_id`) and effective direction (`effective_direction_id`); nil when unset.
+    var directionID: String?
+    var effectiveDirectionID: String?
 
     enum CodingKeys: String, CodingKey {
         case id, title, notes, origin, kind, agents, spaces, quiet, stage, supervision, priority, ask, delivery, lineage, manager, orphaned, project, check, after, wait
         case prerequisites
         case audience, brief
         case decisionReview = "decision_review", itemType = "item_type", goalReview = "goal_review"
+        case rolePipeline = "role_pipeline", directionID = "direction_id", effectiveDirectionID = "effective_direction_id"
         case doneAt = "done_at", createdAt = "created_at", updatedAt = "updated_at", reopenedAt = "reopened_at", seenAt = "seen_at", planID = "plan_id", startError = "start_error",
              doneBy = "done_by", doneReason = "done_reason", cancelledAt = "cancelled_at", cancelledReason = "cancelled_reason", prURL = "pr_url", dueAt = "due_at", dueDate = "due_date",
              prStatus = "pr_status", otherPRs = "other_prs", remindAt = "remind_at", remindedAt = "reminded_at", partOf = "part_of", restoredAt = "restored_at",
@@ -1065,7 +1066,8 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
          delivery: TodoDelivery? = nil, lineage: [TodoLineageStep]? = nil, manager: String? = nil, seenAt: Date? = nil,
          decisionReview: DecisionReview? = nil, orphaned: TodoOrphaned? = nil, project: String? = nil, kind: String? = nil, check: TodoCheck? = nil,
          partOf: String? = nil, after: [String]? = nil, restoredAt: Date? = nil, somedayUntil: Date? = nil,
-         stageKind: String? = nil, stageDone: Bool = false, wait: TodoWait? = nil, goalReview: TodoGoalReview? = nil) {
+         stageKind: String? = nil, stageDone: Bool = false, wait: TodoWait? = nil, goalReview: TodoGoalReview? = nil,
+         rolePipeline: RolePipelineSummary? = nil, directionID: String? = nil, effectiveDirectionID: String? = nil) {
         self.id = id
         self.title = title
         self.notes = notes
@@ -1111,6 +1113,9 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
         self.stageDone = stageDone
         self.wait = wait
         self.goalReview = goalReview
+        self.rolePipeline = rolePipeline
+        self.directionID = directionID
+        self.effectiveDirectionID = effectiveDirectionID
     }
 
     init(from decoder: Decoder) throws {
@@ -1178,6 +1183,10 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
         // New (#16168): server-computed waiting reason; absent on non-waiting rows and older hubs.
         wait = (try? c.decodeIfPresent(TodoWait.self, forKey: .wait)) ?? nil
         goalReview = (try? c.decodeIfPresent(TodoGoalReview.self, forKey: .goalReview)) ?? nil
+        // Role-orchestration pipeline summary and direction scope; lenient so older hubs and malformed payloads decode safely.
+        rolePipeline = (try? c.decodeIfPresent(RolePipelineSummary.self, forKey: .rolePipeline)) ?? nil
+        directionID = ((try? c.decodeIfPresent(String.self, forKey: .directionID)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
+        effectiveDirectionID = ((try? c.decodeIfPresent(String.self, forKey: .effectiveDirectionID)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
     }
 
     /// An ended task cannot keep an old decision card alive.
@@ -1225,6 +1234,22 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
         if check.verdict == "done" || check.verdict == "unsure" { return nil }
         if let reopenedAt, !((check.at ?? .distantPast) >= reopenedAt) { return nil }
         return (check.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// Plain-language display names for role-pipeline stages, shared across plan cards, launch receipts, trays, and dock.
+nonisolated extension RolePipelineStageKind {
+    var displayName: String {
+        switch self {
+        case .investigate: String(localized: "Investigate")
+        case .design: String(localized: "Design")
+        case .implement: String(localized: "Implement")
+        case .verify: String(localized: "Verify")
+        case .review: String(localized: "Review")
+        case .custom: String(localized: "Custom")
+        case .unknown(let raw):
+            raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? String(localized: "Stage") : raw
+        }
     }
 }
 

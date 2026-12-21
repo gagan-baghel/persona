@@ -11,7 +11,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -60,6 +59,32 @@ func NewVerifier(ledgerPath string) *Verifier {
 	return &Verifier{ledgerPath: ledgerPath, now: time.Now}
 }
 
+func normalizeEnv(raw string) string {
+	return strings.ToLower(strings.TrimSpace(raw))
+}
+
+func normalizeRepo(raw string) string {
+	raw = strings.TrimSpace(raw)
+	host, rest, ok := strings.Cut(raw, "/")
+	if !ok {
+		return raw
+	}
+	return strings.ToLower(host) + "/" + rest
+}
+
+func isFullCommitSHA(s string) bool {
+	if len(s) != 40 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
 // Check answers deploy.check from the configured JSON release ledger.
 func (v *Verifier) Check(_ context.Context, p wire.DeployCheckParams) (wire.DeployCheckResult, error) {
 	v.mu.RLock()
@@ -83,30 +108,57 @@ func (v *Verifier) Check(_ context.Context, p wire.DeployCheckParams) (wire.Depl
 	if err := json.Unmarshal(raw, &ledger); err != nil {
 		return wire.DeployCheckResult{}, &ext.Error{Code: wire.DeployErrorCodeFailed, Message: "invalid release ledger json"}
 	}
+	wantEnv := normalizeEnv(p.Environment)
+	wantRepo := normalizeRepo(p.Repository)
+	targetCommit := strings.ToLower(strings.TrimSpace(p.Commit))
 	for _, entry := range ledger.Releases {
-		if entry.Environment != p.Environment || entry.Repository != p.Repository {
+		if normalizeEnv(entry.Environment) != wantEnv || normalizeRepo(entry.Repository) != wantRepo {
 			continue
 		}
-		runningCommit := strings.ToLower(strings.TrimSpace(entry.RunningCommit))
+		rawCommit := strings.ToLower(strings.TrimSpace(entry.RunningCommit))
+		runningCommit := ""
+		if isFullCommitSHA(rawCommit) {
+			runningCommit = rawCommit
+		}
 		runningVersion := strings.TrimSpace(entry.RunningVersion)
-		if runningCommit == "" && runningVersion == "" {
+		targetURL := strings.TrimSpace(entry.TargetURL)
+		if rawCommit == "" && runningVersion == "" {
 			return wire.DeployCheckResult{
 				State:     wire.DeployStateUnknown,
 				CheckedAt: v.now().UTC(),
 				Detail:    "release entry missing running commit and version",
-				TargetURL: entry.TargetURL,
+				TargetURL: targetURL,
 			}, nil
 		}
-		targetCommit := strings.ToLower(p.Commit)
-		included := runningCommit == targetCommit || slices.Contains(entry.IncludedCommits, targetCommit)
-		if included {
+		hasValidIncluded := false
+		inIncluded := false
+		for _, c := range entry.IncludedCommits {
+			norm := strings.ToLower(strings.TrimSpace(c))
+			if !isFullCommitSHA(norm) {
+				continue
+			}
+			hasValidIncluded = true
+			if norm == targetCommit {
+				inIncluded = true
+			}
+		}
+		if targetCommit != "" && ((runningCommit != "" && runningCommit == targetCommit) || inIncluded) {
 			return wire.DeployCheckResult{
 				State:          wire.DeployStateIn,
 				RunningCommit:  runningCommit,
 				RunningVersion: runningVersion,
 				CheckedAt:      v.now().UTC(),
 				Detail:         "commit recorded in release ledger",
-				TargetURL:      entry.TargetURL,
+				TargetURL:      targetURL,
+			}, nil
+		}
+		if runningCommit == "" && !hasValidIncluded {
+			return wire.DeployCheckResult{
+				State:          wire.DeployStateUnknown,
+				RunningVersion: runningVersion,
+				CheckedAt:      v.now().UTC(),
+				Detail:         "release entry has no full 40-character commit sha to verify inclusion",
+				TargetURL:      targetURL,
 			}, nil
 		}
 		return wire.DeployCheckResult{
@@ -115,7 +167,7 @@ func (v *Verifier) Check(_ context.Context, p wire.DeployCheckParams) (wire.Depl
 			RunningVersion: runningVersion,
 			CheckedAt:      v.now().UTC(),
 			Detail:         "commit not yet in release ledger",
-			TargetURL:      entry.TargetURL,
+			TargetURL:      targetURL,
 		}, nil
 	}
 	return wire.DeployCheckResult{

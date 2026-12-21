@@ -803,7 +803,10 @@ func TestDistBudget(t *testing.T) {
 	// verified OAuth credential stamps with monotonic flight supersession (`integrations/antigravity/lib/runtime.js`)
 	// adds 737 B packed (554,718 B -> 555,455 B, exact measured size).
 	// The Antigravity MCP receipt watcher fallback brings the measured packed size to 555,591 B on Linux (Go 1.27.1).
-	const budget = 555_591
+	// Hardening OpenCode companion permission shell gates, abort checks, and the gate epoch
+	// (`integrations/opencode/lib/companion.js`, #37178) adds 224 B packed (555,386 B -> 555,610 B, exact measured
+	// size with Go 1.27.1); it is the only packed-package change after de45022edf.
+	const budget = 555_610
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

@@ -5485,6 +5485,88 @@ test('an input queued behind a turn refused for good with channel_required leave
   assert.equal(first.calls().some((c) => c.method === 'session/prompt' && c.params?.sessionId === SESSION), false)
 })
 
+test('a long queue behind a channel_required head is refused at once with one turn setup, and an input with its channel goes on (#37348)', async (t) => {
+  const savedChannel = { id: 'custom-provider', auth_mode: 'oauth', rev: 'r1', env: { EXAMPLE_EXTENSION_CREDENTIAL: 'example-credential' } }
+  const warmupRaw = '33333333-4444-4444-8555-999999999999'
+  const first = await startFixture(t)
+  await first.n.peer.call('session.start', { cwd: first.dir, assistant: true, channel: savedChannel })
+  await first.runtime.stop()
+
+  mkdirSync(join(first.agyDir, 'brain', warmupRaw, '.system_generated', 'logs'), { recursive: true })
+  let blockStamp = false
+  let stampEnteredResolve
+  let releaseStamp
+  const stampEntered = new Promise((r) => { stampEnteredResolve = r })
+  const lines = []
+  const n2 = await startFakeNode(t, { features: ['prefer_running', 'resume_argv', 'handover', 'input', 'session_live', 'assistant_pids', 'a2a_mcp'] })
+  const rt2 = createAgyRuntime({
+    agyBin: first.agyBin,
+    agyDir: first.agyDir,
+    personadBin: first.personadBin,
+    home: first.dir,
+    socketPath: n2.path,
+    exportPollMs: 50,
+    readCredentialStamp: async () => {
+      if (!blockStamp) return 'stamp-1'
+      stampEnteredResolve?.()
+      await new Promise((r) => { releaseStamp = r })
+      return 'stamp-1'
+    },
+    log: (line) => lines.push(String(line)),
+  })
+  t.after(() => rt2.stop())
+  rt2.start()
+  await n2.ready
+
+  first.setControl({ nextSessionId: warmupRaw })
+  await n2.peer.call('session.start', { cwd: first.dir, assistant: false, prompt: 'warm up oauth worker' })
+  await until('warmup prompt reached ACP', () => first.calls().some((c) => c.method === 'session/prompt' && c.params?.sessionId === warmupRaw), SLOW)
+  first.pushUpdate({ sessionId: warmupRaw, sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'warmed' } })
+  first.pushUpdate({ sessionId: warmupRaw, end: true })
+  await until('warmup settled', () => n2.last('runtime.sessions')?.sessions.find((s) => s.session_id === toPersonaId(warmupRaw))?.status !== 'working', SLOW)
+
+  // The head waits in setup while 120 inputs without a channel queue behind it, then one that brings its channel.
+  blockStamp = true
+  const credGate = rt2._checkCredentials(true)
+  await stampEntered
+  const head = n2.peer.call('session.send', { session_id: first.pid, text: 'head, no channel', assistant: true, client_msg_id: 'cmsg-backlog-head' })
+  const backlog = []
+  for (let i = 0; i < 120; i++) {
+    backlog.push(n2.peer.call('session.send', { session_id: first.pid, text: `backlog ${i}`, assistant: true, client_msg_id: `cmsg-backlog-${i}` })
+      .then((value) => value, (error) => error))
+  }
+  const withChannel = n2.peer.call('session.send', { session_id: first.pid, text: 'brings its channel', assistant: true, channel: savedChannel, client_msg_id: 'cmsg-backlog-channel' })
+    .then((value) => value, (error) => error)
+  await until('the whole backlog queued behind the head', () =>
+    (n2.last('runtime.sessions')?.sessions.find((s) => s.session_id === first.pid)?.queued?.length ?? 0) >= 121, SLOW)
+  blockStamp = false
+  releaseStamp()
+  await credGate
+  const refused = (error) => error?.code === 'channel_required' && error.data?.delivered === 'none' && error.data?.retryable === false
+  await assert.rejects(head, refused)
+  for (const answer of await Promise.all(backlog)) {
+    assert.ok(answer?.queued === true || refused(answer), `a backlog send is queued or refused for good, got ${JSON.stringify(answer)}`)
+  }
+
+  await until('the input with its channel reached ACP', () =>
+    first.calls().some((c) => c.method === 'session/prompt' && c.params?.sessionId === SESSION && JSON.stringify(c.params?.prompt).includes('brings its channel')), SLOW)
+  first.pushUpdate({ sessionId: SESSION, sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } })
+  first.pushUpdate({ sessionId: SESSION, end: true })
+  await until('the queue is empty and the session idle', () => {
+    const row = n2.last('runtime.sessions')?.sessions.find((s) => s.session_id === first.pid)
+    return row && row.status !== 'working' && !(row.queued?.length)
+  }, SLOW)
+  const answer = await withChannel
+  assert.ok(!refused(answer), `the input with its channel is not refused: ${JSON.stringify(answer)}`)
+
+  // One turn setup for the whole backlog, one line for it, and no backlog text ever reached Antigravity.
+  assert.equal(lines.filter((l) => /agy prompt setup failed/.test(l)).length, 1, lines.filter((l) => /setup failed|refused for good/.test(l)).join('\n'))
+  const once = lines.filter((l) => /agy queue refused for good/.test(l))
+  assert.equal(once.length, 1, once.join('\n'))
+  assert.match(once[0], /: 12\d input\(s\)$/)
+  assert.equal(first.calls().some((c) => c.method === 'session/prompt' && /backlog \d/.test(JSON.stringify(c.params?.prompt))), false)
+})
+
 test('steered mid-turn USER_INPUT persists .persona-steered-inputs before brain dir exists and keeps queued:true across settle and cold restart', async (t) => {
   const fx = await startFixture(t)
   // Delete brain/<rawId> beforehand to verify persistSteeredInputs creates it when steering a brand-new conversation.

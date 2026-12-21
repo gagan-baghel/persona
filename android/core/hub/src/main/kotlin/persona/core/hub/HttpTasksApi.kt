@@ -1114,6 +1114,18 @@ class HttpTasksApi internal constructor(
             manager = taskOwnerSelector(todoId),
         )["todo"] ?: error("no todo in the answer")))
 
+    override suspend fun hotSwapRolePipeline(todoId: String, manager: String?, role: String, reason: String?) {
+        callTasksTwin(
+            listOf("tasks", todoId, "pipeline", "hot-swap"),
+            listOf("todos", todoId, "pipeline", "hot-swap"),
+            body = buildJsonObject {
+                put("role", role)
+                if (!reason.isNullOrBlank()) put("reason", reason)
+            },
+            manager = manager?.takeIf(String::isNotBlank) ?: taskOwnerSelector(todoId),
+        )
+    }
+
     override suspend fun answerTaskStart(todoId: String, choice: String): Todo =
         stamped(JsonCodec.decodeFromJsonElement(callTasksTwin(
             listOf("tasks", todoId, "start", "answer"),

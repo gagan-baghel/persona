@@ -458,6 +458,10 @@ func (d *a2aHopDeps) UndoCardShownInTurn(to, id string, at, prevSince, prevInTur
 	return d.s.undoCardShownInTurn(to, id, at, prevSince, prevInTurn)
 }
 
+func (d *a2aHopDeps) RelayCanExpandEvent(ctx context.Context, machine, session string) bool {
+	return d.s.relayCanExpandEvent(ctx, machine, session)
+}
+
 func (d *a2aHopDeps) BudgetSystemEvent(ctx context.Context, machine, session string, event a2ahop.SystemEventView) (string, error) {
 	return d.s.budgetSystemEvent(ctx, machine, session, systemEvent{
 		budget:       event.Budget,

@@ -3,6 +3,7 @@ package extmgr
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -31,7 +32,7 @@ func newSessionBridgeHarness(t *testing.T) *sessionBridgeHarness {
 	svc := meetingsessionapp.NewService(nil)
 	adapter := meetingsessionapp.NewPortAdapter(svc, nil)
 	path := filepath.Join(t.TempDir(), "session.sock")
-	b, err := startSessionBridge(path, adapter, nil)
+	b, err := startSessionBridge(path, adapter, nil, "recording")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,6 +160,177 @@ func TestSessionBridgeAuthRotationAndRevocation(t *testing.T) {
 	if _, err := newClient.SessionTurnRunning(ctx, "m", "s"); err == nil ||
 		!sessionport.AsError(err).Unauthorized() {
 		t.Fatalf("revoked token err = %v, want unauthorized", err)
+	}
+}
+
+func (h *sessionBridgeHarness) marksSnapshot() map[string]sessionMark {
+	h.bridge.mu.Lock()
+	defer h.bridge.mu.Unlock()
+	out := make(map[string]sessionMark, len(h.bridge.marks))
+	for id, mark := range h.bridge.marks {
+		out[id] = mark
+	}
+	return out
+}
+
+func (h *sessionBridgeHarness) onlyMarkID(t *testing.T) string {
+	t.Helper()
+	marks := h.marksSnapshot()
+	if len(marks) != 1 {
+		t.Fatalf("marks = %d, want 1", len(marks))
+	}
+	for id := range marks {
+		return id
+	}
+	return ""
+}
+
+func TestSessionBridgeJustMeReleaseIsGrantScopedAndIdempotent(t *testing.T) {
+	h := newSessionBridgeHarness(t)
+	c := h.client(t, h.token)
+	machine, session := "machine-release", "session-release"
+	rollback, release := c.SessionJustMeMarkLease(machine, session)
+	if !h.svc.JustMeNow(machine, session) {
+		t.Fatal("mark did not reach the resident book")
+	}
+	markID := h.onlyMarkID(t)
+
+	_, otherToken := h.bridge.issue("other-consumer")
+	body := []byte(fmt.Sprintf(`{"mark_id":%q}`, markID))
+	if status := sessionBridgeRawCall(t, h.path, otherToken, "/session/justme/release", body); status != http.StatusNotFound {
+		t.Fatalf("cross-grant release status = %d, want 404", status)
+	}
+	if len(h.marksSnapshot()) != 1 || !h.svc.JustMeNow(machine, session) {
+		t.Fatal("cross-grant release removed or rolled back the mark")
+	}
+
+	if status := sessionBridgeRawCall(t, h.path, h.token, "/session/justme/release", body); status != http.StatusOK {
+		t.Fatalf("owner release status = %d, want 200", status)
+	}
+	if len(h.marksSnapshot()) != 0 {
+		t.Fatal("release retained the mark handle")
+	}
+	if !h.svc.JustMeNow(machine, session) {
+		t.Fatal("release invoked the Service rollback")
+	}
+
+	// The client's shared once makes the late rollback a no-op, and the server
+	// treats retries and unknown ids as successful.
+	release()
+	rollback()
+	if !h.svc.JustMeNow(machine, session) {
+		t.Fatal("rollback after release changed the resident book")
+	}
+	for _, path := range []string{"/session/justme/release", "/session/justme/rollback"} {
+		if status := sessionBridgeRawCall(t, h.path, h.token, path, body); status != http.StatusOK {
+			t.Fatalf("retry %s status = %d, want 200", path, status)
+		}
+	}
+	missing := []byte(`{"mark_id":"does-not-exist"}`)
+	if status := sessionBridgeRawCall(t, h.path, h.token, "/session/justme/release", missing); status != http.StatusOK {
+		t.Fatalf("missing mark release status = %d, want 200", status)
+	}
+	if status := sessionBridgeRawCall(t, h.path, h.token, "/session/justme/release", []byte(`{}`)); status != http.StatusBadRequest {
+		t.Fatalf("empty mark id status = %d, want 400", status)
+	}
+}
+
+func TestSessionBridgeJustMeMarkReplacesSameSession(t *testing.T) {
+	h := newSessionBridgeHarness(t)
+	c := h.client(t, h.token)
+	machine, session := "machine-replace", "session-replace"
+	var seqs []uint64
+	for i := 0; i < 3; i++ {
+		_ = c.SessionJustMeMark(machine, session)
+		marks := h.marksSnapshot()
+		if len(marks) != 1 {
+			t.Fatalf("mark %d left %d entries, want 1", i+1, len(marks))
+		}
+		for _, mark := range marks {
+			if mark.machine != machine || mark.session != session {
+				t.Fatalf("mark identity = %q/%q", mark.machine, mark.session)
+			}
+			seqs = append(seqs, mark.seq)
+		}
+	}
+	if seqs[0] >= seqs[1] || seqs[1] >= seqs[2] {
+		t.Fatalf("mark sequences not increasing: %v", seqs)
+	}
+}
+
+func TestSessionBridgeJustMeMarkLimitIsPerGrant(t *testing.T) {
+	h := newSessionBridgeHarness(t)
+	c := h.client(t, h.token)
+	machine := "machine-limit"
+	for i := 0; i < sessionBridgeMaxMarksPerGrant; i++ {
+		_ = c.SessionJustMeMark(machine, fmt.Sprintf("session-%02d", i))
+	}
+	if got := len(h.marksSnapshot()); got != sessionBridgeMaxMarksPerGrant {
+		t.Fatalf("marks at limit = %d, want %d", got, sessionBridgeMaxMarksPerGrant)
+	}
+
+	_ = c.SessionJustMeMark(machine, "overflow")
+	marks := h.marksSnapshot()
+	if got := len(marks); got != sessionBridgeMaxMarksPerGrant {
+		t.Fatalf("marks after overflow = %d, want %d", got, sessionBridgeMaxMarksPerGrant)
+	}
+	foundOldest, foundOverflow := false, false
+	for _, mark := range marks {
+		if mark.session == "session-00" {
+			foundOldest = true
+		}
+		if mark.session == "overflow" {
+			foundOverflow = true
+		}
+	}
+	if foundOldest || !foundOverflow {
+		t.Fatalf("eviction kept oldest=%v and overflow=%v", foundOldest, foundOverflow)
+	}
+
+	_, otherToken := h.bridge.issue("other-consumer")
+	other := h.client(t, otherToken)
+	_ = other.SessionJustMeMark(machine, "other-grant")
+	var own, otherGrants int
+	for _, mark := range h.marksSnapshot() {
+		switch mark.grant.extID {
+		case "recording":
+			own++
+		case "other-consumer":
+			otherGrants++
+		}
+	}
+	if own != sessionBridgeMaxMarksPerGrant || otherGrants != 1 {
+		t.Fatalf("marks by grant = recording %d, other %d", own, otherGrants)
+	}
+}
+
+func TestSessionBridgeConsumersFailClosed(t *testing.T) {
+	svc := meetingsessionapp.NewService(nil)
+	adapter := meetingsessionapp.NewPortAdapter(svc, nil)
+	path := filepath.Join(t.TempDir(), "session.sock")
+	b, err := startSessionBridge(path, adapter, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.Close)
+
+	spec := host.Spec{}
+	(&Manager{sessionBridge: b}).bindSessionBridge("recording", &spec)
+	if spec.StartEnv != nil || spec.Observe != nil {
+		t.Fatal("bridge without allowed consumers granted a token")
+	}
+}
+
+func TestBridgeConsumers(t *testing.T) {
+	consumers := newBridgeConsumers(" recording ", "", "\t", "other")
+	if !consumers.allows("recording") || !consumers.allows("other") {
+		t.Fatalf("trimmed consumers not allowed: %#v", consumers)
+	}
+	if consumers.allows("") || consumers.allows(" recording ") {
+		t.Fatal("empty or untrimmed id matched")
+	}
+	if newBridgeConsumers().allows("recording") {
+		t.Fatal("empty consumer set failed closed")
 	}
 }
 

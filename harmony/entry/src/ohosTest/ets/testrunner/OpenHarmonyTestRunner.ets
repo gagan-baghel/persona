@@ -5,7 +5,7 @@ import { mockHubSmokeTests } from '../test/MockHubHarness';
 
 // TestAbility supplies the UI suite inside Hypium, after binding the native test context.
 export function registerMockHubSuite(classArg: string, planOwnerConfirm: () => void, chatQueueSteer: () => void,
-  approvalsDecisions: () => void): boolean {
+  approvalsDecisions: () => void, modelCatalogSwitchAll: () => void): boolean {
   const suite = fixtureArgument('mockHubSuite');
   if (suite === 'chatQueueSteer' || (!suite && (classArg === 'ChatQueueSteerE2E' ||
     classArg.startsWith('ChatQueueSteerE2E#')))) {
@@ -16,6 +16,9 @@ export function registerMockHubSuite(classArg: string, planOwnerConfirm: () => v
   } else if (suite === 'approvalsDecisions' || (!suite && (classArg === 'ApprovalsDecisionsE2E' ||
     classArg.startsWith('ApprovalsDecisionsE2E#')))) {
     approvalsDecisions();
+  } else if (suite === 'modelCatalogSwitchAll' || (!suite && (classArg === 'ModelCatalogSwitchAllE2E' ||
+    classArg.startsWith('ModelCatalogSwitchAllE2E#')))) {
+    modelCatalogSwitchAll();
   } else if (suite === 'smoke') {
     mockHubSmokeTests();
   } else if (suite) {

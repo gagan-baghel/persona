@@ -16,7 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/meetingsession/meetingsessionapp"
 	"github.com/nwverse/persona/server/internal/meetingsessionwire"
-	"github.com/nwverse/persona/server/internal/recordinghost"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
@@ -292,7 +291,7 @@ func (f *captureFake) snapshot() (capturePutRequest, string, string, captureCard
 	return f.put, f.attendance, f.pageToken, f.card, f.append, f.artifact, f.ask, f.ownerAt
 }
 
-func newTestCaptureBridge(t *testing.T, fake *captureFake, opts ...CaptureBridgeOption) recordinghost.Capture {
+func newTestCaptureBridge(t *testing.T, fake *captureFake, opts ...CaptureBridgeOption) CaptureBridgePort {
 	t.Helper()
 	opts = append(opts, WithCaptureFeedEndWait(5*time.Second))
 	c, err := NewCaptureBridge(fake.path, fake.token, opts...)
@@ -642,10 +641,10 @@ func TestCaptureBridgeLocalCallbackRegistry(t *testing.T) {
 		}
 		return true
 	})
-	if !b.dispatchMinutes(ctx, kind, rec, minutes) || called != 1 {
+	if !b.DispatchMinutes(ctx, kind, rec, minutes) || called != 1 {
 		t.Fatalf("matching minutes handler: handled=%v calls=%d", true, called)
 	}
-	if b.dispatchMinutes(ctx, recordingwire.CaptureKind("other"), rec, minutes) || called != 1 {
+	if b.DispatchMinutes(ctx, recordingwire.CaptureKind("other"), rec, minutes) || called != 1 {
 		t.Fatal("minutes handler leaked to another kind")
 	}
 
@@ -655,20 +654,20 @@ func TestCaptureBridgeLocalCallbackRegistry(t *testing.T) {
 		}
 		return recordingwire.CaptureDoc{Title: "Doc", Content: "body"}, true, nil
 	})
-	doc, ok, err := b.readCaptureDoc(ctx, kind, recordingwire.CaptureDocRead{URL: "https://example.test/doc"})
+	doc, ok, err := b.ReadCaptureDoc(ctx, kind, recordingwire.CaptureDocRead{URL: "https://example.test/doc"})
 	if err != nil || !ok || doc.Title != "Doc" || doc.Content != "body" {
 		t.Fatalf("readCaptureDoc = %+v, %v, %v", doc, ok, err)
 	}
-	if _, ok, err := b.readCaptureDoc(ctx, "other", recordingwire.CaptureDocRead{}); err != nil || ok {
+	if _, ok, err := b.ReadCaptureDoc(ctx, "other", recordingwire.CaptureDocRead{}); err != nil || ok {
 		t.Fatalf("missing reader: ok=%v err=%v", ok, err)
 	}
 
 	b.RegisterMinutesHandler(kind, nil)
 	b.RegisterDocReader(kind, nil)
-	if b.dispatchMinutes(ctx, kind, rec, minutes) {
+	if b.DispatchMinutes(ctx, kind, rec, minutes) {
 		t.Fatal("nil minutes handler did not remove registration")
 	}
-	if _, ok, err := b.readCaptureDoc(ctx, kind, recordingwire.CaptureDocRead{}); err != nil || ok {
+	if _, ok, err := b.ReadCaptureDoc(ctx, kind, recordingwire.CaptureDocRead{}); err != nil || ok {
 		t.Fatalf("nil doc reader did not remove registration: ok=%v err=%v", ok, err)
 	}
 }

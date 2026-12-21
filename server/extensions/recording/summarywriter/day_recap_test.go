@@ -274,3 +274,96 @@ func TestWriteDayRecapsPreservesConfirmedRecapTodos(t *testing.T) {
 		t.Fatalf("regenerated recap todos = %v, want Bo=todo-bo and Ada=todo-ada", got)
 	}
 }
+
+func TestWriteDayRecapsModelOutageLeavesRecordPending(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore()
+	model := newFakeModel()
+
+	const chunkNote = `{
+  "summary": "Reviewed export limit",
+  "entries": [{"from_line":1,"to_line":2,"kind":"meeting","title":"Export review",
+    "points":[{"text":"Keep the 4 MB export limit for now","line":1,"who":"Ada"}]}],
+  "actions": [{"who":"Bo","what":"Add regression test","by":"Friday","due_date":"2026-11-13","line":2}]
+}`
+	const mergeAnswer = `{
+  "summary": "Reviewed the export limit and assigned regression tests.",
+  "timeline": [{"from_line":1,"to_line":2,"kind":"meeting","title":"Export review","meeting":0,
+    "points":[{"text":"Keep the 4 MB export limit for now","line":1,"who":"Ada"}]}],
+  "actions": [{"who":"Bo","what":"Add regression test","by":"Friday","due_date":"2026-11-13","line":2}]
+}`
+
+	model.setError(sw.PurposeCompress, sw.ErrModelPaused)
+	model.setError(sw.PurposeCompress, sw.ErrModelUnavailable)
+	model.setError(sw.PurposeCompress, sw.ErrModelPaused)
+	model.setError(sw.PurposeCompress, sw.ErrModelUnavailable)
+	model.setResponse(sw.PurposeCompress, chunkNote)
+	model.setResponse(sw.PurposeCompress, mergeAnswer)
+	note := &fakeNotifier{}
+	svc := newTestService(t, st, model, note)
+
+	const id = "00000000-0000-4000-8000-000000000023"
+	segs := []map[string]any{
+		{"start": 0, "end": 60, "text": "Ada suggested keeping the 4 MB export limit for now", "n": 1},
+		{"start": 60, "end": 120, "text": "Bo will add regression tests before Friday", "n": 2},
+	}
+	seedEnglishDay(t, st, id, 1, segs)
+
+	for i := 0; i < 4; i++ {
+		n, err := svc.WriteDayRecaps(ctx, 5)
+		if err != nil {
+			t.Fatalf("outage round %d: unexpected error %v", i+1, err)
+		}
+		if n != 0 {
+			t.Fatalf("outage round %d: wrote %d, want 0", i+1, n)
+		}
+	}
+	meta := st.meta(kbdoc.DomainID(id))
+	if meta["recap_state"] == "failed" {
+		t.Fatalf("recap_state = failed after outages, want pending/empty")
+	}
+	if meta["recap_due"] != nil {
+		t.Fatalf("recap_due = %+v after outages, want untouched nil", meta["recap_due"])
+	}
+	if len(note.minutesFailed) != 0 {
+		t.Fatalf("failed notifications = %d after outages, want 0", len(note.minutesFailed))
+	}
+
+	// Once the outage clears, the next round generates the recap normally.
+	n, err := svc.WriteDayRecaps(ctx, 5)
+	if err != nil || n != 1 {
+		t.Fatalf("recovery round: n=%d err=%v, want n=1 err=nil", n, err)
+	}
+	if got := st.meta(kbdoc.DomainID(id))["recap_state"]; got != "ready" {
+		t.Fatalf("recap_state after recovery = %v, want ready", got)
+	}
+}
+
+func TestDayRecapFailurePreservesClassifiedReason(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore()
+	model := newFakeModel()
+	model.setError(sw.PurposeCompress, sw.ErrModelTruncated)
+	model.setError(sw.PurposeCompress, sw.ErrModelTruncated)
+	model.setError(sw.PurposeCompress, sw.ErrModelTruncated)
+	note := &fakeNotifier{}
+	svc := newTestService(t, st, model, note)
+
+	const id = "00000000-0000-4000-8000-000000000024"
+	segs := []map[string]any{
+		{"start": 0, "end": 60, "text": "Ada suggested keeping the 4 MB export limit for now", "n": 1},
+	}
+	seedEnglishDay(t, st, id, 1, segs)
+
+	for i := 0; i < 3; i++ {
+		if _, err := svc.WriteDayRecaps(ctx, 5); err == nil {
+			t.Fatalf("round %d: expected truncated failure", i+1)
+		}
+	}
+	if len(note.minutesFailed) != 1 {
+		t.Fatalf("failed notifications = %d, want 1", len(note.minutesFailed))
+	}
+	if got := note.minutesFailed[0].Reason; got != "truncated" {
+		t.Fatalf("failed reason = %q, want %q", got, "truncated")
+	}
+}

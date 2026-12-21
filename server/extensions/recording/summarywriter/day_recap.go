@@ -479,9 +479,11 @@ func (s *Service) ownerNameOrDefault() string {
 }
 
 func (s *Service) recordRecapFailure(ctx context.Context, did kbdoc.DomainID, err error) (*dayRecapResult, error) {
+	if isModelOutage(err) || errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+		return nil, err
+	}
 	now := s.clock()
 	reason, timeout := classifyMinutesError(err)
-	_ = reason
 	becameFailed := false
 	_, commitErr := s.commitMeta(ctx, did, func(cur *Meta) {
 		if cur.RecapDue == nil {
@@ -504,7 +506,7 @@ func (s *Service) recordRecapFailure(ctx context.Context, did kbdoc.DomainID, er
 	}
 	if becameFailed && s.notify.OnMinutesFailed != nil {
 		if m, _, _, lerr := s.loadMeta(ctx, did); lerr == nil {
-			s.notify.OnMinutesFailed(ctx, MinutesFailedEvent{ID: did, Revision: m.Revision, Reason: failUnusable})
+			s.notify.OnMinutesFailed(ctx, MinutesFailedEvent{ID: did, Revision: m.Revision, Reason: reason})
 		}
 	}
 	return nil, err

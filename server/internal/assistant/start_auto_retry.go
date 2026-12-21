@@ -332,7 +332,7 @@ func (s *Service) startAttemptSuperseded(ctx context.Context, planID string, i i
 		return false
 	}
 	if p, err := s.loadPlan(ctx, planID); err != nil {
-		return errors.Is(err, db.ErrTaskPlanNotFound) && t.startAttempt != nil
+		return errors.Is(err, errPlanNotFound) && t.startAttempt != nil
 	} else {
 		return i < 0 || i >= len(p.Tasks) || !sameStartSettlement(p.Tasks[i], t)
 	}
