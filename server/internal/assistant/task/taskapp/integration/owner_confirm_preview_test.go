@@ -15,7 +15,10 @@ import (
 
 // wrapperPlan is a plan of one task on a herdr computer whose role "dev" runs a shell wrapper of Claude Code (nothing
 // proves the agent it runs), with the task's own fields over the defaults.
-func wrapperPlan(t *testing.T, task map[string]any) (*permTestHub, *assistant.Service, string) {
+// wrapperPlan plans one task on a shell wrapper of Claude Code. earlier, when set, is the mode the task is then saved
+// in as an earlier hub saved it (savedEarlier): task_plan now refuses a task its card would show as unsupported, so
+// such a row reaches a card only from before.
+func wrapperPlan(t *testing.T, task map[string]any, earlier string) (*permTestHub, *assistant.Service, string) {
 	t.Helper()
 	hub := newPermTestHub(proto.Launcher{Name: "cc-wrap", Source: "zshrc"})
 	hub.devices[1].Engine = proto.EngineHerdr
@@ -33,7 +36,11 @@ func wrapperPlan(t *testing.T, task map[string]any) (*permTestHub, *assistant.Se
 	for k, v := range task {
 		row[k] = v
 	}
-	return hub, svc, createPlanID(t, svc, []map[string]any{row})
+	id := createPlanID(t, svc, []map[string]any{row})
+	if earlier != "" {
+		id = savedEarlier(t, database, id, 0, earlier)
+	}
+	return hub, svc, id
 }
 
 func previewRow(t *testing.T, svc *assistant.Service, planID string, body map[string]any) (w.PlanPermissionReview, w.TaskPermissionPreview) {
@@ -50,7 +57,7 @@ func previewRow(t *testing.T, svc *assistant.Service, planID string, body map[st
 // unverified. The owner may confirm it at the permission the plan itself asks for, without editing the task first:
 // the preview names that permission as requested and offers the confirmation, and the confirmed start runs in it.
 func TestUnverifiedWrapperRowIsOwnerConfirmableAtThePlansPermission(t *testing.T) {
-	hub, svc, planID := wrapperPlan(t, nil)
+	hub, svc, planID := wrapperPlan(t, nil, "")
 	review, p := previewRow(t, svc, planID, map[string]any{})
 	if p.Reason != "unverified" || p.Requested != proto.ModeBypass || !p.OwnerConfirmable ||
 		p.Agent != "claude" || p.Launcher != "cc-wrap" || p.RoleLabel != "dev" {
@@ -70,16 +77,17 @@ func TestUnverifiedWrapperRowIsOwnerConfirmableAtThePlansPermission(t *testing.T
 // confirmation, and a confirmation sent anyway starts nothing.
 func TestUnverifiedWrapperRowKeepsTheWorkspaceCeiling(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		task  map[string]any
-		edits []map[string]any
+		name    string
+		task    map[string]any
+		earlier string
+		edits   []map[string]any
 	}{
-		{name: "plan", task: map[string]any{"capability": "workspace"}},
+		{name: "plan", task: map[string]any{"capability": "workspace", "permission": proto.ModeDefault}, earlier: proto.ModeBypass},
 		{name: "edit", task: map[string]any{"capability": "workspace", "permission": proto.ModeDefault},
 			edits: []map[string]any{{"permission": proto.ModeBypass}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			hub, svc, planID := wrapperPlan(t, tc.task)
+			hub, svc, planID := wrapperPlan(t, tc.task, tc.earlier)
 			body := map[string]any{}
 			if tc.edits != nil {
 				body["tasks"] = tc.edits
@@ -96,6 +104,19 @@ func TestUnverifiedWrapperRowKeepsTheWorkspaceCeiling(t *testing.T) {
 			}
 		})
 	}
+}
+
+// task_plan itself refuses the plan that asks a workspace-capped wrapper task for Full access: its card could only show
+// it as unsupported.
+func TestTaskPlanRefusesAWrapperTaskOverItsWorkspaceCeiling(t *testing.T) {
+	hub := newPermTestHub(proto.Launcher{Name: "cc-wrap", Source: "zshrc"})
+	hub.devices[1].Engine = proto.EngineHerdr
+	svc, _ := setupPermService(t, hub)
+	out, err := runToolOn(t, svc, "server", "conv1", "task_plan", map[string]any{"tasks": []map[string]any{{
+		"title": "Prices", "prompt": "Fix prices", "machine": "box", "cwd": "/code/app", "launcher": "cc-wrap",
+		"permission": proto.ModeBypass, "capability": "workspace", "role": "worker", "done_when": []string{"Done"},
+	}}})
+	refusedPlan(t, svc, hub, err, out, "task 1: cc-wrap on box", "bypassPermissions (capability=workspace)")
 }
 
 // permStatus posts body as the owner and returns the status and body, whatever they are.
