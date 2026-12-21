@@ -152,19 +152,7 @@ func eventToItems(ev *rollout.Event, seq int64) []runtimesdk.SessionItem {
 			if name == "" {
 				name = it.Tool
 			}
-			input := it.Input
-			if input == "" && len(it.Arguments) > 0 {
-				input = string(it.Arguments)
-			}
-			toolInput := json.RawMessage(nil)
-			if input != "" {
-				if json.Valid([]byte(input)) {
-					toolInput = json.RawMessage(input)
-				} else {
-					b, _ := json.Marshal(map[string]string{"command": input})
-					toolInput = b
-				}
-			}
+			toolInput := normalizeToolInput(it.Input, it.Arguments)
 			return []runtimesdk.SessionItem{{
 				ID: it.ID, Seq: seq, Kind: "tool_call", Role: "assistant",
 				ToolName: name, ToolUseID: it.CallID, ToolInput: toolInput, Timestamp: ts,
@@ -183,7 +171,7 @@ func eventToItems(ev *rollout.Event, seq int64) []runtimesdk.SessionItem {
 			}}
 		case "command_execution", "CommandExecution", "commandExecution":
 			text := commandOutputText(it)
-			isErr := it.IsError || (it.ExitCode != nil && *it.ExitCode != 0)
+			isErr := it.IsError || strings.EqualFold(it.Status, "failed") || (it.ExitCode != nil && *it.ExitCode != 0)
 			toolUseID := it.CallID
 			if toolUseID == "" {
 				toolUseID = it.ID
@@ -434,4 +422,27 @@ func containsFoldASCII(text, marker string) bool {
 		}
 	}
 	return false
+}
+
+// Rollouts carry arguments either directly or as a string containing JSON.
+func normalizeToolInput(input string, args json.RawMessage) json.RawMessage {
+	if input == "" {
+		if len(args) == 0 || string(args) == "null" {
+			return nil
+		}
+		if args[0] != '"' {
+			return args
+		}
+		if err := json.Unmarshal(args, &input); err != nil {
+			return nil
+		}
+	}
+	if input == "" {
+		return nil
+	}
+	if raw := strings.TrimSpace(input); (strings.HasPrefix(raw, "{") || strings.HasPrefix(raw, "[")) && json.Valid([]byte(raw)) {
+		return json.RawMessage(raw)
+	}
+	command, _ := json.Marshal(map[string]string{"command": input})
+	return command
 }

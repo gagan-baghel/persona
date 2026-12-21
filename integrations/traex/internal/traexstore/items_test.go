@@ -284,3 +284,27 @@ func TestEventToItemsProjectsSnakeCaseUserAndAgentMessages(t *testing.T) {
 		t.Fatalf("items[3] = %+v, want response_item agent_message", items[3])
 	}
 }
+
+func TestToolArgumentsOnTheWire(t *testing.T) {
+	for _, tc := range []struct{ args, want string }{
+		{`"{\"command\":\"ls\"}"`, `{"command":"ls"}`},
+		{`{"q":1}`, `{"q":1}`},
+		{`"[1,2]"`, `[1,2]`},
+		{`"ls -l"`, `{"command":"ls -l"}`},
+		{`null`, ""}, {`""`, ""},
+	} {
+		ev := decodeRolloutLine(t, `{"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":`+tc.args+`}}`)
+		items := eventToItems(ev, 1)
+		if len(items) != 1 || string(items[0].ToolInput) != tc.want {
+			t.Errorf("arguments %s: got %+v, want %s", tc.args, items, tc.want)
+		}
+	}
+}
+
+func TestFailedCommandWithoutExitCode(t *testing.T) {
+	ev := decodeRolloutLine(t, `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"cmd","status":"failed"}}}`)
+	items := eventToItems(ev, 1)
+	if len(items) != 2 || items[1].Kind != "tool_result" || !items[1].IsError {
+		t.Fatalf("missing failure: %+v", items)
+	}
+}
