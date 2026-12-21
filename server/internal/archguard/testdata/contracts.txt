@@ -63,6 +63,7 @@ internal/repositorywire
 internal/rpc
 internal/sessionhistory/historywire
 internal/sessionhost
+internal/usageattribwire
 internal/wireids
 github.com/nwverse/persona/sdk/go/history
 github.com/nwverse/persona/sdk/go/kbdoc

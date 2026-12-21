@@ -608,6 +608,8 @@ export interface Session {
   /** The extension whose token opened it, by id (docs/protocol/protocol.md "Origin of assistant chats"): noted when it
    *  opened, never backfilled; absent for any other and on older hubs. */
   opened_by?: string;
+  /** Eligible Lark-originated assistant conversation moved from Persona chats into the Agents sidebar section (#37843). */
+  listed_in_agents?: boolean;
   /** The channels messages came into it from, newest first (docs/extensions/channels.md "Source markers"). */
   channels?: string[];
   todo?: { id: string; title: string };

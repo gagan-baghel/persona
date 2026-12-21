@@ -98,6 +98,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.PinnedConversations = nil
+	in.AgentConversations = nil
 	in.PinnedDirectionsMigrated = false
 	if fields.Has("conversation_groups") && settings.Conditional(s.store()) {
 		if s.tagEditor().PutLegacyGroupList(w, r, raw, s.prefs.profile.Expire) {
