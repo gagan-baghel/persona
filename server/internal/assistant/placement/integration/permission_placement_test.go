@@ -26,7 +26,7 @@ func TestStartCardPlacesTaskOnlyWhereItsModeStarts(t *testing.T) {
 	hub.launchers["healthy-disk"][0].PermissionModes = proto.PermissionModeSetOf(proto.ModeDefault)
 	hub.mu.Unlock()
 	raw, err := json.Marshal([]map[string]any{{
-		"title": "Journal", "prompt": "Write a journal", "cwd": "/home/dev/repo", "role": "worker",
+		"title": "Journal", "prompt": "Write a journal", "cwd": "/work/repo", "role": "worker",
 		"launcher": "codex", "permission": proto.ModeBypass,
 	}})
 	if err != nil {
