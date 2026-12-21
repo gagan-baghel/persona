@@ -258,7 +258,7 @@ func CheckStartPreconditions(deferred bool, p *assistantwire.TaskPermissionPrevi
 }
 
 // ValidateTaskPermissionStart verifies that a confirmed plan task still matches its resolved start target.
-func ValidateTaskPermissionStart(p *assistantwire.TaskPermissionPreview, readonly bool, permission, machineID, machineEngine, workspace, backendHost string, r assistantwire.ResolvedLaunchWire, fit models.StartAgent) error {
+func ValidateTaskPermissionStart(p *assistantwire.TaskPermissionPreview, readonly bool, permission, capability, machineID, machineEngine, workspace, backendHost string, r assistantwire.ResolvedLaunchWire, fit models.StartAgent) error {
 	if p == nil {
 		return nil
 	}
@@ -270,7 +270,8 @@ func ValidateTaskPermissionStart(p *assistantwire.TaskPermissionPreview, readonl
 		return ErrExecutionPermissionChanged
 	}
 	if p.Effective == proto.ModePlan {
-		if !fit.SupportsPermissionMode(proto.ModePlan) || !models.StartTakesModes(fit.Agent) || fit.Snapshot == "" {
+		if r.Capability != dispatchcap.PlanLaunchCapability(readonly, permission, capability) ||
+			!fit.SupportsPermissionMode(proto.ModePlan) || !models.StartTakesModes(fit.Agent) || fit.Snapshot == "" {
 			return ErrExecutionPermissionChanged
 		}
 		return nil
@@ -280,6 +281,17 @@ func ValidateTaskPermissionStart(p *assistantwire.TaskPermissionPreview, readonl
 		return ErrExecutionPermissionChanged
 	}
 	return nil
+}
+
+// MatchesWorkerMode checks a node observation against a confirmed launch.
+// Only a live observation can follow ExitPlanMode. Never treat that transition
+// as permission to skip the initial plan or exceed its approved ceiling.
+func MatchesWorkerMode(permission, capability, actual string, live bool) bool {
+	if actual == "" || actual == permission {
+		return true
+	}
+	return live && permission == proto.ModePlan && proto.PlanAfterMode(actual) != "" &&
+		dispatchcap.Covers(dispatchcap.PlanLaunchCapability(false, permission, capability), dispatchcap.ModeRequiredCeiling(actual))
 }
 
 // CheckLaunchParams verifies that final launch parameters preserve the confirmed cwd and permission mode.

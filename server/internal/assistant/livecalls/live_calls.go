@@ -53,9 +53,21 @@ type liveCall struct {
 
 // Calls is the registry; its zero value is empty. The root's Service keeps one (its calls), which New is handed.
 type Calls struct {
-	mu    sync.Mutex
-	calls map[assistantwire.LiveCallID]*liveCall
-	sweep *time.Timer // fires at the earliest until
+	mu      sync.Mutex
+	calls   map[assistantwire.LiveCallID]*liveCall
+	sweep   *time.Timer // fires at the earliest until
+	d3Admit func() bool // optional D3 handover admission predicate for new live calls
+}
+
+// SetD3Admit installs an optional admission check consulted before admitting a new live call
+// (heartbeat refreshes for already-active calls remain allowed).
+func (l *Calls) SetD3Admit(fn func() bool) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.d3Admit = fn
+	l.mu.Unlock()
 }
 
 // list is the calls going on at now, the oldest first, and whether any was over (taken out).
@@ -101,6 +113,11 @@ func (l *Calls) known(id assistantwire.LiveCallID, now time.Time) (known, ending
 // put registers c, or refreshes it: until is when it is over unless put again. changed: the apps' list changed (a
 // new call, or the conversation it talks in); ending: another device asked to end it; full: there was no room.
 func (l *Calls) put(c assistantwire.LiveCall, until, now time.Time) (changed, ending, full bool) {
+	changed, ending, full, _ = l.putChecked(c, until, now)
+	return changed, ending, full
+}
+
+func (l *Calls) putChecked(c assistantwire.LiveCall, until, now time.Time) (changed, ending, full, d3Closed bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	changed = l.dropOverLocked(now)
@@ -112,14 +129,17 @@ func (l *Calls) put(c assistantwire.LiveCall, until, now time.Time) (changed, en
 			was.call.MachineID, was.call.SessionID, changed = c.MachineID, c.SessionID, true
 		}
 		was.until = until
-		return changed, was.call.Ending, false
+		return changed, was.call.Ending, false, false
+	}
+	if l.d3Admit != nil && !l.d3Admit() {
+		return changed, false, false, true
 	}
 	if len(l.calls) >= liveCallsMost {
-		return changed, false, true
+		return changed, false, true, false
 	}
 	c.Ending = false
 	l.calls[c.ID] = &liveCall{call: c, until: until}
-	return true, false, false
+	return true, false, false, false
 }
 
 // remove takes id out; false when it was not there.
@@ -141,6 +161,17 @@ func (l *Calls) end(id assistantwire.LiveCallID, now time.Time) bool {
 	}
 	c.call.Ending = true
 	return true
+}
+
+// ActiveCount returns the number of live voice or review calls active at now.
+func (l *Calls) ActiveCount(now time.Time) int {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.dropOverLocked(now)
+	return len(l.calls)
 }
 
 // nextOver is the earliest until; zero with no call.
@@ -316,7 +347,12 @@ func (c *Component) putLiveCall(w http.ResponseWriter, r *http.Request) {
 	if known, _ := c.calls.known(call.ID, now); !known {
 		call.Device = c.describeDevice(r.Context(), body.DeviceID) // once, when it starts: the heartbeat asks nothing
 	}
-	changed, ending, full := c.calls.put(call, now.Add(liveVoiceStale), now)
+	changed, ending, full, d3Closed := c.calls.putChecked(call, now.Add(liveVoiceStale), now)
+	if d3Closed {
+		w.Header().Set("Retry-After", "5")
+		http.Error(w, "manager handover in progress", http.StatusServiceUnavailable)
+		return
+	}
 	if full {
 		liveErr(w, http.StatusServiceUnavailable, "full")
 		return

@@ -473,6 +473,7 @@
         "secret_providers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/SecretProviderItem"}},
         "lark_token_providers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/LarkTokenProviderItem"}},
         "repository_providers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/RepositoryProviderItem"}},
+        "deployment_verifiers": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/DeploymentVerifierItem"}},
         "text_lookup": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/TextLookupItem"}},
         "memory_sources": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"$ref": "#/$defs/MemorySourceItem"}},
         "disk_offload": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/DiskOffloadItem"}},
@@ -852,6 +853,40 @@
           "items": {"$ref": "#/$defs/RepositoryCapability"}}
       },
       "required": ["id", "name", "hosts"]
+    },
+    "DeploymentVerifierContributionID": {
+      "type": "string",
+      "x-id": "DeploymentVerifierContributionID",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+      "description": "Identifies one deployment_verifiers contribution within its extension."
+    },
+    "DeployEnvironment": {
+      "description": "A deployment environment identifier (lowercase letters, digits, _ and -, starting with a letter, at most 64 characters). Reserved built-in environment local_hub cannot be claimed by any extension.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "not": {"const": "local_hub"}
+    },
+    "DeploymentVerifierItem": {
+      "description": "A read-only external deployment verifier for the declared environments and hosts or repositories: the manager asks the program (deploy.check; deployment.schema.json) and re-checks every answer. Needs the program to speak the protocol. Reserved environment local_hub is refused, and any (environment, repository) or (environment, host) pair already claimed by another installed extension or item fails validation.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/DeploymentVerifierContributionID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*[^\\x00-\\x20\\x7f-\\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][^\\x00-\\x1f\\x7f-\\x9f]*$",
+          "description": "Display name for this deployment verifier (1 to 80 characters, not only spaces, no control characters)."},
+        "environments": {"type": "array", "description": "The deployment environments this verifier checks (1 to 16 distinct identifiers; local_hub is reserved).", "minItems": 1, "maxItems": 16, "uniqueItems": true,
+          "items": {"$ref": "#/$defs/DeployEnvironment"}},
+        "hosts": {"type": "array", "description": "Exact lowercase repository host names this verifier covers (1 to 16; not an IP address). At least one of hosts or repositories is required.", "minItems": 1, "maxItems": 16, "uniqueItems": true,
+          "items": {"type": "string", "maxLength": 253, "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "not": {"pattern": "(^|\\.)([0-9]+|0x[0-9a-f]*)$"}}},
+        "repositories": {"type": "array", "description": "Exact canonical repositories (<host>/<path>) this verifier covers (1 to 64). At least one of hosts or repositories is required.", "minItems": 1, "maxItems": 64, "uniqueItems": true,
+          "items": {"type": "string", "minLength": 3, "maxLength": 512, "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$"}}
+      },
+      "required": ["id", "name", "environments"],
+      "anyOf": [
+        {"required": ["hosts"]},
+        {"required": ["repositories"]}
+      ]
     },
     "TextLookupContributionID": {
       "type": "string",

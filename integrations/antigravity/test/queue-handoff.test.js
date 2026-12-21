@@ -290,6 +290,17 @@ function heldPromptExport(fx) {
     marker: () => readFileSync(marker, 'utf8').trim(),
     input: (text, id, media) => step('USER_INPUT', 'USER_EXPLICIT', text, id, media),
     reply: text => step('PLANNER_RESPONSE', 'MODEL', text),
+    backgroundTask: (num = 1, description = 'Background work') => {
+      const createdAt = new Date().toISOString()
+      appendJsonLine(log, {
+        step_index: stepIndex++, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: createdAt,
+        tool_calls: [{ name: 'run_command', args: { CommandLine: 'sleep 60' } }],
+      })
+      appendJsonLine(log, {
+        step_index: stepIndex++, type: 'GENERIC', source: 'SYSTEM', status: 'RUNNING', created_at: createdAt,
+        content: `Created At: ${createdAt}\nTool is running as a background task with task id: ${SESSION}/task-${num}\nTask Description: ${description}`,
+      })
+    },
     checkpoint: () => step('CHECKPOINT', 'SYSTEM', '# Resuming from compaction'),
     prompts: () => promptRequests().map(call => call.params.prompt[0].text),
     respond: (index, error) => {
@@ -4467,6 +4478,7 @@ test('Send now behind background work cancels the safe hold and admits the FIFO 
       const queued = await fx.n.peer.call('session.send', { session_id: fx.pid, assistant: true, text, client_msg_id: 'q-other', model: 'other-model' })
       assert.equal(queued.queued, true)
       history.input('Start background work')
+      history.backgroundTask(1, 'Long-running job')
       history.reply('Started; it keeps running in the background.')
       await until('foreground releases with the head waiting', () => fx.row()?.status === 'done' && fx.row().queued?.[0] === text && history.marker())
       await new Promise(resolve => setTimeout(resolve, 200)) // past the settle window: the head cannot join
@@ -5409,6 +5421,68 @@ test('preserves accepted setup-window steer when acpFor throws before runTurn en
     const row = n3.last('runtime.sessions')?.sessions.find((s) => s.session_id === first.pid)
     return row && row.status !== 'working' && /channel/i.test(row.turn_error || '')
   }, SLOW)
+})
+
+test('an input queued behind a turn refused for good with channel_required leaves the queue instead of parking it (#36759)', async (t) => {
+  const savedChannel = { id: 'custom-provider', auth_mode: 'oauth', rev: 'r1', env: { EXAMPLE_EXTENSION_CREDENTIAL: 'example-credential' } }
+  const warmupRaw = '33333333-4444-4444-8555-888888888888'
+  const first = await startFixture(t)
+  await first.n.peer.call('session.start', { cwd: first.dir, assistant: true, channel: savedChannel })
+  await first.runtime.stop()
+
+  mkdirSync(join(first.agyDir, 'brain', warmupRaw, '.system_generated', 'logs'), { recursive: true })
+  let blockStamp = false
+  let stampEnteredResolve
+  let releaseStamp
+  const stampEntered = new Promise((r) => { stampEnteredResolve = r })
+  const n2 = await startFakeNode(t, { features: ['prefer_running', 'resume_argv', 'handover', 'input', 'session_live', 'assistant_pids', 'a2a_mcp'] })
+  const rt2 = createAgyRuntime({
+    agyBin: first.agyBin,
+    agyDir: first.agyDir,
+    personadBin: first.personadBin,
+    home: first.dir,
+    socketPath: n2.path,
+    exportPollMs: 50,
+    readCredentialStamp: async () => {
+      if (!blockStamp) return 'stamp-1'
+      stampEnteredResolve?.()
+      await new Promise((r) => { releaseStamp = r })
+      return 'stamp-1'
+    },
+    log: () => {},
+  })
+  t.after(() => rt2.stop())
+  rt2.start()
+  await n2.ready
+
+  first.setControl({ nextSessionId: warmupRaw })
+  await n2.peer.call('session.start', { cwd: first.dir, assistant: false, prompt: 'warm up oauth worker' })
+  await until('warmup prompt reached ACP', () => first.calls().some((c) => c.method === 'session/prompt' && c.params?.sessionId === warmupRaw), SLOW)
+  first.pushUpdate({ sessionId: warmupRaw, sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'warmed' } })
+  first.pushUpdate({ sessionId: warmupRaw, end: true })
+  await until('warmup settled', () => n2.last('runtime.sessions')?.sessions.find((s) => s.session_id === toPersonaId(warmupRaw))?.status !== 'working', SLOW)
+
+  // The first send waits in setup, so the second one queues behind it; then both meet the missing channel.
+  blockStamp = true
+  const credGate = rt2._checkCredentials(true)
+  await stampEntered
+  const send1 = n2.peer.call('session.send', { session_id: first.pid, text: 'first, no channel', assistant: true, client_msg_id: 'cmsg-refused-1' })
+  const send2 = n2.peer.call('session.send', { session_id: first.pid, text: 'second, no channel', assistant: true, client_msg_id: 'cmsg-refused-2' })
+    .then((value) => value, (error) => error)
+  blockStamp = false
+  releaseStamp()
+  await credGate
+  const refused = (error) => error?.code === 'channel_required' && error.data?.delivered === 'none' && error.data?.retryable === false
+  await assert.rejects(send1, refused)
+  const second = await send2
+  assert.ok(second?.queued === true || refused(second), `the second send is queued or refused for good, got ${JSON.stringify(second)}`)
+
+  // Nothing stays held: the queue is empty (not paused behind a parked head) and the row says why it stopped.
+  await until('the refused input left the queue', () => {
+    const row = n2.last('runtime.sessions')?.sessions.find((s) => s.session_id === first.pid)
+    return row && row.status !== 'working' && !(row.queued?.length) && /channel/i.test(row.turn_error || '')
+  }, SLOW)
+  assert.equal(first.calls().some((c) => c.method === 'session/prompt' && c.params?.sessionId === SESSION), false)
 })
 
 test('steered mid-turn USER_INPUT persists .persona-steered-inputs before brain dir exists and keeps queued:true across settle and cold restart', async (t) => {
@@ -6368,6 +6442,87 @@ test('mid-turn session.modes keeps active turn steer options in sync', async (t)
     fx.pushUpdate({ end: true })
     await until('turn settles', () => fx.row()?.status !== 'working', SLOW)
   })
+})
+
+test('context-bearing sends need explicit current authority before cold recovery', async (t) => {
+  const { fx, history, call, queue, journal } = await heldQueue(t, undefined, ['assistant_write_boundary'])
+  await queue('Routine context send', 'ctx-1', {
+    context: '<persona-context>\nClock: 10:00\n</persona-context>',
+    assistant_write_boundary: false,
+    assistant_write_generation: 7,
+  })
+  await until('queued before restart', () => fx.row()?.queued?.length === 1)
+  const data = JSON.parse(readFileSync(journal(), 'utf8'))
+  assert.equal(data.inputs[0].resumeKey, 'persona-resume-review:v1')
+  await fx.restart()
+  assert.deepEqual(fx.row()?.queued, ['Routine context send'])
+  await assert.rejects(call('session.queue.send_now'), { code: 'queue_changed' })
+  assert.deepEqual(history.prompts(), ['Opening turn'])
+  await call('session.queue.send_now', { assistant_write_boundary: false, assistant_write_generation: 8 })
+  await until('routine send resumed', () => history.prompts().length === 2, SLOW)
+  history.input('Routine context send', 'ctx-1')
+  history.reply('Recovered cleanly.')
+  history.respond(1)
+  await until('queue drained', () => fx.runtime.idle(), SLOW)
+  assert.deepEqual(history.prompts(), ['Opening turn', 'Routine context send'])
+})
+
+test('parked non-recovered queue on an idle chat auto-drains when a new sendTurn arrives', async (t) => {
+  const fx = await startFixture(t)
+  const history = heldPromptExport(fx)
+  const call = (method, params) => fx.n.peer.call(method, { session_id: fx.pid, ...params })
+
+  await fx.n.peer.call('session.start', { cwd: fx.dir, assistant: true, prompt: 'First turn', client_msg_id: 'turn-1' })
+  await until('first prompt held', () => history.prompts().length === 1, SLOW)
+  history.input('First turn', 'turn-1')
+
+  // Queue a follow-up that requires session/set_mode and cause a transient setup failure so runQueue parks it.
+  fx.setControl({ failSetMode: true })
+  assert.deepEqual(await call('session.send', { assistant: true, text: 'Parked follow-up', client_msg_id: 'parked-1', mode: 'plan' }), { ok: true, queued: true })
+  history.reply('First reply.')
+  history.respond(0)
+  await until('runner parked non-recovered head and went idle', () => fx.runtime.idle() && fx.row()?.queued?.[0] === 'Parked follow-up', SLOW)
+
+  // Clear the transient setup error and send a new message: must auto-drain from the parked head in FIFO order.
+  fx.setControl({})
+  assert.deepEqual(await call('session.send', { assistant: true, text: 'Trigger auto-drain', client_msg_id: 'drain-2' }), { ok: true, queued: true })
+  await until('parked head dispatched first', () => history.prompts().length === 2, SLOW)
+  assert.equal(history.prompts()[1], 'Parked follow-up')
+  history.input('Parked follow-up', 'parked-1')
+  history.reply('Parked reply.')
+  history.respond(1)
+  await until('new follow-up dispatched second', () => history.prompts().length === 3, SLOW)
+  assert.equal(history.prompts()[2], 'Trigger auto-drain')
+  history.input('Trigger auto-drain', 'drain-2')
+  history.reply('Drained reply.')
+  history.respond(2)
+  await until('all queued messages drained', () => fx.runtime.idle() && !fx.row()?.queued, SLOW)
+  assert.deepEqual(history.prompts(), ['First turn', 'Parked follow-up', 'Trigger auto-drain'])
+})
+
+test('open idle PromptSession closes and dispatches an incompatible already-queued head instead of hanging with deadline=0', async (t) => {
+  const fx = await startFixture(t, {}, {
+    promptInactivityMs: 0, quietSettleMs: 70, exportPollMs: 20, interruptSettleMs: 120,
+  })
+  const history = heldPromptExport(fx)
+  await fx.n.peer.call('session.start', { cwd: fx.dir, assistant: true, prompt: 'First idle-open turn' })
+  await until('initial prompt written', () => history.prompts().length === 1, SLOW)
+  const text = 'Switch model after idle prompt'
+  const queued = await fx.n.peer.call('session.send', {
+    session_id: fx.pid, assistant: true, text, client_msg_id: 'q-idle-model', model: 'other-model',
+  })
+  assert.equal(queued.queued, true)
+
+  // Foreground settles with NO active background tasks, leaving the native prompt open and idle.
+  history.input('First idle-open turn')
+  history.reply('Foreground finished with no background work.')
+  await until('idle native prompt closes and dispatches incompatible head', () => history.prompts().length === 2, SLOW)
+  assert.deepEqual(history.prompts(), ['First idle-open turn', text])
+  assert.ok(fx.calls().some((c) => c.method === 'session/set_model' && c.params?.modelId === 'other-model'))
+  history.input(text, 'q-idle-model')
+  history.reply('Ran on other-model.')
+  history.respond(1)
+  await until('incompatible head settled cleanly', () => fx.runtime.idle() && !fx.row()?.queued && !fx.row()?.turn_error, SLOW)
 })
 
 test('Send Now verified-off profile injection clears historical markers without a disk record', async t => {

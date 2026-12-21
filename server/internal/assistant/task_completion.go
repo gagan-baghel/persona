@@ -47,6 +47,33 @@ func freshTaskDoneReport(t Todo, items []proto.Item, since time.Time) (text stri
 		p.Kind, p.Text, p.At, items, since, workerReportArguments)
 }
 
+// History rows are addresses for proveStoppedRound. A missing or unreadable
+// transcript cannot satisfy the existing native turn-end requirement.
+func (s *Service) stoppedHistory(ctx context.Context, t Todo, listed []proto.Session, gone map[[2]string]bool) []proto.Session {
+	if t.Supervision == nil || t.Supervision.parking() != nil || len(listed) >= len(t.Agents) {
+		return listed
+	}
+	return taskapp.WithStoppedHistory(ctx, listed, gone, len(t.Agents), func(i int) (string, string, bool) {
+		a := t.Agents[i]
+		return a.MachineID, a.SessionID, a.active()
+	}, func(ctx context.Context, m, id string) *proto.Session {
+		row, _ := taskapp.ProbeSessionStop(ctx, m, id, s.call, s.machineFresh, s.machineProofEpoch)
+		if row == nil || !s.loadWork(ctx) || s.queuedFor(id) > 0 {
+			return nil
+		}
+		if e, ok := s.workEntry([2]string{m, id}); ok {
+			if e.InteractionID != "" || e.WakeAt != nil {
+				return nil
+			}
+			row.Work = &e.Work
+		}
+		if !taskapp.ProvenStoppedRow(*row) {
+			return nil
+		}
+		return row
+	})
+}
+
 // Every linked agent must be observed. A missing session or disconnected node is
 // not evidence that its work ended; raw runtime status also outranks a stale UI state.
 // A link another agent took over from (supersededAgents) is no longer the task's agent and is not waited for.
@@ -98,14 +125,7 @@ func taskAgentSettled(c proto.Session) bool {
 // or stalled do not hold it (backgroundLeftOver). A turn that stopped on a person also settles with its background
 // work left running (#14899). A structured wait on a single-worker task serves the same purpose.
 func taskAgentSettledReported(c proto.Session, reportedDone bool, reportAt time.Time, reportedWait bool) bool {
-	if taskapp.SessionSettleVeto(c, time.Now()) || taskapp.SessionPendingWorkVeto(c) || c.Status != proto.StatusDone && c.Status != proto.StatusIdle {
-		return false
-	}
-	if (c.State == proto.StateWorking || backgroundRunning(c)) &&
-		!backgroundLeftOver(c, reportedDone, reportAt) && !reportedWait && !stoppedOnPerson(c) {
-		return false
-	}
-	return true
+	return taskapp.AgentSettled(c, reportedDone, reportAt, reportedWait || stoppedOnPerson(c))
 }
 
 // stoppedOnPerson: c's current turn, as its work state has it, ended with a closeout that says it stopped on a person.
@@ -204,6 +224,7 @@ func (s *Service) taskRuntimeSettled(ctx context.Context, t Todo) bool {
 	gone := supersededAgents(t, agents)
 	cur := currentTaskAgents(agents, gone)
 	if reached {
+		cur = s.stoppedHistory(ctx, t, cur, gone)
 		if c, missing := s.missingPendingTurnAgent(ctx, t, cur); missing {
 			items, read := s.lastTurnItems(ctx, c.MachineID, c.SessionID)
 			end, closed := turnEndOf(items)
@@ -253,7 +274,8 @@ func (s *Service) resumedAcceptWaitDetail(ctx context.Context, t Todo) string {
 	lists := machineSessions{}
 	rawAgents := s.withPersonWait(s.taskAgentsIn(ctx, t, lists))
 	gone := supersededAgents(t, rawAgents)
-	cur, active, now := s.proveStoppedAgents(ctx, t, currentTaskAgents(rawAgents, gone)), activeUnsupersededAgents(t, gone), time.Now()
+	cur := s.stoppedHistory(ctx, t, currentTaskAgents(rawAgents, gone), gone)
+	cur, active, now := s.proveStoppedAgents(ctx, t, cur), activeUnsupersededAgents(t, gone), time.Now()
 	e, known := s.turnOf(ctx, t.ID)
 	lastRoundInterrupted := known && e.State == turnInterrupted && !e.At.Before(t.Supervision.ResumedAt.Add(-time.Second))
 	return taskapp.FormatResumedAcceptWaitForRound(len(active), func(i int) (string, string, string, bool, bool, bool, bool, string, proto.Session) {

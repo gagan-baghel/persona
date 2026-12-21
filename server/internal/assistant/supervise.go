@@ -293,8 +293,8 @@ func (p *TaskProgress) view() *TaskProgress {
 	return &out
 }
 
-// view borrows immutable review history. Writers clone before editing and
-// replace the ledger under the book lock. Formatting owns state and criteria.
+// view borrows review history: use it on a ledger the caller owns (a fresh decode, a copyTodoLocked snapshot).
+// Writers clone before editing and replace the ledger under the book lock; a book row leaves the lock through clone.
 func (v *Supervision) view() *Supervision {
 	if v == nil {
 		return nil

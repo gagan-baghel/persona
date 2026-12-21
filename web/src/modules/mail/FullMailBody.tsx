@@ -1,13 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, enc, errorText, isAbort } from "../../lib/api";
 import { fileOpenRoutePath, onDownloadLinkClick } from "../../lib/url-sign";
-import { bytes, clock, safeWebURL } from "../../lib/format";
+import { bytes, clock, safeWebURL, tightCJK } from "../../lib/format";
 import { itemKey, withToken, type InboxItem } from "../../lib/inbox";
 import { defaultManager, itemHeaders, useItemManager, withManager } from "../../lib/manager-choice";
 import { openLink } from "../../lib/links";
 import { useMailAccounts } from "../../lib/mail";
 import { addressText } from "../../lib/mail-stored";
-import { tightCJK } from "../../lib/inbox-page";
 import { isExactMailDeepLink, mailOpenURL, mailProviderName, replyAllDraft, replyDraft, setMailSeen, type ComposeDraft, type MailMessage } from "./mail";
 import { hubTranslation, isForeignCached, languageName, strippedHTML, translateMail, translatesMail, useTranslatePrefs, type MailTranslation } from "../../lib/translate";
 import { t } from "../../i18n";

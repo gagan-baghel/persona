@@ -49,7 +49,7 @@ func (s *Service) startResolved(ctx context.Context, r assistantwire.ResolvedLau
 		s.models().RecordStartFailure(ctx, mid, cmp.Or(launcher, r.LegacyLauncher, r.Runtime), err)
 	} else if res.Session.SessionID != "" {
 		s.recordCustodyResolvedLaunch(ctx, mid, res.Session.SessionID, r, custody)
-		err = s.checkStartedPermission(ctx, custody.confirmed, mid, res.Session)
+		err = s.checkStartedPermission(ctx, custody.confirmed, mid, res.Session, false)
 	}
 	return res.Session, err
 }

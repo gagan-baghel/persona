@@ -55,7 +55,7 @@ func (s *Service) WriteMinutes(ctx context.Context, max int) (int, error) {
 	for _, id := range ids {
 		m, _, exists, err := s.loadMeta(ctx, id)
 		if err != nil {
-			return len(todo), err
+			return 0, err
 		}
 		if !exists || !minutesDue(m, now) {
 			continue
@@ -398,9 +398,9 @@ func (s *Service) runMinutes(ctx context.Context, did kbdoc.DomainID, quiet bool
 		return nil, err
 	}
 
-	result := &minutesResult{ID: did, Version: doc.Version, Revision: m.Revision, Quiet: quiet, Minutes: doc}
+	result := &minutesResult{ID: did, Version: doc.Version, Revision: doc.Revision, Quiet: quiet, Minutes: doc}
 	if !quiet && s.notify.OnMinutesWritten != nil {
-		s.notify.OnMinutesWritten(ctx, MinutesWrittenEvent{ID: did, Revision: m.Revision, Version: doc.Version})
+		s.notify.OnMinutesWritten(ctx, MinutesWrittenEvent{ID: did, Revision: doc.Revision, Version: doc.Version})
 	}
 	return result, nil
 }

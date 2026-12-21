@@ -802,7 +802,8 @@ func TestDistBudget(t *testing.T) {
 	// Binding Antigravity companion model catalog caching, live ACP fallback, and sign-out latching to
 	// verified OAuth credential stamps with monotonic flight supersession (`integrations/antigravity/lib/runtime.js`)
 	// adds 737 B packed (554,718 B -> 555,455 B, exact measured size).
-	const budget = 555_455
+	// The Antigravity MCP receipt watcher fallback brings the measured packed size to 555,591 B on Linux (Go 1.27.1).
+	const budget = 555_591
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

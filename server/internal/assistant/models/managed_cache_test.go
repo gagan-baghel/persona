@@ -39,7 +39,10 @@ func (h *managedCacheTestHost) setStore(st platform.Store) {
 }
 
 func (h *managedCacheTestHost) DeviceList(context.Context) []assistantwire.Device { return h.devices }
-func (h *managedCacheTestHost) DeviceLayer() DeviceLayer                          { return nil }
+func (h *managedCacheTestHost) WithoutRequestDeviceMemo(ctx context.Context) context.Context {
+	return ctx
+}
+func (h *managedCacheTestHost) DeviceLayer() DeviceLayer { return nil }
 func (h *managedCacheTestHost) GatewayPool(_ context.Context, launcher string) (GatewayQuotaPool, bool) {
 	p, ok := h.pools[launcher]
 	return p, ok
@@ -187,6 +190,145 @@ func TestManagedLaunchersCacheHundredReadsHitStoreOnce(t *testing.T) {
 	if got := reads[LaunchersZshrcKey]; got != 1 {
 		t.Fatalf("zshrc miss reads = %d, want 1 (all reads: %v)", got, reads)
 	}
+}
+
+func TestManagedLaunchersCacheRequestMemoFreshAndStable(t *testing.T) {
+	t.Run("fresh validation reads the store", func(t *testing.T) {
+		c, _, mem, _ := newLargeManagedFixture(t)
+		ctx := context.Background()
+		if got := c.StoredLaunchers(ctx); len(got) != 10 {
+			t.Fatalf("warm snapshot length = %d, want 10", len(got))
+		}
+		updated := []StoredLauncher{{ManagedLauncher: proto.ManagedLauncher{Name: "fresh-v2"}}}
+		if err := mem.PutSetting(ctx, LaunchersManagedKey, updated); err != nil {
+			t.Fatal(err)
+		}
+		got, known := c.StoredLaunchersKnown(c.freshModelRead(ctx))
+		if !known || len(got) != 1 || got[0].Name != "fresh-v2" {
+			t.Fatalf("fresh validation snapshot length=%d first=%q known=%v, want the externally written v2", len(got), got[0].Name, known)
+		}
+	})
+
+	t.Run("one request keeps one snapshot", func(t *testing.T) {
+		c, _, _, _ := newLargeManagedFixture(t)
+		ctx := context.Background()
+		requestCtx := c.freshModelRead(ctx)
+		before, known := c.StoredLaunchersKnown(requestCtx)
+		if !known || len(before) != 10 {
+			t.Fatalf("initial request snapshot = (%d, %v), want (10, true)", len(before), known)
+		}
+		updated := []StoredLauncher{{ManagedLauncher: proto.ManagedLauncher{Name: "next-request-v2"}}}
+		if err := c.PutSetting(ctx, LaunchersManagedKey, updated); err != nil {
+			t.Fatal(err)
+		}
+		got, known := c.StoredLaunchersKnown(requestCtx)
+		if !known || len(got) != len(before) || got[0].Name != before[0].Name {
+			t.Fatalf("request snapshot changed: before=(len=%d first=%q) after=(len=%d) known=%v", len(before), before[0].Name, len(got), known)
+		}
+		got, known = c.StoredLaunchersKnown(c.freshModelRead(ctx))
+		if !known || len(got) != 1 || got[0].Name != "next-request-v2" {
+			t.Fatalf("next request snapshot = (%+v, %v), want v2", got, known)
+		}
+	})
+
+	t.Run("ordinary request reuses the process snapshot", func(t *testing.T) {
+		c, _, _, counter := newLargeManagedFixture(t)
+		ctx := context.Background()
+		before := c.StoredLaunchers(ctx)
+		counter.take()
+		requestCtx := WithSettingsMemo(ctx)
+		got := c.StoredLaunchers(requestCtx)
+		if len(got) != len(before) || got[0].Name != before[0].Name {
+			t.Fatalf("ordinary request did not reuse the warm snapshot")
+		}
+		if reads := counter.take()[LaunchersManagedKey]; reads != 0 {
+			t.Fatalf("ordinary warm request read the store %d times, want 0", reads)
+		}
+		updated := []StoredLauncher{{ManagedLauncher: proto.ManagedLauncher{Name: "ordinary-next-v2"}}}
+		if err := c.PutSetting(ctx, LaunchersManagedKey, updated); err != nil {
+			t.Fatal(err)
+		}
+		got = c.StoredLaunchers(requestCtx)
+		if len(got) != len(before) || got[0].Name != before[0].Name {
+			t.Fatalf("ordinary request changed its snapshot after invalidation")
+		}
+		got = c.StoredLaunchers(WithSettingsMemo(ctx))
+		if len(got) != 1 || got[0].Name != "ordinary-next-v2" {
+			t.Fatalf("next ordinary request did not reload the invalidated snapshot")
+		}
+	})
+
+	t.Run("request outlives the process TTL", func(t *testing.T) {
+		c, _, mem, _ := newLargeManagedFixture(t)
+		ctx := context.Background()
+		now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+		c.models.managedCache.now = func() time.Time { return now }
+		requestCtx := WithSettingsMemo(ctx)
+		before := c.StoredLaunchers(requestCtx)
+		updated := []StoredLauncher{{ManagedLauncher: proto.ManagedLauncher{Name: "after-request-ttl"}}}
+		if err := mem.PutSetting(ctx, LaunchersManagedKey, updated); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(managedLaunchersCacheTTL + time.Second)
+		got := c.StoredLaunchers(requestCtx)
+		if len(got) != len(before) || got[0].Name != before[0].Name {
+			t.Fatalf("request snapshot changed when the process TTL expired")
+		}
+		got = c.StoredLaunchers(WithSettingsMemo(ctx))
+		if len(got) != 1 || got[0].Name != "after-request-ttl" {
+			t.Fatalf("next request did not reload after the process TTL")
+		}
+	})
+
+	t.Run("concurrent readers keep one request snapshot", func(t *testing.T) {
+		c, _, _, _ := newLargeManagedFixture(t)
+		ctx := context.Background()
+		requestCtx := WithSettingsMemo(ctx)
+		start := make(chan struct{})
+		names := make(chan string, 8)
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				got, known := c.StoredLaunchersKnown(requestCtx)
+				if !known || len(got) == 0 {
+					t.Errorf("concurrent request read = (len=%d, known=%v)", len(got), known)
+					names <- ""
+					return
+				}
+				names <- got[0].Name
+			}()
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if err := c.PutSetting(ctx, LaunchersManagedKey, []StoredLauncher{{
+				ManagedLauncher: proto.ManagedLauncher{Name: "concurrent-writer-v2"},
+			}}); err != nil {
+				t.Errorf("concurrent write: %v", err)
+			}
+		}()
+		close(start)
+		wg.Wait()
+		close(names)
+		var first string
+		for name := range names {
+			if name == "" {
+				t.Fatal("a concurrent request read failed")
+			}
+			if first == "" {
+				first = name
+			} else if name != first {
+				t.Fatalf("one request returned two snapshots: %q and %q", first, name)
+			}
+		}
+		if got := c.StoredLaunchers(WithSettingsMemo(ctx)); len(got) != 1 || got[0].Name != "concurrent-writer-v2" {
+			t.Fatalf("next request did not observe the completed write")
+		}
+	})
 }
 
 func TestManagedLaunchersCacheImmediateInvalidationAndChannelFreshness(t *testing.T) {
@@ -662,4 +804,15 @@ func BenchmarkObserveSessionTurnPace(b *testing.B) {
 		c.ObserveSessionTurn(ctx, "box-1", sess, "", cfg, now)
 	}
 	b.ReportMetric(float64(counter.take()[LaunchersManagedKey])/float64(b.N), "managed_reads/op")
+}
+
+func TestStoreIsComparableHandlesUncomparableOverride(t *testing.T) {
+	type funcStore struct{ on func() }
+	uncomparable := platformtest.OverrideDB(nil, funcStore{on: func() {}})
+	if storeIsComparable(uncomparable) {
+		t.Fatal("DBOverride with an uncomparable any value must not claim comparability")
+	}
+	if !storeIsComparable(platformtest.OverrideDB(nil, platformtest.WaitErrStore{})) {
+		t.Fatal("comparable store was not recognized")
+	}
 }

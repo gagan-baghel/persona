@@ -1549,8 +1549,7 @@ func (s *Service) confirmedExecution(ctx context.Context, todo Todo) (*PlanTask,
 	if t.PermissionConfirmation == nil && t.ExecutionDecisionID == "" {
 		return nil, nil
 	}
-	// Only a saved grant is tied to the planning owner. Unconfirmed
-	// continuations run under the current caller after a handoff.
+	// Unconfirmed continuations run under the current caller after a handoff.
 	if err := permconfirm.ValidateReplacementOwner(p.Conversation, todo.Origin, t.Supervisor, supervisorOf(todo), func() string {
 		lead, _ := s.defaultPlanSupervisor(ctx, p.Conversation, t.Parent)
 		return lead
@@ -1570,14 +1569,18 @@ func (s *Service) checkReplacement(ctx context.Context, t *PlanTask, m Device, r
 		if err := s.checkExecutionStart(ctx, t, m, r, fit); err != nil {
 			return err
 		}
+		if taskRunDir(*t) != cwd {
+			return permconfirm.ErrExecutionPermissionChanged
+		}
 	}
-	if err := permconfirm.ValidateTaskPermissionStart(t.PermissionConfirmation, t.Readonly, t.Permission, m.ID, m.Engine, cwd, t.backendHost(), r, fit); err != nil {
-		return err
+	return permconfirm.ValidateTaskPermissionStart(t.PermissionConfirmation, t.Readonly, t.Permission, t.Capability, m.ID, m.Engine, cwd, t.backendHost(), r, fit)
+}
+
+func (t *PlanTask) replacementPermission() (mode, planCap string) {
+	if t == nil {
+		return "", ""
 	}
-	if t.ExecutionDecisionID != "" && taskRunDir(*t) != cwd {
-		return permconfirm.ErrExecutionPermissionChanged
-	}
-	return nil
+	return t.Permission, dispatchcap.PlanLaunchCapability(t.Readonly, t.Permission, t.Capability)
 }
 
 func (t *PlanTask) checkReplacementParams(params map[string]any) error {
@@ -1587,12 +1590,11 @@ func (t *PlanTask) checkReplacementParams(params map[string]any) error {
 	return permconfirm.CheckLaunchParams(t.ExecutionDecisionID, t.PermissionConfirmation, taskRunDir(*t), t.Permission, params)
 }
 
-// Some runtimes do not echo a native mode. A contradictory receipt on a
-// confirmed writer, however, must never publish the session as its successor.
-// Custody has already recorded the session, including for a late response.
-func (s *Service) checkStartedPermission(ctx context.Context, t *PlanTask, machine string, sess proto.Session) error {
-	if t == nil || t.PermissionConfirmation == nil && t.ExecutionDecisionID == "" || t.Permission == proto.ModePlan ||
-		sess.PermissionMode == "" || sess.PermissionMode == t.Permission {
+// Some runtimes omit the native mode. Interrupt a contradictory receipt
+// before publishing the worker. Custody already records late responses.
+func (s *Service) checkStartedPermission(ctx context.Context, t *PlanTask, machine string, sess proto.Session, live bool) error {
+	if t == nil || t.PermissionConfirmation == nil && t.ExecutionDecisionID == "" || dispatchcap.ReadonlyIntent(t.Readonly, t.Permission, t.Capability) ||
+		permconfirm.MatchesWorkerMode(t.Permission, t.Capability, sess.PermissionMode, live) {
 		return nil
 	}
 	if sess.SessionID != "" {

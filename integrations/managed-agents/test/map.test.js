@@ -164,3 +164,46 @@ test('cardOf skips malformed question and option entries and answerOf rejects ar
   assert.equal(answerOf({ kind: 'question', event: { id: 'q-bad' } }, { answers: ['cn-beijing'] }), undefined)
 })
 
+test('pendingAsks keeps asks emitted after an earlier pause or interrupt and ignores non-blocking thread idle', () => {
+  const ask1 = { id: 't1', type: 'agent.tool_use', name: 'bash', input: { command: 'echo 1' }, evaluated_permission: 'ask' }
+  const ask2 = { id: 't2', type: 'agent.tool_use', name: 'bash', input: { command: 'echo 2' }, evaluated_permission: 'ask' }
+
+  // After turn 1 ended, a new ask in turn 2 must be visible before turn 2's status_idle arrives.
+  const afterEndTurn = [
+    ask1,
+    { type: 'session.status_idle', stop_reason: { type: 'end_turn' } },
+    { type: 'user.message', content: [{ type: 'text', text: 'next' }] },
+    { type: 'session.status_running' },
+    ask2,
+  ]
+  assert.deepEqual(pendingAsks(afterEndTurn, TOOLS).map((a) => a.event.id), ['t2'])
+
+  // After an interrupt drops ask1, a later turn's ask2 must not be suppressed by the older interrupt.
+  const afterInterrupt = [
+    ask1,
+    { type: 'user.interrupt' },
+    { type: 'user.message', content: [{ type: 'text', text: 'retry' }] },
+    { type: 'session.status_running' },
+    ask2,
+  ]
+  assert.deepEqual(pendingAsks(afterInterrupt, TOOLS).map((a) => a.event.id), ['t2'])
+
+  // After ask1 was paused and answered, a new ask2 in the resumed turn must not be hidden by turn 1's requires_action list.
+  const afterPreviousPause = [
+    ask1,
+    { type: 'session.status_idle', stop_reason: { type: 'requires_action', event_ids: ['t1'] } },
+    { type: 'user.tool_confirmation', tool_use_id: 't1', result: 'allow' },
+    { type: 'session.status_running' },
+    ask2,
+  ]
+  assert.deepEqual(pendingAsks(afterPreviousPause, TOOLS).map((a) => a.event.id), ['t2'])
+
+  // A sub-thread ending with end_turn must not hide an earlier session-level end_turn or resurrect stale asks.
+  const afterThreadIdle = [
+    ask1,
+    { type: 'session.status_idle', stop_reason: { type: 'end_turn' } },
+    { type: 'session.thread_status_idle', stop_reason: { type: 'end_turn' } },
+  ]
+  assert.deepEqual(pendingAsks(afterThreadIdle, TOOLS), [])
+})
+

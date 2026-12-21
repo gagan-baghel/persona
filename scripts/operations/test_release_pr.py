@@ -3,6 +3,7 @@ import base64
 import json
 import gzip
 import hashlib
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -15,6 +16,9 @@ import io
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_pr as release
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "release"))
+import resume_github_release as resume
 
 COMMIT = "a" * 40
 OTHER = "b" * 40
@@ -195,6 +199,75 @@ class ReleasePRTests(unittest.TestCase):
                     self.assertEqual(release.stable_version("v0.9.1", [subject]), "0.9.2")
 
 
+    def test_scheduled_bridge_tracks_client_floors_and_each_database_minimum(self):
+        policy = dict(release.BOOTSTRAP_POLICY, recommended_bridge="v0.9.1")
+        self.assertEqual(release.scheduled_bridge(policy), "none")
+        for floor in ("min_client_protocol", "min_app_build"):
+            with self.subTest(floor=floor):
+                self.assertEqual(release.scheduled_bridge({**policy, floor: 1}), "required")
+        for name in ("hub", "manager"):
+            for field, value, role in (("read", [1, 4], "none"), ("write", [1, 4], "none"),
+                                       ("read", [2, 3], "required"), ("write", [2, 3], "required"),
+                                       ("from", 1, "required")):
+                with self.subTest(track=name, field=field, value=value):
+                    track = {**policy[name], field: value}
+                    self.assertEqual(release.scheduled_bridge({**policy, name: track}), role)
+
+    def test_required_beta_moves_past_the_anchor_without_resetting_reserved_numbers(self):
+        known = {"v0.9.1-beta.8": COMMIT}
+        with patch.object(release, "tags", return_value=known):
+            for stable, anchor, subject, expected in (
+                ("v0.9.1", "v0.9.1", "fix: update", "0.9.2"),
+                ("v0.9.1", "0.9.1", "feat: update", "0.10.0"),
+                ("v0.9.1", "v0.9.2", "feat: update", "0.10.0"),
+                ("v0.10.0", "v0.9.1", "feat: update", "0.10.0"),
+            ):
+                with self.subTest(stable=stable, anchor=anchor, subject=subject):
+                    selected = release.schedule_version("nwverse/persona", "beta", stable, COMMIT, OTHER,
+                                                        [subject], ["0.9.2-beta.9-r2"], bridge="required",
+                                                        recommended_bridge=anchor)
+                    self.assertEqual(selected, expected + "-beta.10")
+            with self.assertRaises(release.ReleaseError):
+                release.schedule_version("nwverse/persona", "beta", "v0.9.1", COMMIT, OTHER, [],
+                                         bridge="required", recommended_bridge="v0.9.1-beta.2")
+
+    def test_required_bridge_core_is_strictly_newer_than_the_anchor(self):
+        # A candidate that already clears the anchor is kept; an equal or older
+        # candidate is re-derived from the anchor, not from a stale Latest pointer.
+        cases = (
+            ("v0.21.0", "v0.20.0", ["fix: x"], "0.21.0"),
+            ("v0.20.1", "v0.20.0", ["fix: x"], "0.20.1"),
+            ("v0.20.0", "v0.20.0", ["feat: x"], "0.21.0"),
+            ("v0.19.0", "v0.20.0", ["feat: x"], "0.21.0"),
+            ("v0.19.0", "v0.20.0", ["fix: x"], "0.20.1"),
+        )
+        for candidate, anchor, subjects, expected in cases:
+            with self.subTest(candidate=candidate, anchor=anchor):
+                self.assertEqual(release.required_bridge_core(candidate, subjects, anchor), expected)
+                self.assertGreater(release.stable_parts("v" + expected), release.stable_parts(anchor))
+        with self.assertRaises(release.ReleaseError):
+            release.required_bridge_core("v0.20.0", [], "v0.20.0-beta.1")
+
+    def test_lagging_latest_stable_cannot_schedule_a_version_at_or_below_the_anchor(self):
+        # Review scenario: Latest still points at v0.19.0 while the published
+        # required-bridge anchor is v0.20.0. Both channels must select a core
+        # strictly newer than the anchor or ValidateReleaseTransition rejects it.
+        with patch.object(release, "tags", return_value={}):
+            for channel, subject, expected in (
+                ("beta", "feat: ship a feature", "0.21.0-beta.1"),
+                ("beta", "fix: repair a bug", "0.20.1-beta.1"),
+                ("release", "feat: ship a feature", "0.21.0"),
+                ("release", "fix: repair a bug", "0.20.1"),
+            ):
+                with self.subTest(channel=channel, subject=subject):
+                    selected = release.schedule_version(
+                        "nwverse/persona", channel, "v0.19.0", COMMIT, OTHER,
+                        [subject], bridge="required", recommended_bridge="v0.20.0")
+                    self.assertEqual(selected, expected)
+                    core = selected.split("-beta.", 1)[0]
+                    self.assertGreater(release.stable_parts("v" + core),
+                                       release.stable_parts("v0.20.0"))
+
     def test_orphaned_release_branches_reserve_their_versions(self):
         with patch.object(release, "tags", return_value={"v0.9.1": "a" * 40, "v0.9.1-beta.1": "b" * 40, "v0.9.1-beta.8": "c" * 40}):
             self.assertEqual(release.next_version("nwverse/persona", True, stable_tag="v0.9.1",
@@ -298,6 +371,49 @@ class ReleasePRTests(unittest.TestCase):
                 with self.subTest(bad=bad), self.assertRaises(release.ReleaseError):
                     release.resolve_target_commit(plan_dir, "0.9.1-beta.3", "beta", merge, cwd=repo)
 
+    def test_legacy_plan_uses_the_resolved_target_and_still_requires_its_policy(self):
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(workspace.name)
+        descriptor = Path(".github/release-prs/0.9.2-beta.1.json")
+        descriptor.parent.mkdir(parents=True)
+        output = Path("plan.json")
+        args = ["--repository", "nwverse/persona", "--channel", "beta", "plan", "--pr", "7",
+                "--version", "0.9.2-beta.1", "--merge-commit", OTHER, "--source-commit", "c"*40,
+                "--build", "202612151000", "--out", str(output), "--commit"]
+        for target, wrong in ((OTHER, COMMIT), (COMMIT, OTHER)):
+            if target == COMMIT:
+                descriptor.write_text(json.dumps(dict(version="0.9.2-beta.1", channel="beta", commit=target)))
+            with self.subTest(target=target), patch.object(release, "snapshot", return_value=b"policy") as snapshot:
+                with self.assertRaises(release.ReleaseError):
+                    release.main(args + [wrong])
+                snapshot.assert_not_called()
+                release.main(args + [target])
+                snapshot.assert_called_once_with("nwverse/persona", target, "gh")
+                plan = json.loads(output.read_bytes())
+                self.assertEqual((plan["commit"], plan["merge_commit"], plan["bridge"]), (target, OTHER, "none"))
+                snapshot.side_effect = subprocess.CalledProcessError(1, "gh")
+                with self.assertRaises(subprocess.CalledProcessError):
+                    release.main(args + [target])
+
+    def test_unreadable_or_malformed_descriptor_is_never_treated_as_absent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "0.9.2.json"
+            args = (tmp, "0.9.2", "release", OTHER)
+            path.symlink_to(Path(tmp) / "missing.json")
+            with self.assertRaises(release.ReleaseError):
+                release.resolve_target_commit(*args)
+            path.unlink()
+            invalid_roles = [json.dumps(dict(version="0.9.2", channel="release", commit=OTHER, bridge=value))
+                             for value in ("", None, "auto", "unknown")]
+            for raw in ("", "null", "[]", "{", *invalid_roles):
+                path.write_text(raw)
+                with self.subTest(raw=raw), self.assertRaises(ValueError):
+                    release.resolve_target_commit(*args)
+            with patch.object(Path, "lstat", side_effect=PermissionError), self.assertRaises(PermissionError):
+                release.resolve_target_commit(*args)
+
     def test_verify_artifacts_supports_distinct_pinned_target_and_merge_commit(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -362,8 +478,14 @@ class ReleasePRTests(unittest.TestCase):
 
         def runner(argv, **kwargs):
             endpoint = argv[-1]
-            if endpoint.startswith("repos/nwverse/persona/pulls"):
-                return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(pulls), stderr="")
+            if endpoint.startswith("search/issues"):
+                self.assertIn("--paginate", argv)
+                pages = [{"total_count": len(pulls), "incomplete_results": False, "items": page}
+                         for page in (pulls[:2], pulls[2:])]
+                return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(pages))
+            if endpoint.startswith("repos/nwverse/persona/pulls/"):
+                pr = next(p for p in pulls if p["number"] == int(endpoint.split("/")[-1]))
+                return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(dict(pr, merged_by={"login": "chyroc"})))
             if ".github/release-prs/0.9.2-beta.1.json" in endpoint:
                 content = base64.b64encode(json.dumps({
                     "version": "0.9.2-beta.1",
@@ -378,6 +500,74 @@ class ReleasePRTests(unittest.TestCase):
         self.assertIsNone(release.find_release_pr("nwverse/persona", "v0.9.9", COMMIT, runner=runner))
         self.assertIsNone(release.find_release_pr("nwverse/persona", "v0.9.2-rc.1", COMMIT, runner=runner))
 
+        pulls.append(dict(pulls[2], number=105))
+        with self.assertRaisesRegex(release.ReleaseError, "multiple"):
+            release.find_release_pr("nwverse/persona", "v0.9.2", COMMIT, runner=runner)
+
+    def test_policy_is_pinned_to_the_actual_stable_release_and_the_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "plan.json"
+            descriptor = {"version": "0.9.2", "channel": "release", "commit": COMMIT, "bridge": "self"}
+            baseline = ("v0.9.1", OTHER, b"previous")
+            with patch.object(release, "stable_baseline", return_value=baseline), \
+                    patch.object(release, "snapshot", return_value=b"candidate"):
+                plan = release.publication_plan(path, "example/project", descriptor, 202612151200, 7, OTHER, "c"*40)
+                self.assertEqual(plan["bridge"], "self")
+                self.assertEqual(plan["policy_sha256"], hashlib.sha256(b"candidate").hexdigest())
+                self.assertEqual((path.parent / plan["previous_stable"]["policy"]).read_bytes(), b"previous")
+                release.check_baseline(plan)
+                for key in ("bridge", "commit"):
+                    with self.assertRaises(release.ReleaseError):
+                        release.publication_plan(path, "example/project", dict(descriptor, **{key: ""}),
+                                                 202612151200, 7, OTHER, "c"*40)
+            for drift in (("v0.9.0", OTHER, b"previous"), ("v0.9.1", COMMIT, b"previous"),
+                          ("v0.9.1", OTHER, b"changed")):
+                with self.subTest(drift=drift), patch.object(release, "stable_baseline", return_value=drift), \
+                        self.assertRaises(release.ReleaseError):
+                    release.check_baseline(plan)
+
+    def test_restore_signed_manifest_reuses_notes_and_rejects_swapped_policy_or_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path, state = root / "plan.json", root / "resume.json"
+            owner = root / ".github/release-prs/1.2.0.json"
+            owner.parent.mkdir(parents=True)
+            owner.write_text(json.dumps(dict(version="1.2.0", channel="release", bridge="self", notes="Changes")))
+            manifest = json.dumps(dict(commit=COMMIT, build=202612151000, version="1.2.0", channel="release",
+                                       notes="Instructions\n\n升级说明\n\nChanges")).encode()  # i18n-ignore
+            args = ("example/project", "v1.2.0")
+            with patch.object(Path, "cwd", return_value=root), \
+                    patch.object(release, "tag_commit", return_value=COMMIT), \
+                    patch.object(release, "snapshot", return_value=b"candidate"), \
+                    patch.object(release, "stable_baseline", return_value=("v1.1.0", OTHER, b"previous")), \
+                    patch.object(resume, "release_assets", return_value=[{"name": "ci-latest.json"}]), \
+                    patch.object(resume, "download", return_value=manifest) as download:
+                self.assertEqual(resume.prepare(*args, COMMIT, state, "gh", path), (202612151000, True, False))
+                resume.restore(*args, root, "gh", state, COMMIT, path)
+                self.assertEqual((root / "bin/ci-latest.json").read_bytes(), manifest)
+                download.return_value = manifest + b" "
+                with self.assertRaisesRegex(resume.ResumeError, "changed"):
+                    resume.restore(*args, root, "gh", state, COMMIT, path)
+                (root / "previous-policy.json").write_bytes(b"changed")
+                with self.assertRaisesRegex(release.ReleaseError, "policy"):
+                    resume.restore(*args, root, "gh", state, COMMIT, path)
+
+    def test_only_the_audited_tag_and_commit_can_bootstrap_without_a_snapshot(self):
+        tag, commit = release.BOOTSTRAP
+        for source in (commit, OTHER):
+            manifest = json.dumps(dict(version=tag[1:], channel="release", commit=source))
+            with patch.object(release, "latest_tag", return_value=tag), \
+                    patch.object(release, "tag_commit", return_value=source), \
+                    patch.object(subprocess, "check_output", return_value=manifest), \
+                    patch.object(release, "snapshot", side_effect=release.ReleaseError("missing snapshot")):
+                if source == commit:
+                    previous = release.stable_baseline("nwverse/persona")[2]
+                    self.assertEqual(hashlib.sha256(previous).hexdigest(),
+                                     "5d994bc5120c8e6efc7e4c9451b263887cb91eb3955c7066c4b34c3574df7115")
+                else:
+                    with self.assertRaisesRegex(release.ReleaseError, "missing snapshot"):
+                        release.stable_baseline("nwverse/persona")
+
     def test_rebind_signed_darwin_updates_only_darwin_archives_and_indexes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -390,6 +580,7 @@ class ReleasePRTests(unittest.TestCase):
             def build_manifest(raw_map):
                 m = {
                     "version": "0.9.2",
+                    "notes": "Instructions\n\n升级说明\n\nChanges",  # i18n-ignore
                     "commit": COMMIT,
                     "build": build,
                     "channel": "release",
@@ -458,6 +649,12 @@ class ReleasePRTests(unittest.TestCase):
             for name in release.DARWIN_CLI_ARCHIVES:
                 signed_raw[name] = b"signed-" + raw_files[name]
             build_manifest(signed_raw)
+            manifest_path = downloads / "latest.json"
+            signed = manifest_path.read_bytes()
+            manifest_path.write_text(json.dumps(dict(json.loads(signed), notes="Changes")))
+            with self.assertRaisesRegex(release.ReleaseError, "changed the verified release notes"):
+                release.rebind_signed_darwin(plan_path, downloads, "nwverse/persona", "release", COMMIT, OTHER)
+            manifest_path.write_bytes(signed)
 
             rebound = release.rebind_signed_darwin(plan_path, downloads, "nwverse/persona", "release", COMMIT, OTHER)
             self.assertTrue(rebound["darwin_cli_signed"])
@@ -589,7 +786,9 @@ class ReleasePRTests(unittest.TestCase):
         }]
 
         def runner(argv, **kwargs):
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(pulls), stderr="")
+            data = ([{"items": pulls, "total_count": 1, "incomplete_results": False}]
+                    if "search/issues" in argv[-1] else dict(pulls[0], merged_by={"login": "chyroc"}))
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(data), stderr="")
 
         self.assertIsNone(release.find_release_pr("nwverse/persona", "v0.9.2", COMMIT, runner=runner))
 

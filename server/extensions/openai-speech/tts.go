@@ -95,11 +95,12 @@ func synthesize(ctx context.Context, client *http.Client, endpoint, key, model, 
 			part := buf[:n]
 			if !headerChecked {
 				head = append(head, part...)
-				if len(head) < 44 && readErr == nil {
+				off, wavRate, status := inspectWAVHeader(head)
+				if status == wavHeaderNeedMore && readErr == nil && len(head) < maxWAVHeaderBytes {
 					continue
 				}
 				headerChecked = true
-				if off, wavRate, ok := parseWAVHeader(head); ok {
+				if status == wavHeaderReady {
 					if wavRate >= minTTSSampleRate && wavRate <= maxTTSSampleRate {
 						rate = wavRate
 					}

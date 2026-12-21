@@ -1499,6 +1499,11 @@ serves: everyone reading the Inbox on the Assistant side; it adds no setting and
 - **Undo**: the rows leave at once and the toast's Undo reopens what moved; a failure puts them back ("Mark All as Done").
 - **Look**: the section's own words and a small chevron (iOS `Theme.Icon.pullDown`, the web's `chevron`) at the right of the
   group's title, its target 44 pt tall on iOS; the words stay whole and a long group title gives way.
+- **iOS asks in a dialog (#36577)**: the title holds a plain button, and its two choices come up in the page's dialog, the
+  same kind as Clean up all's confirmation (the action's words as its title, the two choices, Cancel; under the title "You
+  can undo it afterward.", with a filter or a search on what the list shows now first). On an iPhone a list title holding a
+  `Menu` is drawn as floating over the top scroll edge's film, and after its batch the film stayed over the page
+  (docs/lessons/ios.md). The web and Android keep their pull-downs.
 - **Android (#10425)**: every text size uses `JTextButton` and an anchored `JMenu` with `PersonaIcons.expand`. Above 1×,
   `JMenu(multilineActions = true)` keeps the full choice and its scope subtitle readable instead of ellipsizing them.
   Both choices use the existing versioned `markAll` bulk-Done path and `bulkScope`; the FYI section header's separate
@@ -1525,8 +1530,12 @@ serves: everyone reading the Inbox on the Assistant side; it adds no setting and
   a connector's row shows its thread's picture (`connector.avatar_url`; iOS `ChatAvatar`, Android `JAvatar` through `rememberLarkAvatar` at the avatar's actual dp size times display density; #10923, #10932, `docs/protocol/protocol.md` ("Avatars (#10923)")), the initial while it loads, without one or when it fails. Android keeps the item's manager on deferred reads and cache keys, and does not request a loaded picture again on scroll-back;
   with summary, second line ✦ summary, third small "sender: content" (secondary gray, not tertiary); before triage, just "sender: content." Count badge (normally gray fill, primary-color fill for mentions).
   Separator starts at text column (16 + 40 + 12). Lark avatar palette avoids red / orange that imply Needs you. Full left swipe = done. More contains Clean up all (see "Clean up all" above).
-  A list that empties (Clear All, the last row done) is swapped for a new one, unanimated: on an iPhone the top scroll edge's film from
-  a title stuck before the clear stayed over the empty page, and the film belongs to the list (docs/lessons/ios.md).
+  A list that empties (Clear All, the last row done) or that a batch files rows from (a group title's choice, a section's own
+  button, Merge / Add to To-Dos / Mark as Done on a selection, Clean up all; #36577) is swapped for a new one, unanimated: on an
+  iPhone the top scroll edge's film from a title stuck before the batch stayed over the page, rows or not, and the film belongs
+  to the list (docs/lessons/ios.md). The cleared rows leave without sliding out. The new list opens at its top, or, after a
+  group's batch from a scrolled list, with the next group's title at the top (at its top when there is none: the section's
+  last group, or one group left, which shows no titles). Undo only brings rows back and keeps the list.
 - **Waiting Agents also appear under Needs you**: pending questions, plans, permissions, terminal prompts, including assistant `ask_user`, excluding muted Agents, sort first
   (`InboxAgentRow`: rounded square like Machines session rows, request-type icon on light red fill; Agent title, question second line,
   red "Claude is asking / Plan needs approval" + machine third line. No type chip after the title, which gets full width). Tap opens the Agent chat (assistant in Chats tab). Combined only in the App,

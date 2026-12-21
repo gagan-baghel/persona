@@ -503,7 +503,7 @@ func WriterMode(r assistantwire.ResolvedLaunchWire) string {
 
 // HandoffDraft follows a confirmed choice or the writer of the current checkout.
 // A review shares the directory, never the writer's authority.
-func HandoffDraft(p *assistantwire.RolePipeline, stage assistantwire.RolePipelineStage, prev assistantwire.RolePipelineStageSession, confirmed string, lookup func(machine, session string) (assistantwire.ResolvedLaunchWire, bool)) (assistantwire.LaunchDraftInput, assistantwire.RolePipelineStageSession, bool) {
+func HandoffDraft(p *assistantwire.RolePipeline, stage assistantwire.RolePipelineStage, prev assistantwire.RolePipelineStageSession, confirmed, planCap string, lookup func(machine, session string) (assistantwire.ResolvedLaunchWire, bool)) (assistantwire.LaunchDraftInput, assistantwire.RolePipelineStageSession, bool) {
 	launchFor := func(ss assistantwire.RolePipelineStageSession) assistantwire.ResolvedLaunchWire {
 		r, ok := lookup(string(ss.MachineID), string(ss.SessionID))
 		if !ok || r.Todo != string(p.TodoID) || string(r.Machine) != string(ss.MachineID) || ss.Cwd == "" || r.Workdir != ss.Cwd {
@@ -529,10 +529,13 @@ func HandoffDraft(p *assistantwire.RolePipeline, stage assistantwire.RolePipelin
 		}
 	}
 	if mode != "" {
-		d.Capability, d.LegacyPermissionMode = "", mode
+		d.Capability, d.LegacyPermissionMode = planCap, mode
 		if stage.Worktree && (confirmed != "" || !prev.ReadOnly && prev.At.IsZero() && len(p.StageSessions) > 0) {
 			prev.Worktree = true
 		}
+	}
+	if mode == proto.ModePlan {
+		return d, prev, !prev.ReadOnly && prior.Capability == planCap && prior.EffectiveLegacyMode() == mode
 	}
 	return d, prev, mode == "" || WriterMode(prior) == mode
 }

@@ -94,7 +94,7 @@ func TestValidateTaskPermissionStart(t *testing.T) {
 	fit := models.StartAgent{Agent: "claude", Snapshot: "claude", Source: "zshrc"}
 	p := assistantwire.TaskPermissionPreview{Effective: proto.ModeBypass, AllowedModes: []string{proto.ModeBypass}, Workspace: "/code/app", Revision: "v1"}
 	permconfirm.FillTarget(&p, "box", "", r, fit)
-	if err := permconfirm.ValidateTaskPermissionStart(&p, false, proto.ModeBypass, "box", "", "/code/app", "", r, fit); err != nil {
+	if err := permconfirm.ValidateTaskPermissionStart(&p, false, proto.ModeBypass, "", "box", "", "/code/app", "", r, fit); err != nil {
 		t.Fatal(err)
 	}
 	for _, change := range []func(*assistantwire.ResolvedLaunchWire){
@@ -104,7 +104,7 @@ func TestValidateTaskPermissionStart(t *testing.T) {
 	} {
 		other := r
 		change(&other)
-		if err := permconfirm.ValidateTaskPermissionStart(&p, false, proto.ModeBypass, "box", "", "/code/app", "", other, fit); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
+		if err := permconfirm.ValidateTaskPermissionStart(&p, false, proto.ModeBypass, "", "box", "", "/code/app", "", other, fit); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
 			t.Fatalf("drift accepted: %+v", other)
 		}
 	}
@@ -368,5 +368,44 @@ func TestReplacementOwner(t *testing.T) {
 				t.Fatalf("ownership decision: %v", err)
 			}
 		})
+	}
+}
+
+func TestTaskPermissionPlanCeiling(t *testing.T) {
+	r := assistantwire.ResolvedLaunchWire{LegacyLauncher: "claude", LegacyMode: proto.ModePlan}
+	fit := models.StartAgent{Agent: "claude", Snapshot: "claude", Source: "zshrc"}
+	p := assistantwire.TaskPermissionPreview{Effective: proto.ModePlan, AllowedModes: []string{proto.ModePlan}, Workspace: "/code/app", Revision: "v1"}
+	permconfirm.FillTarget(&p, "box", "", r, fit)
+	for _, tc := range []struct{ approved, want string }{
+		{"plan", "workspace"}, {"workspace", "workspace"}, {"full", "full"}, {"", "readonly"}, {"readonly", "readonly"},
+	} {
+		for _, actual := range []string{"readonly", "workspace", "full"} {
+			r.Capability = actual
+			err := permconfirm.ValidateTaskPermissionStart(&p, false, proto.ModePlan, tc.approved, "box", "", "/code/app", "", r, fit)
+			if (err == nil) != (actual == tc.want) {
+				t.Errorf("approved %q, actual %q: %v", tc.approved, actual, err)
+			}
+		}
+	}
+}
+
+func TestWorkerPermissionAfterPlanApproval(t *testing.T) {
+	for _, tc := range []struct {
+		mode, capability, actual string
+		start, live              bool
+	}{
+		{proto.ModePlan, "full", proto.ModePlan, true, true},
+		{proto.ModePlan, "full", proto.ModeBypass, false, true},
+		{proto.ModePlan, "workspace", "acceptEdits", false, true},
+		{proto.ModePlan, "plan", proto.ModeDefault, false, true},
+		{proto.ModePlan, "workspace", proto.ModeBypass, false, false},
+		{proto.ModePlan, "full", "unknown", false, false},
+		{proto.ModeBypass, "full", "acceptEdits", false, false},
+		{proto.ModeBypass, "full", "", true, true},
+	} {
+		if permconfirm.MatchesWorkerMode(tc.mode, tc.capability, tc.actual, false) != tc.start ||
+			permconfirm.MatchesWorkerMode(tc.mode, tc.capability, tc.actual, true) != tc.live {
+			t.Errorf("unexpected mode check: %+v", tc)
+		}
 	}
 }

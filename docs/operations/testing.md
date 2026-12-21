@@ -969,6 +969,27 @@ acceptance by themselves. A pure move uses a stronger and cheaper check: AST dec
 package-wide `Test`/`Benchmark`/`Fuzz`/`Example` multiset (names and body hashes) match the base exactly. This
 Phase 0 split moved all 679 testkit declarations and preserved all 7,218 matching test functions unchanged.
 
+### Node test placement and fixture layering (#33387)
+
+Prefer unit tests beside the domain code they exercise. A test that needs a shared production fixture moves with its
+consumer into a second-level domain package, `server/internal/node/<domain>/<pkg>test`, declaring
+`//persona:layer testkit`, or into `server/internal/testkit/*`. Do not add another first-level `internal/node/*test`
+package containing production Go: `codexapptest` is the only registered historical exception and that list may only
+shrink. `TestNodeTestLayerGuard` and its planted cases enforce this.
+
+A first-level directory containing only `*_test.go` is a black-box test cluster, not a production package. Such
+directories, for example `internal/node/agytranscripttest`, and zero-production
+`internal/node/integration/<cluster>` suites stay outside the package admission inventory and do not consume the 45
+canonical domain-group ceiling. Keep those clusters free of non-test `.go` files; reusable production helpers belong
+in a domain testkit package instead.
+
+The node root's white-box export surface is bounded: `export_test.go` and `export_*_test.go` under
+`server/internal/node` may total at most 150 lines across all such files (`TestNodeExportTestLineLimit`). When a
+cross-package test needs internal diagnostic state, prefer a production read-only snapshot and RPC type in
+`internal/nodeproto` over widening that export surface. The `agytranscripttest` harness is the local lifecycle
+pattern: each fixture gets a throw-away `HOME` and a controlled `PATH`, and cleanup cancels the RPC context, closes both
+pipe ends and waits for the node and manager Serve goroutines before the environment is restored.
+
 ## Go build cache across worktrees
 
 Unless `-trimpath` is set, Go's build cache key for a package includes the package's absolute directory. The same

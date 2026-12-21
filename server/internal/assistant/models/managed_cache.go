@@ -169,7 +169,14 @@ func storeIsComparable(st platform.Store) bool {
 	if st == nil {
 		return false
 	}
-	return reflect.TypeOf(st).Comparable()
+	return reflect.TypeOf(st).Comparable() && storeComparable(st, st)
+}
+
+// storeComparable compares two stores without panicking when a comparable shell (a struct with an any field, such
+// as DBOverride) holds an uncomparable value.
+func storeComparable(a, b platform.Store) (eq bool) {
+	defer func() { _ = recover() }()
+	return a == b
 }
 
 func (mc *managedLaunchersCache) nowLocked() time.Time {
@@ -180,7 +187,7 @@ func (mc *managedLaunchersCache) nowLocked() time.Time {
 }
 
 func (mc *managedLaunchersCache) storeMatchesLocked(st platform.Store) bool {
-	return mc.storeComparable && mc.store == st
+	return mc.storeComparable && storeComparable(mc.store, st)
 }
 
 func (mc *managedLaunchersCache) freshLocked(now time.Time) bool {
@@ -211,7 +218,7 @@ func (mc *managedLaunchersCache) loadOwned(ctx context.Context, st platform.Stor
 			mc.mu.Unlock()
 			return owned, gen, true
 		}
-		if mc.flight != nil && mc.flightComp && mc.flightStore == st && mc.flightGen == mc.gen {
+		if mc.flight != nil && mc.flightComp && storeComparable(mc.flightStore, st) && mc.flightGen == mc.gen {
 			flight := mc.flight
 			startGen := mc.flightGen
 			mc.mu.Unlock()
@@ -280,7 +287,13 @@ func (c *Component) managedLaunchersView(ctx context.Context) (managedLaunchersV
 	if st == nil {
 		return managedLaunchersView{}, true
 	}
+	if memo, ok := ctx.Value(SettingsMemoKey{}).(*settingsMemo); ok {
+		return c.requestManagedLaunchersView(ctx, memo, st)
+	}
+	return c.processManagedLaunchersView(ctx, st)
+}
 
+func (c *Component) processManagedLaunchersView(ctx context.Context, st platform.Store) (managedLaunchersView, bool) {
 	chanGen, chanFresh := c.execChannels.freshGen()
 	mc := &c.models.managedCache
 	mc.mu.Lock()
@@ -314,6 +327,45 @@ func (c *Component) managedLaunchersView(ctx context.Context) (managedLaunchersV
 		}
 		mc.mu.Unlock()
 	}
+	return snap.view(), true
+}
+
+// requestManagedLaunchersView fixes one parsed snapshot into each request. Ordinary requests may take the process
+// cache; a freshModelRead deliberately reads the store first. Neither changes its snapshot after later writes or TTL expiry.
+func (c *Component) requestManagedLaunchersView(ctx context.Context, memo *settingsMemo, st platform.Store) (managedLaunchersView, bool) {
+	memo.mu.Lock()
+	snap := memo.managed
+	memo.mu.Unlock()
+	if snap != nil {
+		return snap.view(), true
+	}
+
+	var assembled *managedLaunchersSnapshot
+	if ctx.Value(freshManagedReadKey{}) == true {
+		var list []StoredLauncher
+		if _, err := MemoSetting(ctx, st, LaunchersManagedKey, &list); err != nil {
+			return managedLaunchersView{}, false
+		}
+		catalog, ok := c.channelCatalog(ctx)
+		if !ok {
+			return managedLaunchersView{list: list}, false
+		}
+		merged := WithChannelAliases(list, catalog, c.RuntimeCaps(ctx))
+		assembled = buildManagedLaunchersSnapshot(merged, catalog)
+	} else {
+		view, known := c.processManagedLaunchersView(ctx, st)
+		if !known {
+			return view, false
+		}
+		assembled = buildManagedLaunchersSnapshot(view.list, view.channels)
+	}
+
+	memo.mu.Lock()
+	if memo.managed == nil {
+		memo.managed = assembled
+	}
+	snap = memo.managed
+	memo.mu.Unlock()
 	return snap.view(), true
 }
 

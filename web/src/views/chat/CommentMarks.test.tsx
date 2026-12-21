@@ -6,7 +6,7 @@ import { currentLanguage, t } from "../../i18n";
 import { setToken } from "../../lib/api";
 import { anchorOf, jumpToComment } from "../../lib/comment-marks";
 import { textQuote } from "../../lib/comments";
-import { addQuote, getQuotes, removeQuote, setQuotes, storedQuotes } from "../../lib/drafts";
+import { addQuote, getQuotes, removeQuote, setNote, setQuotes, storedQuotes } from "../../lib/drafts";
 import { SELECTION_AUTOFOCUS_KEY } from "../../lib/labs";
 import * as viewport from "../../lib/viewport";
 import { LinkManager } from "../../lib/manager-choice";
@@ -682,6 +682,20 @@ describe("CommentMarks multi-instance CSS.highlights coordination", () => {
     act(() => { expect(jumpToComment(id)).toBe(true); });
     expect(jump.mock.calls[0][0].toString()).toBe(quote);
     expect(highlightTexts("persona-comment-flash")).toEqual([quote]);
+  });
+
+  it("does not measure its marks again while a note is written, a key at a time (#36790)", () => {
+    const key = "test-note-typing";
+    const id = seedComment(key, "m1", "Persisted draft highlight.", "Persisted");
+    const entry = mountPane(<ChatPane draftKey={key} itemId="m1" text="Persisted draft highlight." />);
+    expect(highlightTexts("persona-comment")).toEqual(["Persisted"]);
+    const measured = vi.spyOn(Range.prototype, "getClientRects");
+    for (const body of ["a", "ab", "abc"]) act(() => setNote(key, id, body));
+    expect(storedQuotes(key)[0].comment?.body).toBe("abc");
+    expect(measured).not.toHaveBeenCalled();
+    expect(highlightTexts("persona-comment")).toEqual(["Persisted"]);
+    measured.mockRestore();
+    unmountPane(entry);
   });
 
   it("requests an unmounted reply by id before looking up and flashing its passage", () => {

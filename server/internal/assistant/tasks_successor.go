@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -60,19 +61,19 @@ func (s *Service) startTaskSuccessor(ctx context.Context, t Todo, last proto.Ses
 	}
 	runtime, _ := ctx.Value(successorRuntimeKey{}).(string)
 	var fit models.StartAgent
-	var mode string
 	var confirmed *PlanTask
-	if last.PermissionMode != proto.ModePlan && prev.Capability != "readonly" {
+	if prev.Capability != "readonly" && (last.PermissionMode != proto.ModePlan || prev.Todo == t.ID && dispatchcap.NamedWriteCapability(prev.Capability)) {
 		var err error
 		confirmed, err = s.confirmedExecution(sctx, t)
 		if err != nil {
 			return proto.Session{}, err
 		}
-		if confirmed != nil {
-			mode = confirmed.Permission
+		if last.PermissionMode == proto.ModePlan && confirmed != nil && confirmed.Permission != proto.ModePlan {
+			confirmed = nil // Keep a later plan phase even if the original launch was writable.
 		}
 	}
-	resolved, pick, err := s.models().ResolveTaskSuccessor(sctx, m, last, t.ID, runtime, prior, mode, &fit)
+	mode, planCap := confirmed.replacementPermission()
+	resolved, pick, err := s.models().ResolveTaskSuccessor(sctx, m, last, t.ID, runtime, prior, mode, planCap, &fit)
 	if err != nil {
 		return proto.Session{}, err
 	}

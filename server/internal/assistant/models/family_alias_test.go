@@ -125,6 +125,8 @@ func TestFamilyAliasConcurrentResolution(t *testing.T) {
 		proto.ProviderModel{ID: "claude-sonnet-5-6", ContextWindow: 500000, Efforts: []string{"low", "high"}},
 	)
 	const want = "claude-sonnet-5-6"
+	l.Model = "family:claude-sonnet:min-context.400000:effort.high"
+	wantRev := l.SavedRev()
 	var wg sync.WaitGroup
 	errs := make(chan error, 16)
 	for range 16 {
@@ -135,6 +137,10 @@ func TestFamilyAliasConcurrentResolution(t *testing.T) {
 				got, err := resolveAPITierAlias(l, "family:claude-sonnet:min-context.400000:effort.high")
 				if err != nil || got != want {
 					errs <- fmt.Errorf("resolution = %q, %v; want %q", got, err, want)
+					return
+				}
+				if rev := l.SavedRev(); rev != wantRev {
+					errs <- fmt.Errorf("revision = %q; want %q", rev, wantRev)
 					return
 				}
 			}
@@ -262,5 +268,149 @@ func TestNodeConfigurationOmitsUnresolvedFamilyAlias(t *testing.T) {
 	catalog, legacy, err := s.NodeLaunchersFor(context.Background(), []StoredLauncher{l}, nil, "node")
 	if err == nil || len(catalog) != 0 || len(legacy) != 0 {
 		t.Fatalf("NodeLaunchersFor() = %+v, %+v, %v; want no raw alias and a diagnostic", catalog, legacy, err)
+	}
+}
+
+func TestFamilyAliasUsesReportedEffortsWithoutLossyProjection(t *testing.T) {
+	for _, tc := range []struct {
+		name, agent, reported, projected, ask, id string
+		want                                      bool
+	}{
+		{name: "Codex ultra is not max", agent: "codex", reported: "ultra", projected: "max", ask: "max", want: false},
+		{name: "Codex minimal is not low", agent: "codex", reported: "minimal", projected: "low", ask: "low", want: false},
+		{name: "Codex keeps ultra", agent: "codex", reported: "ultra", projected: "max", ask: "ultra", want: true},
+		{name: "Claude projects ultra to max", agent: "claude", reported: "ultra", projected: "max", ask: "max", want: true},
+		{name: "Claude projects minimal to low", agent: "claude", reported: "minimal", projected: "low", ask: "low", want: true},
+		{name: "Other launcher uses Claude vocabulary", agent: "other", reported: "ultra", projected: "max", ask: "max", want: true},
+		{name: "Reported efforts outweigh a suffix", agent: "codex", reported: "ultra", projected: "max", ask: "max", id: "gpt-5.2-max", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := tc.id
+			if id == "" {
+				id = "gpt-5.2"
+			}
+			l := familyAliasLauncher(proto.ProviderModel{ID: id, Efforts: []string{tc.projected}, AllEfforts: []string{tc.reported}})
+			l.Kind, l.Agent = "launcher", tc.agent
+			got, err := resolveAPITierAlias(l, "family:gpt:effort."+tc.ask)
+			if tc.want && (err != nil || got != id) {
+				t.Fatalf("resolution = %q, %v; want %s", got, err, id)
+			}
+			if !tc.want {
+				var message *i18n.Message
+				if !errors.As(err, &message) || message.Key != "assistant-models.err_family_alias_unresolved" {
+					t.Fatalf("resolution = %q, %v; want an unresolved alias", got, err)
+				}
+			}
+		})
+	}
+}
+
+func TestConcreteBindingsIgnoreUnusedInvalidFamilyAlias(t *testing.T) {
+	s, _, _ := modelService(t)
+	ctx := context.Background()
+	l := familyAliasLauncher(
+		proto.ProviderModel{ID: "concrete-default"},
+		proto.ProviderModel{ID: "concrete-model"},
+		proto.ProviderModel{ID: "claude-sonnet-5-6"},
+	)
+	l.Model = "concrete-default"
+	l.OpusModel = "family:claude-missing"
+	putLaunchers(t, s, l)
+	for _, tc := range []struct {
+		name, binding, resolved, api string
+	}{
+		{name: "provider default", resolved: "", api: "concrete-default"},
+		{name: "explicit concrete ID", binding: "concrete-model", resolved: "concrete-model", api: "concrete-model"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, err := s.ResolveModelRecord(ctx, "kb", &ModelRecord{Revision: 1, Binding: assistantwire.ModelBinding{Provider: "launcher.catalog", Model: tc.binding}})
+			if err != nil || b.Model != tc.resolved {
+				t.Fatalf("ResolveModelRecord() = %+v, %v; want model %q", b, err, tc.resolved)
+			}
+			config, err := s.ApiConfig(ctx, b)
+			if err != nil || config.Model != tc.api {
+				t.Fatalf("ApiConfig() model = %q, %v; want %q", config.Model, err, tc.api)
+			}
+		})
+	}
+	catalog, legacy, err := s.NodeLaunchersFor(ctx, []StoredLauncher{l}, nil, "node")
+	if err == nil || len(catalog) != 0 || len(legacy) != 0 {
+		t.Fatalf("node delivery = %+v, %+v, %v; want the unused alias checked only there", catalog, legacy, err)
+	}
+}
+
+func TestFamilyAliasCatalogPublishesOnlyResolutionChanges(t *testing.T) {
+	s, f := scopeService(t)
+	ctx := context.Background()
+	l := familyAliasLauncher()
+	l.Kind = "launcher"
+	l.Model = "family:claude-sonnet"
+	l.Created = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	l.Updated = l.Created
+	putLaunchers(t, s, l)
+	fetched := s.StoredLaunchers(ctx)[0]
+	catalogCalls := func() int {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		n := 0
+		for _, call := range f.calls {
+			if call.Method == DeviceLaunchersCatalog {
+				n++
+			}
+		}
+		return n
+	}
+	published := func() proto.ManagedLauncher {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		list := f.catalog["server"]
+		if len(list) != 1 {
+			t.Fatalf("published catalog = %+v; want one provider", list)
+		}
+		return list[0]
+	}
+	save := func(models ...proto.ProviderModel) {
+		t.Helper()
+		if !s.saveGatewayCatalog(ctx, fetched, &gatewayModelCatalog{Models: models, SyncedAt: time.Now().UTC()}) {
+			t.Fatal("saveGatewayCatalog failed")
+		}
+	}
+
+	save(proto.ProviderModel{ID: "claude-sonnet-5-5"})
+	firstCalls := catalogCalls()
+	if firstCalls == 0 {
+		t.Fatal("the first resolvable catalog did not publish the provider")
+	}
+	firstRev := published().Rev
+	if firstRev == "" || published().Model != "claude-sonnet-5-5" {
+		t.Fatalf("first publication = %+v", published())
+	}
+
+	save(proto.ProviderModel{ID: "claude-sonnet-5-5"}, proto.ProviderModel{ID: "claude-opus-6-0"})
+	if got := catalogCalls(); got != firstCalls {
+		t.Fatalf("unchanged resolution triggered %d extra publications", got-firstCalls)
+	}
+	if got := published().Rev; got != firstRev {
+		t.Fatalf("unchanged resolution changed Rev from %q to %q", firstRev, got)
+	}
+
+	save(proto.ProviderModel{ID: "claude-sonnet-5-5"}, proto.ProviderModel{ID: "claude-sonnet-5-6"})
+	if got := catalogCalls(); got <= firstCalls {
+		t.Fatal("the upgraded resolution did not publish the provider")
+	}
+	if got := published(); got.Rev == firstRev || got.Model != "claude-sonnet-5-6" {
+		t.Fatalf("upgraded publication = %+v; want a new Rev and model", got)
+	}
+
+	removedCalls := catalogCalls()
+	save(proto.ProviderModel{ID: "claude-opus-6-0"})
+	if got := catalogCalls(); got <= removedCalls {
+		t.Fatal("an unresolved catalog did not publish the provider's removal")
+	}
+	f.mu.Lock()
+	remaining := slices.Clone(f.catalog["server"])
+	f.mu.Unlock()
+	if len(remaining) != 0 {
+		t.Fatalf("unresolved provider stayed in the node catalog: %+v", remaining)
 	}
 }

@@ -63,6 +63,7 @@ import { sourceLine } from "../../lib/inbox-page";
 import { rowMeta } from "../../lib/inbox-now";
 import { chainRows, type ChainEntry } from "../../lib/inbox-events";
 import { ApiError } from "../../lib/api";
+import { initI18n } from "../../i18n";
 import enInboxEvent from "../../i18n/locales/en/inbox-inboxevent.json";
 import { resetMailForTests } from "../../lib/mail";
 import { getState } from "../../lib/store";
@@ -275,6 +276,34 @@ describe("a handoff suggestion in the open Inbox", () => {
     await press("驳回");
     expect(toast).toHaveBeenCalledWith("已驳回，交回 AI", "ok");
     expect(toast).not.toHaveBeenCalledWith("已转交", "ok");
+  });
+});
+
+describe("extension attribution on reply confirmation cards", () => {
+  afterEach(async () => { await initI18n("zh-Hans"); });
+
+  it.each([
+    ["en", "Extension: Calendar Tools"],
+    ["zh-Hans", "扩展：Calendar Tools"],
+    ["ja", "拡張機能：Calendar Tools"],
+  ])("shows the publisher only in the card header in %s", async (lang, label) => {
+    await initI18n(lang);
+    const suggestion = { ...reply.suggestion!, published_by_extension: "calendar-tools", published_by_extension_name: "Calendar Tools" };
+    const item = { ...plain(reply), now: undefined, suggestion };
+    await act(async () => root.render(<><EventMark it={item} /><SuggestionCard item={item} suggestion={suggestion} /></>));
+    expect(host.querySelector("[data-suggestion] > p")?.textContent).toContain(label);
+    expect(host.querySelector("[data-event-mark]")?.textContent).not.toContain("Calendar Tools");
+    expect(host.textContent).not.toContain("calendar-tools");
+    expect(host.querySelector("[data-suggestion-text]")?.textContent).toContain(suggestion.text);
+  });
+
+  it("uses the ID for a blank name and adds no markup to assistant drafts", () => {
+    const render = (fields: Partial<NonNullable<InboxItem["suggestion"]>>) => {
+      const suggestion = { ...reply.suggestion!, ...fields };
+      return renderToStaticMarkup(<SuggestionCard item={{ ...plain(reply), suggestion }} suggestion={suggestion} />);
+    };
+    expect(render({ published_by_extension_name: " ", published_by_extension: "calendar-tools" })).toContain("扩展：calendar-tools");
+    expect(render({ published_by_extension_name: " ", published_by_extension: " " })).toBe(render({}));
   });
 });
 

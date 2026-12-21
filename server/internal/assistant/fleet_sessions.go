@@ -115,7 +115,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			}) // after the items that came before it
 		case wasWorking && (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle || taskapp.ProvenStoppedRow(sess)) && (reconnectStop || taskapp.ProvenStoppedRow(sess)):
 			unsure = append(unsure, sess) // reconnectedTurnEnd, once the list is kept
-		case wasWorking && (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle):
+		case wasWorking && fleetstate.TurnEnded(&sess):
 			// After its finished push is decided against the mark; held while its background work runs.
 			defer s.justMeEnded(machine, sess.SessionID, backgroundRunning(sess))
 			s.clearDeliveryFollowupTurn(sess.SessionID)
@@ -128,7 +128,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			s.inOrder(func() { s.scheduleTaskTurnSettle(context.Background(), ref.MachineID, ref.SessionID) })
 		}
 		s.autonomyEngine().NoteExternalDataQueue(s.canonical(machine), sess.SessionID, sess.Status, len(sess.Queued)-int(sess.QueuedRelayed)) // autonomy/taint
-		if !wasWorking && prev != "" && (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle) && !was.LateRecovery && lateRecovery {
+		if !wasWorking && prev != "" && fleetstate.TurnEnded(&sess) && !was.LateRecovery && lateRecovery {
 			ref := SessionRef{MachineID: machine, SessionID: sess.SessionID}
 			s.inOrder(func() { go s.workTurnEnded(context.Background(), ref.MachineID, ref.SessionID) })
 		}
@@ -149,7 +149,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 				})
 			}
 		}
-		if sess.Status != prev && sess.Status != proto.StatusWorking && !(wasWorking && (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle)) {
+		if sess.Status != prev && sess.Status != proto.StatusWorking && !(wasWorking && fleetstate.TurnEnded(&sess)) {
 			// An interruption can stop the node without a done edge.
 			if wasWorking && sess.Status == proto.StatusInterrupted {
 				s.endSupervisionTurn(context.Background(), sess.SessionID, now, false)
@@ -386,7 +386,7 @@ func (s *Service) fleetKeep(machine string, list []proto.Session, conn time.Time
 		p := turnPrev{Status: sess.Status, NativeLoop: sess.Loop != nil, GoalTurn: sess.GoalTurn(), WokeByTask: sess.WokeByTask, Rev: sess.Rev, CapacityTurn: models.SessionTurnOutcomeOf(sess),
 			LastText: sess.LastText, UpdatedAt: sess.UpdatedAt, Launcher: sess.Launcher, LastNonPlanMode: lastNonPlan, ReadOnly: ro, A2AIdle: a2aIdle(*sess),
 			LateRecovery: models.TurnErrorTransient(*sess) || models.UpstreamInvalidArgument(*sess) || sess.TurnErrorKind == proto.TurnErrorUsageLimit}
-		if sess.Status == proto.StatusUnknown {
+		if sess.Status == proto.StatusUnknown && !fleetstate.TurnEnded(sess) {
 			if was := before[sess.SessionID]; was.Status == proto.StatusWorking || was.WorkingBeforeUnknown {
 				p.WorkingBeforeUnknown = true
 				p.ReconnectedBeforeUnknown = reconnected || was.ReconnectedBeforeUnknown
@@ -465,11 +465,12 @@ func (s *Service) publishListAtArchiveMark(machine string, fixed ...uint64) ([]p
 		mark = fixed[0]
 	}
 	generation := logicalhistory.PublicationGeneration(s.devs, machine)
-	list, known, complete, sourceComplete := publicationSnapshot(s, machine, nil, true)
+	segments := make(logicalhistory.SegmentGenerations)
+	list, known, complete, sourceComplete := logicalhistory.ReadSnapshot(s.devs, machine, nil, true, segments)
 	if !known || logicalhistory.PublicationGeneration(s.devs, machine) != generation {
 		return nil, false
 	}
-	delivery, ready := f.sent.Delivery(machine, generation, sourceComplete)
+	delivery, ready := f.sent.Delivery(machine, generation, sourceComplete, segments)
 	if !ready {
 		return nil, false
 	}
@@ -504,7 +505,7 @@ func (s *Service) publishListAtArchiveMark(machine string, fixed ...uint64) ([]p
 	}
 	list = fleetinventory.FilterVisibleSessions(machine, list, hide, reviewWorktrees)
 	// Decoration can overlap a replacement of the device connection.
-	if !delivery.Begin(logicalhistory.PublicationGeneration(s.devs, machine)) {
+	if !segments.Current(s.devs) || !delivery.Begin(logicalhistory.PublicationGeneration(s.devs, machine)) {
 		return nil, false
 	}
 	archivedOK := !apart || f.sent.TellArchived(machine, archived, hide, s.attachArchivedViews, s.hub.Tell)

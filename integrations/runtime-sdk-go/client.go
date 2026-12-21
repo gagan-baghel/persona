@@ -114,6 +114,8 @@ type Client struct {
 	sendDedup  *sendDedup
 	eventDedup *eventDedup
 
+	sessionsMu sync.Mutex
+
 	mu               sync.Mutex
 	started          bool
 	closed           bool
@@ -127,6 +129,7 @@ type Client struct {
 	keptSessions     []string
 	descriptor       *DriverDescriptor
 	lastSessionsLine string
+	sessionsEpoch    uint64
 	handlers         map[string]RequestHandler
 
 	wg sync.WaitGroup
@@ -418,6 +421,9 @@ func (c *Client) PushSessions(sessions []SessionRow, unlistedTranscripts []strin
 	line = append(line, '\n')
 	lineStr := string(line)
 
+	c.sessionsMu.Lock()
+	defer c.sessionsMu.Unlock()
+
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -432,6 +438,7 @@ func (c *Client) PushSessions(sessions []SessionRow, unlistedTranscripts []strin
 		c.mu.Unlock()
 		return false, nil
 	}
+	epoch := c.sessionsEpoch
 	c.mu.Unlock()
 
 	if err := p.writeLine(line); err != nil {
@@ -439,7 +446,7 @@ func (c *Client) PushSessions(sessions []SessionRow, unlistedTranscripts []strin
 	}
 
 	c.mu.Lock()
-	if c.activePeer == p {
+	if c.activePeer == p && c.sessionsEpoch == epoch {
 		c.lastSessionsLine = lineStr
 	}
 	c.mu.Unlock()
@@ -572,6 +579,7 @@ func (c *Client) serveConnection(ctx context.Context, conn net.Conn) (time.Durat
 	c.activePeer = p
 	c.ready = false
 	c.lastSessionsLine = ""
+	c.sessionsEpoch++
 	c.mu.Unlock()
 
 	if prev != nil {
@@ -660,6 +668,7 @@ func (c *Client) clearPeer(p *peer) {
 	c.nodeFeatures = make(map[string]bool)
 	c.hubConnected = false
 	c.lastSessionsLine = ""
+	c.sessionsEpoch++
 }
 
 func (c *Client) buildHelloRequest() HelloRequest {
@@ -718,6 +727,7 @@ func (c *Client) handleEvent(src *peer, event string, params json.RawMessage) {
 				c.hubConnected = connected
 				if connected {
 					c.lastSessionsLine = ""
+					c.sessionsEpoch++
 				}
 				changed = true
 			}

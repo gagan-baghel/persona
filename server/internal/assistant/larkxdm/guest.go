@@ -294,7 +294,7 @@ func (s *Service) Start(ctx context.Context, turn assistantwire.LarkxDMGuestTurn
 }
 
 func needsFreshRecord(rec *record, machine string, idleHours int, turn assistantwire.LarkxDMGuestTurn, fullSession bool) bool {
-	return rec == nil || rec.SessionID == "" || time.Since(rec.At) > time.Duration(idleHours)*time.Hour ||
+	return rec == nil || rec.SessionID == "" || rec.MachineID == "" || time.Since(rec.At) > time.Duration(idleHours)*time.Hour ||
 		(rec.MachineID != "" && machine != "" && rec.MachineID != machine) ||
 		turn.WorkspaceRevision != "" || rec.WorkspaceRevision != "" ||
 		turn.ReadOnlyTools != rec.ReadOnly || fullSession != rec.FullSession

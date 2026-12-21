@@ -29,7 +29,9 @@ func parseRootSizeBaseBaseline(name, text string) (map[string]int, []string) {
 			return false
 		}
 		for _, line := range strings.Split(text, "\n") {
-			fields := strings.Fields(line)
+			// parseRootBaseline strips comments with listLine; do the same here or an inline # note
+			// makes a present introduced key look absent and parseRootBaseline rejects it as unknown.
+			fields := strings.Fields(listLine(line))
 			if len(fields) == 2 && fields[0] == key {
 				return false
 			}
@@ -204,6 +206,32 @@ func TestPlantedRootSizeGrowth(t *testing.T) {
 				t.Errorf("expected only %s to fail, got %q", key, problems)
 			}
 		}
+	}
+}
+
+func TestRootSizeBaseBaselineInlineComment(t *testing.T) {
+	const introduced = "testkit_lines"
+	base := "# Root Go files. Lower with the baseline tool.\n" +
+		"src_files 10\n" +
+		"test_files 20\n" +
+		"src_lines 100\n" +
+		"test_lines 200\n"
+
+	counts, problems := parseRootSizeBaseBaseline("node_root.txt",
+		base+introduced+" 30 # helper-only fixtures\n")
+	if len(problems) != 0 {
+		t.Fatalf("inline-comment %s row rejected: %s", introduced, strings.Join(problems, "; "))
+	}
+	if counts[introduced] != 30 {
+		t.Fatalf("%s = %d, want 30", introduced, counts[introduced])
+	}
+
+	counts, problems = parseRootSizeBaseBaseline("node_root.txt", base)
+	if len(problems) != 0 {
+		t.Fatalf("baseline without the introduced row rejected: %s", strings.Join(problems, "; "))
+	}
+	if _, ok := counts[introduced]; ok {
+		t.Fatalf("absent introduced %s must stay ungoverned at the base", introduced)
 	}
 }
 

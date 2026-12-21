@@ -41,11 +41,41 @@ func lenientString(raw json.RawMessage) string {
 	return s
 }
 
+// lenientObjectList decodes a JSON array of objects leniently: a non-array
+// becomes nil, and elements that are not objects or fail to decode are skipped.
+func lenientObjectList[T any](raw json.RawMessage) []T {
+	var items []json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &items) != nil {
+		return nil
+	}
+	var out []T
+	for _, item := range items {
+		b := bytes.TrimSpace(item)
+		if len(b) == 0 || b[0] != '{' {
+			continue
+		}
+		var x T
+		if json.Unmarshal(b, &x) == nil {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
 // --- minutes answer ---
 
 type answerConclusion struct {
-	Text json.RawMessage `json:"text"`
-	Line json.RawMessage `json:"line"`
+	Text     json.RawMessage `json:"text"`
+	Line     json.RawMessage `json:"line"`
+	Photo    json.RawMessage `json:"photo"`
+	Artifact json.RawMessage `json:"artifact"`
+}
+
+func (c answerConclusion) citation() minutesalgo.Citation {
+	return minutesalgo.Citation{
+		Line: modelNumber(c.Line, "[]#Ll "), Photo: modelNumber(c.Photo, "[]#Pp "),
+		Artifact: modelNumber(c.Artifact, "[]#MmAa "),
+	}
 }
 
 type answerPoint struct {
@@ -96,42 +126,42 @@ func (a answerAction) citation() minutesalgo.Citation {
 
 type answerAlso struct {
 	Line   json.RawMessage `json:"line"`
-	Holder string          `json:"holder"`
+	Holder json.RawMessage `json:"holder"`
 }
 
 type answerPosition struct {
-	Stance string          `json:"stance"`
+	Stance json.RawMessage `json:"stance"`
 	Line   json.RawMessage `json:"line"`
-	Who    string          `json:"who"`
-	Holder string          `json:"holder"`
-	Also   []answerAlso    `json:"also"`
+	Who    json.RawMessage `json:"who"`
+	Holder json.RawMessage `json:"holder"`
+	Also   json.RawMessage `json:"also"`
 }
 
 type answerOutcome struct {
-	Text string          `json:"text"`
+	Text json.RawMessage `json:"text"`
 	Line json.RawMessage `json:"line"`
 }
 
 type answerDebate struct {
-	Question  string           `json:"question"`
-	Topic     string           `json:"topic"`
-	Status    string           `json:"status"`
-	Positions []answerPosition `json:"positions"`
-	Outcome   *answerOutcome   `json:"outcome"`
+	Question  json.RawMessage `json:"question"`
+	Topic     json.RawMessage `json:"topic"`
+	Status    json.RawMessage `json:"status"`
+	Positions json.RawMessage `json:"positions"`
+	Outcome   json.RawMessage `json:"outcome"`
 }
 
 type minutesAnswer struct {
-	Title       string             `json:"title"`
-	Where       string             `json:"where"`
-	Attendees   []string           `json:"attendees"`
-	Headline    json.RawMessage    `json:"headline"`
-	Conclusions []answerConclusion `json:"conclusions"`
-	Topics      json.RawMessage    `json:"topics"`
-	Points      []answerPoint      `json:"points"`
-	Decisions   []answerItem       `json:"decisions"`
-	Actions     []answerAction     `json:"actions"`
-	Open        []answerItem       `json:"open"`
-	Debates     []answerDebate     `json:"debates"`
+	Title       string          `json:"title"`
+	Where       string          `json:"where"`
+	Attendees   []string        `json:"attendees"`
+	Headline    json.RawMessage `json:"headline"`
+	Conclusions json.RawMessage `json:"conclusions"`
+	Topics      json.RawMessage `json:"topics"`
+	Points      []answerPoint   `json:"points"`
+	Decisions   []answerItem    `json:"decisions"`
+	Actions     []answerAction  `json:"actions"`
+	Open        []answerItem    `json:"open"`
+	Debates     json.RawMessage `json:"debates"`
 }
 
 // decodeMinutesAnswer parses the model JSON leniently. It returns the strong
@@ -147,9 +177,9 @@ func decodeMinutesAnswer(raw []byte) (minutesalgo.Answer, error) {
 		Attendees: a.Attendees,
 		Headline:  lenientString(a.Headline),
 	}
-	for _, c := range a.Conclusions {
+	for _, c := range lenientObjectList[answerConclusion](a.Conclusions) {
 		out.Conclusions = append(out.Conclusions, minutesalgo.Conclusion{
-			Text: lenientString(c.Text), Citation: minutesalgo.Citation{Line: modelNumber(c.Line, "[]#Ll ")},
+			Text: lenientString(c.Text), Citation: c.citation(),
 		})
 	}
 	// Topics are lenient-decoded member by member.
@@ -158,16 +188,20 @@ func decodeMinutesAnswer(raw []byte) (minutesalgo.Answer, error) {
 		if json.Unmarshal(a.Topics, &rawTopics) == nil {
 			for _, rt := range rawTopics {
 				var t struct {
-					Title     string        `json:"title"`
-					Group     string        `json:"group"`
-					Icon      string        `json:"icon"`
-					Points    []answerPoint `json:"points"`
-					Decisions []answerItem  `json:"decisions"`
+					Title     json.RawMessage `json:"title"`
+					Group     json.RawMessage `json:"group"`
+					Icon      json.RawMessage `json:"icon"`
+					Points    []answerPoint   `json:"points"`
+					Decisions []answerItem    `json:"decisions"`
 				}
 				if json.Unmarshal(rt, &t) != nil {
 					continue
 				}
-				topic := minutesalgo.Topic{Title: t.Title, Group: t.Group, Icon: t.Icon}
+				topic := minutesalgo.Topic{
+					Title: lenientString(t.Title),
+					Group: lenientString(t.Group),
+					Icon:  lenientString(t.Icon),
+				}
 				for _, p := range t.Points {
 					topic.Points = append(topic.Points, minutesalgo.Point{Text: p.Text, Who: p.Who, Citation: p.citation()})
 				}
@@ -192,22 +226,35 @@ func decodeMinutesAnswer(raw []byte) (minutesalgo.Answer, error) {
 	for _, o := range a.Open {
 		out.Open = append(out.Open, minutesalgo.Item{Text: o.Text, Citation: o.citation()})
 	}
-	for _, d := range a.Debates {
-		dd := minutesalgo.Debate{Question: d.Question, Topic: d.Topic, Status: minutesalgo.DebateStatus(d.Status)}
+	for _, d := range lenientObjectList[answerDebate](a.Debates) {
+		dd := minutesalgo.Debate{
+			Question: lenientString(d.Question),
+			Topic:    lenientString(d.Topic),
+			Status:   minutesalgo.DebateStatus(lenientString(d.Status)),
+		}
 		if dd.Status != minutesalgo.DebateOpen && dd.Status != minutesalgo.DebateSettled {
 			dd.Status = minutesalgo.DebateOpen
 		}
-		for _, p := range d.Positions {
+		for _, p := range lenientObjectList[answerPosition](d.Positions) {
 			dp := minutesalgo.DebatePosition{
-				Stance: p.Stance, Line: modelNumber(p.Line, "[]#Ll "), Who: p.Who, Holder: p.Holder,
+				Stance: lenientString(p.Stance),
+				Line:   modelNumber(p.Line, "[]#Ll "),
+				Who:    lenientString(p.Who),
+				Holder: lenientString(p.Holder),
 			}
-			for _, al := range p.Also {
-				dp.Also = append(dp.Also, minutesalgo.DebateAlso{Line: modelNumber(al.Line, "[]#Ll "), Holder: al.Holder})
+			for _, al := range lenientObjectList[answerAlso](p.Also) {
+				dp.Also = append(dp.Also, minutesalgo.DebateAlso{
+					Line:   modelNumber(al.Line, "[]#Ll "),
+					Holder: lenientString(al.Holder),
+				})
 			}
 			dd.Positions = append(dd.Positions, dp)
 		}
-		if d.Outcome != nil {
-			dd.Outcome = &minutesalgo.DebateOutcome{Text: d.Outcome.Text, Line: modelNumber(d.Outcome.Line, "[]#Ll ")}
+		if ob := bytes.TrimSpace(d.Outcome); len(ob) > 0 && ob[0] == '{' {
+			var oc answerOutcome
+			if json.Unmarshal(ob, &oc) == nil {
+				dd.Outcome = &minutesalgo.DebateOutcome{Text: lenientString(oc.Text), Line: modelNumber(oc.Line, "[]#Ll ")}
+			}
 		}
 		out.Debates = append(out.Debates, dd)
 	}

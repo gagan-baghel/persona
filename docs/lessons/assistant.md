@@ -193,6 +193,9 @@
   panicked dozens of unrelated tests. Read what the constructor needs where the manager starts (`main.go`, next to the
   real store) and pass it in through `Options` (`ModulesOff`, `docs/architecture/core-and-modules.md` "The switch").
 
+- Carry the capability alongside plan mode when replacing a worker (#36723). A bare plan mode requests read-only
+  execution. The same mode with an explicit workspace or full capability starts a plan that can proceed after approval.
+  Test both the node request and the saved capability. Checking only the initial mode misses a silent downgrade.
 - Check the final worker after a task handoff (#36579). The first start can carry the approved mode while a later
   role dispatch silently starts another worker with its own defaults and an old worktree. Test the final task binding,
   outgoing permission mode and directory together, including rework after a read-only review.
@@ -1091,6 +1094,19 @@ only owner, as for Claude. The node words the refusal with the row's background 
 (`runtimeBackgroundRefusal`, `subagentlife.Blocking`), and Stop background tasks and send ends the held request
 through `session.queue.send_now` with `stop_background` (agy stops its background commands with it); the runtime's
 queue stays. A message already answered `queued` stays queued, and Send now asks before stopping anything.
+
+## A refusal that does not say "not delivered" is retried as if it might have gone in (#36759)
+
+After native Antigravity on a computer switched from OAuth to an API key, every conversation made under OAuth refused
+each message with `channel_required` (#36259), and relays to them were retried every 20 seconds for a day. The runtime
+raised the refusal without `delivered`. The node's send-once ledger (`sessionexec.Deliveries`) turns any error that
+does not say `delivered: "none"` into `delivered: "unknown"` and keeps that answer for the relay's `once_id` for
+30 minutes, so the manager read it as in doubt (`ReplyInDoubt`): it looked for the line three times, sent again, got
+the kept answer back in milliseconds, and started over. In-doubt tries tell nobody, the queue head never left, and the
+messages behind it waited. A runtime refusal raised before anything reached the model must say so
+(`delivered: "none"`), and `retryable: false` when sending again cannot help; such an input also leaves the runtime's
+own queue instead of being parked at its head. The manager then handles it once as a refusal for good: the head leaves
+and its sender is told.
 
 ## A failed input can leave an idle recipient waiting (#30212)
 

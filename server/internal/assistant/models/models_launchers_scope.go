@@ -71,8 +71,24 @@ func (l StoredLauncher) ownService() string {
 	return l.OwnService
 }
 
-// SavedRev is what changes when the provider is saved (a key for one computer too: that saves it).
-func (l StoredLauncher) SavedRev() string { return strconv.FormatInt(l.Updated.UnixNano(), 36) }
+// SavedRev changes when the provider is saved (a key for one computer too: that saves it), and when a logical
+// alias resolves to different delivered model fields. Catalog syncs that keep the same resolution keep the same Rev.
+func (l StoredLauncher) SavedRev() string {
+	rev := strconv.FormatInt(l.Updated.UnixNano(), 36)
+	resolved, err := resolveLauncherFamilyAliases(l)
+	if err != nil {
+		return rev + ".unresolved"
+	}
+	before := [8]string{l.Model, l.SmallModel, l.SubagentModel, l.CustomModel, l.OpusModel, l.SonnetModel, l.HaikuModel, l.FableModel}
+	after := [8]string{resolved.Model, resolved.SmallModel, resolved.SubagentModel, resolved.CustomModel,
+		resolved.OpusModel, resolved.SonnetModel, resolved.HaikuModel, resolved.FableModel}
+	if before == after {
+		return rev
+	}
+	raw, _ := json.Marshal(after)
+	sum := sha256.Sum256(raw)
+	return rev + "." + hex.EncodeToString(sum[:12])
+}
 
 // ProcRevFor is proto.ManagedLauncher.ProcRev: l as stored (its sealed secrets, keySealed the key machine uses) without
 // its model list and save times, so a change of the models alone leaves it.
@@ -376,12 +392,12 @@ func (c *Component) NodeLaunchersFor(ctx context.Context, stored []StoredLaunche
 		if l.Kind == proto.KindFallback || (l.Kind == "api" && !MessagesAPI(l.API)) {
 			continue
 		}
+		rev := l.SavedRev()
 		resolved, e := resolveLauncherFamilyAliases(l)
 		if e != nil {
 			err = e
 			continue
 		}
-		l = resolved
 		if key := c.ScopeReason(l, machine); key != "" {
 			if key == "err_scope_loopback" {
 				c.host.Logf("launchers: %s is not given to %s: its only address there, %s, is loopback (set its remote_base_url)",
@@ -389,8 +405,8 @@ func (c *Component) NodeLaunchersFor(ctx context.Context, stored []StoredLaunche
 			}
 			continue
 		}
-		pub := l.ManagedLauncher
-		pub.BaseURL, pub.Rev, pub.ProcRev = pub.LaunchBaseURL(), l.SavedRev(), l.ProcRevFor(c.keySealedFor(l, keys, machine))
+		pub := resolved.ManagedLauncher
+		pub.BaseURL, pub.Rev, pub.ProcRev = pub.LaunchBaseURL(), rev, l.ProcRevFor(c.keySealedFor(l, keys, machine))
 		c.deliveredBaseFor(l, machine).apply(&pub)
 		catalog = append(catalog, pub.Public())
 		if l.SkipsOwnService() {

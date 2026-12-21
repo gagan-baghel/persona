@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
@@ -533,7 +534,6 @@ func (s *Service) handoffRoleStage(ctx context.Context, t Todo, p *assistantwire
 		s.logf("task %s: stage %d handoff: %v", t.ID, stageIndex+1, err)
 		_, _, _ = s.applyRolePipelineReceipt(ctx, t.ID, assistantwire.RolePipelineReceipt{StageIndex: stageIndex, Kind: assistantwire.RoleReceiptBlocked, Summary: clip(oneLine(err.Error()), 300)}, p.Revision, time.Now())
 	}
-	var mode string
 	var confirmed *PlanTask
 	if !stage.ReadOnly {
 		var err error
@@ -542,16 +542,13 @@ func (s *Service) handoffRoleStage(ctx context.Context, t Todo, p *assistantwire
 			block(err)
 			return
 		}
-		if confirmed != nil && confirmed.Permission == proto.ModePlan {
-			// An investigation can precede implementation. Its approval
-			// only covers the investigation, never a writable launch.
+		// A read-only investigation never grants the implementation stage write access.
+		if confirmed != nil && dispatchcap.ReadonlyIntent(confirmed.Readonly, confirmed.Permission, confirmed.Capability) {
 			confirmed = nil
 		}
-		if confirmed != nil {
-			mode = confirmed.Permission
-		}
 	}
-	d, prev, compatible := rolepipeline.HandoffDraft(p, stage, prev, mode, func(machine, session string) (assistantwire.ResolvedLaunchWire, bool) {
+	mode, planCap := confirmed.replacementPermission()
+	d, prev, compatible := rolepipeline.HandoffDraft(p, stage, prev, mode, planCap, func(machine, session string) (assistantwire.ResolvedLaunchWire, bool) {
 		return s.resolvedLaunchFor(ctx, machine, session)
 	})
 	cwd := d.Workdir
@@ -562,7 +559,7 @@ func (s *Service) handoffRoleStage(ctx context.Context, t Todo, p *assistantwire
 	}
 	launch := rolepipeline.ResolvedStage(stage, resolved)
 	if active && compatible && confirmed != nil {
-		if live, ok := s.nodeSession(d.Machine, string(prev.SessionID)); ok && live.PermissionMode != "" && live.PermissionMode != confirmed.Permission {
+		if live, ok := s.nodeSession(d.Machine, string(prev.SessionID)); ok && !permconfirm.MatchesWorkerMode(mode, planCap, live.PermissionMode, true) {
 			block(permconfirm.ErrExecutionPermissionChanged)
 			return
 		}
@@ -1173,7 +1170,7 @@ func (h personalHost) CheckRecovered(ctx context.Context, ss assistantwire.RoleP
 		return permconfirm.ErrExecutionPermissionChanged
 	}
 	sess, _ := h.s.nodeSession(string(ss.MachineID), string(ss.SessionID))
-	return h.s.checkStartedPermission(ctx, confirmed, string(ss.MachineID), sess)
+	return h.s.checkStartedPermission(ctx, confirmed, string(ss.MachineID), sess, true)
 }
 func (h personalHost) Link(ctx context.Context, ss assistantwire.RolePipelineStageSession) error {
 	return h.s.linkTodoAgentMembership(ctx, h.t.ID, string(ss.MachineID), string(ss.SessionID), h.t.Title, ss.Cwd, ss.Agent, "", "role-stage", "", todoAgentLinkMode{})

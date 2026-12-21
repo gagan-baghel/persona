@@ -21,11 +21,6 @@ import (
 
 func TestClaudeCLIUsageRefreshProtocolFallbackThrottleAndCancel(t *testing.T) {
 	useFakeClaudeUsageCLI(t)
-	// Keep Codex CLI out of this test so only Claude is probed.
-	prevCodex := codexUsageCLI
-	codexUsageCLI = func() (string, error) { return "", os.ErrNotExist }
-	t.Cleanup(func() { codexUsageCLI = prevCodex })
-
 	home := t.TempDir()
 	defaultDir := filepath.Join(home, ".claude")
 	customDir := filepath.Join(home, ".claude-work")
@@ -161,9 +156,6 @@ func TestClaudeCLIUsageRefreshProtocolFallbackThrottleAndCancel(t *testing.T) {
 
 func TestClaudeCLIUsageKeepsDefaultEnvUnsetWithInheritedNonDefaultDir(t *testing.T) {
 	useFakeClaudeUsageCLI(t)
-	prevCodex := codexUsageCLI
-	codexUsageCLI = func() (string, error) { return "", os.ErrNotExist }
-	t.Cleanup(func() { codexUsageCLI = prevCodex })
 
 	home := t.TempDir()
 	defaultDir := filepath.Join(home, ".claude")
@@ -206,9 +198,6 @@ func TestClaudeCLIUsageKeepsDefaultEnvUnsetWithInheritedNonDefaultDir(t *testing
 
 func TestClaudeCLIUsageSkipsSpawnWhenSingleDirStatusLineIsFresh(t *testing.T) {
 	useFakeClaudeUsageCLI(t)
-	prevCodex := codexUsageCLI
-	codexUsageCLI = func() (string, error) { return "", os.ErrNotExist }
-	t.Cleanup(func() { codexUsageCLI = prevCodex })
 
 	home := t.TempDir()
 	defaultDir := filepath.Join(home, ".claude")
@@ -242,9 +231,6 @@ func TestClaudeCLIUsageSkipsSpawnWhenSingleDirStatusLineIsFresh(t *testing.T) {
 
 func TestClaudeCLIUsageInitializeFailureDoesNotFallbackAndModelTurnDisablesPrint(t *testing.T) {
 	useFakeClaudeUsageCLI(t)
-	prevCodex := codexUsageCLI
-	codexUsageCLI = func() (string, error) { return "", os.ErrNotExist }
-	t.Cleanup(func() { codexUsageCLI = prevCodex })
 
 	home := t.TempDir()
 	defaultDir := filepath.Join(home, ".claude")
@@ -306,9 +292,6 @@ func TestClaudeCLIUsageInitializeFailureDoesNotFallbackAndModelTurnDisablesPrint
 
 func TestClaudeCLIUsageRetainsNewerCLISampleAfterStatusLineAges(t *testing.T) {
 	useFakeClaudeUsageCLI(t)
-	prevCodex := codexUsageCLI
-	codexUsageCLI = func() (string, error) { return "", os.ErrNotExist }
-	t.Cleanup(func() { codexUsageCLI = prevCodex })
 
 	home := t.TempDir()
 	defaultDir := filepath.Join(home, ".claude")
@@ -369,9 +352,6 @@ func TestClaudeCLIUsageRetainsNewerCLISampleAfterStatusLineAges(t *testing.T) {
 
 func TestClaudeCLIUsageFallsBackWhenGetUsageReturnsNoWindows(t *testing.T) {
 	useFakeClaudeUsageCLI(t)
-	prevCodex := codexUsageCLI
-	codexUsageCLI = func() (string, error) { return "", os.ErrNotExist }
-	t.Cleanup(func() { codexUsageCLI = prevCodex })
 
 	home := t.TempDir()
 	maxDir := filepath.Join(home, ".claude")
@@ -450,9 +430,6 @@ func TestClaudeCLIUsageRunsThroughLoginShellWrapper(t *testing.T) {
 	prevCmd := claudeUsageCommand
 	claudeUsageCommand = defaultClaudeUsageCommand
 	t.Cleanup(func() { claudeUsageCommand = prevCmd })
-	prevCodex := codexUsageCLI
-	codexUsageCLI = func() (string, error) { return "", os.ErrNotExist }
-	t.Cleanup(func() { codexUsageCLI = prevCodex })
 
 	home := t.TempDir()
 	defaultDir := filepath.Join(home, ".claude")
@@ -530,9 +507,6 @@ func TestClaudeCLIUsageRunsThroughLoginShellWrapper(t *testing.T) {
 // (#19447). A claude of the user's still is.
 func TestClaudeUsageProbeLeavesNoRegistrationAndIsNotItsOwnActivity(t *testing.T) {
 	useFakeClaudeUsageCLI(t)
-	prevCodex := codexUsageCLI
-	codexUsageCLI = func() (string, error) { return "", os.ErrNotExist }
-	t.Cleanup(func() { codexUsageCLI = prevCodex })
 
 	home := t.TempDir()
 	defaultDir := filepath.Join(home, ".claude")
@@ -619,11 +593,6 @@ func readProbeSettings(t *testing.T, dir string) []probeSettingsRecord {
 // the launcher using the same directory. Each directory gets its own file's sign-in keys, and none of the rest of it.
 func TestClaudeUsageProbeCarriesEachConfigDirsSignInSettings(t *testing.T) {
 	useFakeClaudeUsageCLI(t)
-	// Keep Codex CLI out of this test so only Claude is probed.
-	prevCodex := codexUsageCLI
-	codexUsageCLI = func() (string, error) { return "", os.ErrNotExist }
-	t.Cleanup(func() { codexUsageCLI = prevCodex })
-
 	home := t.TempDir()
 	defaultDir := filepath.Join(home, ".claude")
 	customDir := filepath.Join(home, ".claude-work")
@@ -724,9 +693,6 @@ func TestClaudeUsageProbeCarriesEachConfigDirsSignInSettings(t *testing.T) {
 // A directory with no settings.json, or one Claude Code could not read, is probed exactly as before: hooks off alone.
 func TestClaudeUsageProbeSettingsWithoutUsableDirFile(t *testing.T) {
 	useFakeClaudeUsageCLI(t)
-	prevCodex := codexUsageCLI
-	codexUsageCLI = func() (string, error) { return "", os.ErrNotExist }
-	t.Cleanup(func() { codexUsageCLI = prevCodex })
 
 	home := t.TempDir()
 	defaultDir := filepath.Join(home, ".claude")

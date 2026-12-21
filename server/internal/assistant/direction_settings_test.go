@@ -129,6 +129,10 @@ func TestDirectionPromptSettingLeadSelfEditAndBoundaries(t *testing.T) {
 	if directionSettingNotes(s) != after || s.directionOf("conv_other").Notes != otherBefore {
 		t.Fatalf("refused edits mutated notes: lead=%q other=%q", directionSettingNotes(s), s.directionOf("conv_other").Notes)
 	}
+	got = runDirectionSettingCard(t, s, "server", "conv_lead", batchEdit, true, nil)
+	if got.isErr || directionSettingNotes(s) != "# Rules\n\nVerify on phone, web, and watch." || !s.taskLessons(t.Context()) {
+		t.Fatalf("approved batch lead self-edit = %+v, notes=%q", got, directionSettingNotes(s))
+	}
 	// Main routed on a non-default host keeps scope for direction prompts and standing authorizations; the new default host is rejected.
 	setSettings(t, s, func(v *Settings) { v.MachineID, v.MainMachineID = "other", "server" })
 	for _, tc := range []struct{ args, want string }{

@@ -1,0 +1,276 @@
+package summarywriter_test
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/sdk/go/kbdoc"
+	"github.com/nwverse/persona/server/extensions/recording/recapalgo"
+	sw "github.com/nwverse/persona/server/extensions/recording/summarywriter"
+)
+
+func seedEnglishDay(t *testing.T, st *fakeStore, id string, textRev int, segments []map[string]any) {
+	t.Helper()
+	start := time.Date(2026, 11, 11, 8, 0, 0, 0, time.UTC)
+	meta := map[string]any{
+		"id": id, "name": "All-day recording 2026-11-11", "revision": float64(1),
+		"started_at": start.Format(time.RFC3339Nano), "duration": 3600.0,
+		"language": "en-US", "device": "phone", "complete": true,
+		"segments": len(segments), "chars": 200, "kind": "day", "day": "2026-11-11",
+		"tz": "UTC", "part": 1, "next": len(segments) + 1, "base": 1, "text_rev": textRev,
+		"updated": fixedNow.Format(time.RFC3339Nano),
+	}
+	rawMeta, _ := json.MarshalIndent(meta, "", "  ")
+	rawSegs, _ := json.MarshalIndent(segments, "", "  ")
+	if _, err := st.Commit(context.Background(), kbdoc.Commit{
+		DomainID:     kbdoc.DomainID(id),
+		BaseRevision: 0,
+		Docs: []kbdoc.DocPart{
+			{Kind: kbdoc.DocMeta, Content: append(rawMeta, '\n')},
+			{Kind: kbdoc.DocSegments, Content: append(rawSegs, '\n')},
+		},
+	}); err != nil {
+		t.Fatalf("seed day: %v", err)
+	}
+}
+
+func TestWriteDayRecapsAdvancesRecapNotedTextAndSkipsUnchangedRound(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore()
+	model := newFakeModel()
+
+	const chunkNote = `{
+  "summary": "Reviewed export limit",
+  "entries": [{"from_line":1,"to_line":2,"kind":"meeting","title":"Export review",
+    "points":[{"text":"Keep the 4 MB export limit for now","line":1,"who":"Ada"}]}],
+  "actions": [{"who":"Bo","what":"Add regression test","by":"Friday","due_date":"2026-11-13","line":2}]
+}`
+	const mergeAnswer = `{
+  "summary": "Reviewed the export limit and assigned regression tests.",
+  "timeline": [{"from_line":1,"to_line":2,"kind":"meeting","title":"Export review","meeting":0,
+    "points":[{"text":"Keep the 4 MB export limit for now","line":1,"who":"Ada"}]}],
+  "actions": [{"who":"Bo","what":"Add regression test","by":"Friday","due_date":"2026-11-13","line":2}]
+}`
+
+	model.setResponse(sw.PurposeCompress, chunkNote)
+	model.setResponse(sw.PurposeCompress, mergeAnswer)
+	svc := newTestService(t, st, model, nil)
+
+	const id = "00000000-0000-4000-8000-000000000021"
+	segs := []map[string]any{
+		{"start": 0, "end": 60, "text": "Ada suggested keeping the 4 MB export limit for now", "n": 1},
+		{"start": 60, "end": 120, "text": "Bo will add regression tests before Friday", "n": 2},
+	}
+	seedEnglishDay(t, st, id, 1, segs)
+
+	n, err := svc.WriteDayRecaps(ctx, 5)
+	if err != nil {
+		t.Fatalf("first WriteDayRecaps: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("first WriteDayRecaps wrote %d, want 1", n)
+	}
+	meta := st.meta(kbdoc.DomainID(id))
+	if got, _ := meta["recap_text"].(float64); got != 1 {
+		t.Fatalf("recap_text = %v, want 1", meta["recap_text"])
+	}
+	if got, _ := meta["recap_noted_text"].(float64); got != 1 {
+		t.Fatalf("recap_noted_text = %v, want 1", meta["recap_noted_text"])
+	}
+	callsAfterFirst := len(model.Calls())
+
+	// A second round with no new transcript text must be a no-op and must not
+	// invoke the model again or bump recap_version.
+	model.setResponse(sw.PurposeCompress, chunkNote)
+	model.setResponse(sw.PurposeCompress, mergeAnswer)
+	n, err = svc.WriteDayRecaps(ctx, 5)
+	if err != nil {
+		t.Fatalf("second WriteDayRecaps: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("second WriteDayRecaps wrote %d on unchanged text_rev, want 0", n)
+	}
+	if got := len(model.Calls()); got != callsAfterFirst {
+		t.Fatalf("model calls after unchanged round = %d, want %d", got, callsAfterFirst)
+	}
+	meta = st.meta(kbdoc.DomainID(id))
+	if got, _ := meta["recap_version"].(float64); got != 1 {
+		t.Fatalf("recap_version after unchanged round = %v, want 1", meta["recap_version"])
+	}
+
+	// Advancing text_rev must schedule one fresh recap and advance recap_noted_text.
+	meta["text_rev"] = float64(2)
+	rawMeta, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := st.ReadSnapshot(ctx, kbdoc.DomainID(id))
+	if err != nil {
+		t.Fatalf("read snapshot: %v", err)
+	}
+	if _, err := st.Commit(ctx, kbdoc.Commit{
+		DomainID:     kbdoc.DomainID(id),
+		BaseRevision: snap.Revision,
+		Docs:         []kbdoc.DocPart{{Kind: kbdoc.DocMeta, Content: append(rawMeta, '\n')}},
+	}); err != nil {
+		t.Fatalf("bump text_rev: %v", err)
+	}
+
+	n, err = svc.WriteDayRecaps(ctx, 5)
+	if err != nil {
+		t.Fatalf("third WriteDayRecaps: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("third WriteDayRecaps wrote %d after text_rev bump, want 1", n)
+	}
+	meta = st.meta(kbdoc.DomainID(id))
+	if got, _ := meta["recap_noted_text"].(float64); got != 2 {
+		t.Fatalf("recap_noted_text after text_rev bump = %v, want 2", meta["recap_noted_text"])
+	}
+	if got, _ := meta["recap_version"].(float64); got != 2 {
+		t.Fatalf("recap_version after text_rev bump = %v, want 2", meta["recap_version"])
+	}
+}
+
+type recapHookModel struct {
+	base   *fakeModel
+	onCall func(callNum int, purpose string)
+	calls  int
+}
+
+func (m *recapHookModel) CompleteJSON(ctx context.Context, purpose, system, user string, maxTokens int) ([]byte, error) {
+	m.calls++
+	if m.onCall != nil {
+		m.onCall(m.calls, purpose)
+	}
+	return m.base.CompleteJSON(ctx, purpose, system, user, maxTokens)
+}
+
+func TestWriteDayRecapsPreservesConfirmedRecapTodos(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore()
+	baseModel := newFakeModel()
+
+	const chunkNote = `{
+  "summary": "Reviewed export limit and release notes",
+  "entries": [{"from_line":1,"to_line":3,"kind":"meeting","title":"Export review",
+    "points":[{"text":"Keep the 4 MB export limit for now","line":1,"who":"Ada"}]}],
+  "actions": [
+    {"who":"Bo","what":"Add regression test","by":"Friday","due_date":"2026-11-13","line":2},
+    {"who":"Ada","what":"Send release notes","by":"Friday","due_date":"2026-11-13","line":3}
+  ]
+}`
+	const mergeAnswer = `{
+  "summary": "Reviewed the export limit and assigned follow-ups.",
+  "timeline": [{"from_line":1,"to_line":3,"kind":"meeting","title":"Export review","meeting":0,
+    "points":[{"text":"Keep the 4 MB export limit for now","line":1,"who":"Ada"}]}],
+  "actions": [
+    {"who":"Bo","what":"Add regression test","by":"Friday","due_date":"2026-11-13","line":2},
+    {"who":"Ada","what":"Send release notes","by":"Friday","due_date":"2026-11-13","line":3}
+  ]
+}`
+
+	const id = "00000000-0000-4000-8000-000000000022"
+	segs := []map[string]any{
+		{"start": 0, "end": 60, "text": "Ada suggested keeping the 4 MB export limit for now", "n": 1},
+		{"start": 60, "end": 120, "text": "Bo will add regression tests before Friday", "n": 2},
+		{"start": 120, "end": 180, "text": "Ada will send release notes before Friday", "n": 3},
+	}
+	seedEnglishDay(t, st, id, 1, segs)
+
+	updateMeta := func(mutate func(meta map[string]any)) {
+		t.Helper()
+		meta := st.meta(kbdoc.DomainID(id))
+		mutate(meta)
+		rawMeta, err := json.MarshalIndent(meta, "", "  ")
+		if err != nil {
+			t.Fatalf("marshal meta: %v", err)
+		}
+		snap, err := st.ReadSnapshot(ctx, kbdoc.DomainID(id))
+		if err != nil {
+			t.Fatalf("read snapshot: %v", err)
+		}
+		if _, err := st.Commit(ctx, kbdoc.Commit{
+			DomainID:     kbdoc.DomainID(id),
+			BaseRevision: snap.Revision,
+			Docs:         []kbdoc.DocPart{{Kind: kbdoc.DocMeta, Content: append(rawMeta, '\n')}},
+		}); err != nil {
+			t.Fatalf("commit meta: %v", err)
+		}
+	}
+
+	boTodo := map[string]any{
+		"task": recapalgo.TaskKey("Bo", "Add regression test"),
+		"at":   60.0,
+		"todo": "todo-bo",
+	}
+	adaTodo := map[string]any{
+		"task": recapalgo.TaskKey("Ada", "Send release notes"),
+		"at":   120.0,
+		"todo": "todo-ada",
+	}
+	updateMeta(func(meta map[string]any) {
+		meta["recap_todos"] = []any{boTodo}
+	})
+
+	readActionTodos := func() map[string]string {
+		t.Helper()
+		raw := st.partBytes(kbdoc.DomainID(id), kbdoc.DocRecap)
+		if len(raw) == 0 {
+			t.Fatal("recap.json not written")
+		}
+		var doc struct {
+			Actions []struct {
+				Who    string `json:"who"`
+				What   string `json:"what"`
+				TodoID string `json:"todo_id"`
+			} `json:"actions"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("decode recap.json: %v", err)
+		}
+		out := map[string]string{}
+		for _, a := range doc.Actions {
+			out[a.Who+":"+a.What] = a.TodoID
+		}
+		return out
+	}
+
+	hm := &recapHookModel{base: baseModel}
+	svc := newTestService(t, st, hm, nil)
+
+	// First generation (oldDoc == nil): must preserve recap_todos already in meta.json.
+	baseModel.setResponse(sw.PurposeCompress, chunkNote)
+	baseModel.setResponse(sw.PurposeCompress, mergeAnswer)
+	if n, err := svc.WriteDayRecaps(ctx, 5); err != nil || n != 1 {
+		t.Fatalf("first WriteDayRecaps = (%d, %v), want (1, nil)", n, err)
+	}
+	got := readActionTodos()
+	if got["Bo:Add regression test"] != "todo-bo" {
+		t.Errorf("first recap Bo todo_id = %q, want %q (all=%v)", got["Bo:Add regression test"], "todo-bo", got)
+	}
+
+	// Second generation (oldDoc != nil): bump text_rev and confirm Ada's to-do
+	// concurrently while the merge call is in flight; both TodoIDs must appear.
+	updateMeta(func(meta map[string]any) {
+		meta["text_rev"] = float64(2)
+	})
+	hm.onCall = func(callNum int, _ string) {
+		if callNum == 4 {
+			updateMeta(func(meta map[string]any) {
+				meta["recap_todos"] = []any{boTodo, adaTodo}
+			})
+		}
+	}
+	baseModel.setResponse(sw.PurposeCompress, chunkNote)
+	baseModel.setResponse(sw.PurposeCompress, mergeAnswer)
+	if n, err := svc.WriteDayRecaps(ctx, 5); err != nil || n != 1 {
+		t.Fatalf("second WriteDayRecaps = (%d, %v), want (1, nil)", n, err)
+	}
+	got = readActionTodos()
+	if got["Bo:Add regression test"] != "todo-bo" || got["Ada:Send release notes"] != "todo-ada" {
+		t.Fatalf("regenerated recap todos = %v, want Bo=todo-bo and Ada=todo-ada", got)
+	}
+}

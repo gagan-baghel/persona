@@ -662,3 +662,108 @@ func TestMeetingRoomAdoptsGuestRuntimeSessionID(t *testing.T) {
 		}
 	})
 }
+
+func TestRoomViaCleansUpWaiters(t *testing.T) {
+	waiterCount := func(s *Service, id string) (int, bool) {
+		s.room.mu.Lock()
+		defer s.room.mu.Unlock()
+		chans, ok := s.room.waiters[id]
+		return len(chans), ok
+	}
+
+	t.Run("early return on ready and missing rooms leaves no waiters", func(t *testing.T) {
+		r := newRoomFixture(t)
+		w := writersOf(r.engine())
+		r.roomUp(meetingRec, "listener")
+
+		via, ok := r.s.roomVia(context.Background(), w, meetingRec)
+		if !ok || via != recordingwire.AskViaRoom {
+			t.Fatalf("roomVia(ready) = (%q, %v), want (%q, true)", via, ok, recordingwire.AskViaRoom)
+		}
+		if n, exists := waiterCount(r.s, meetingRec); n != 0 || exists {
+			t.Fatalf("ready room leaked waiters: count=%d exists=%v", n, exists)
+		}
+
+		via, ok = r.s.roomVia(context.Background(), w, "missing-rec")
+		if !ok || via != recordingwire.AskViaMaterial {
+			t.Fatalf("roomVia(missing) = (%q, %v), want (%q, true)", via, ok, recordingwire.AskViaMaterial)
+		}
+		if n, exists := waiterCount(r.s, "missing-rec"); n != 0 || exists {
+			t.Fatalf("missing room leaked waiters: count=%d exists=%v", n, exists)
+		}
+	})
+
+	t.Run("cancelled wait leaves no waiters", func(t *testing.T) {
+		r := newRoomFixture(t)
+		w := writersOf(r.engine())
+		r.upload(meetingRec, 1, map[string]any{"room": map[string]any{"attendance": "listener"}, "title": "Starting"})
+		if _, err := w.MeetingUpdate(meetingRec, func(m *recordingwire.Meeting, _ recordingwire.Recording) error {
+			m.Room.State, m.Room.StartingAt = recordingwire.RoomStarting, time.Now()
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan bool, 1)
+		go func() {
+			_, ok := r.s.roomVia(ctx, w, meetingRec)
+			done <- ok
+		}()
+
+		waitFor(t, "waiter registered", func() bool {
+			n, _ := waiterCount(r.s, meetingRec)
+			return n >= 1
+		})
+
+		cancel()
+		if ok := <-done; ok {
+			t.Fatal("cancelled roomVia returned ok=true")
+		}
+		if n, exists := waiterCount(r.s, meetingRec); n != 0 || exists {
+			t.Fatalf("cancelled roomVia leaked waiters: count=%d exists=%v", n, exists)
+		}
+	})
+
+	t.Run("wake still unblocks starting room cleanly", func(t *testing.T) {
+		r := newRoomFixture(t)
+		w := writersOf(r.engine())
+		r.upload(meetingRec, 1, map[string]any{"room": map[string]any{"attendance": "listener"}, "title": "Wake"})
+		if _, err := w.MeetingUpdate(meetingRec, func(m *recordingwire.Meeting, _ recordingwire.Recording) error {
+			m.Room.State, m.Room.StartingAt = recordingwire.RoomStarting, time.Now()
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		type res struct {
+			via string
+			ok  bool
+		}
+		done := make(chan res, 1)
+		go func() {
+			via, ok := r.s.roomVia(context.Background(), w, meetingRec)
+			done <- res{via, ok}
+		}()
+
+		waitFor(t, "waiter registered", func() bool {
+			n, _ := waiterCount(r.s, meetingRec)
+			return n == 1
+		})
+		if _, err := w.MeetingUpdate(meetingRec, func(m *recordingwire.Meeting, _ recordingwire.Recording) error {
+			m.Room.State = recordingwire.RoomReady
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		r.s.room.wake(meetingRec)
+
+		got := <-done
+		if !got.ok || got.via != recordingwire.AskViaRoom {
+			t.Fatalf("roomVia after wake = %+v, want (%q, true)", got, recordingwire.AskViaRoom)
+		}
+		if n, exists := waiterCount(r.s, meetingRec); n != 0 || exists {
+			t.Fatalf("woken roomVia leaked waiters: count=%d exists=%v", n, exists)
+		}
+	})
+}

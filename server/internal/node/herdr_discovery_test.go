@@ -512,21 +512,16 @@ func TestHerdrActiveClaudeRetainedWhenAgentFlaps(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
 	pid := child.Process.Pid
-	dir := filepath.Join(home, ".claude", "sessions")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	procFile := filepath.Join(dir, strconv.Itoa(pid)+".json")
+	procFile := filepath.Join(home, ".claude", "sessions", strconv.Itoa(pid)+".json")
 	_, start, _ := strings.Cut(procStartMark(pid), ":")
 	procBody, _ := json.Marshal(map[string]any{"pid": pid, "sessionId": sidA, "cwd": cwd, "kind": "interactive",
 		"entrypoint": "cli", "status": "busy", "procStart": start})
-	if err := os.WriteFile(procFile, procBody, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, procFile, string(procBody))
 
 	writeTranscript(t, home, cwd, sidA, time.Now(),
 		`{"type":"custom-title","customTitle":"fixing bug","sessionId":"`+sidA+`"}`,
 		`{"type":"user","timestamp":"2026-11-04T12:46:00Z","cwd":"`+cwd+`","message":{"role":"user","content":"run tests"}}`,
+		`{"type":"queue-operation","operation":"enqueue","content":"next prompt"}`,
 		strings.Repeat(" ", 4096))
 
 	check := func(title, want, pane string, agents ...any) proto.Session {
@@ -540,6 +535,9 @@ func TestHerdrActiveClaudeRetainedWhenAgentFlaps(t *testing.T) {
 		s := byID(listSessions(t, n))[sidA]
 		if s.Status != want || s.Agent != "claude" || s.PaneID != pane {
 			t.Fatalf("%s: want %s in %q, got %+v", title, want, pane, s)
+		}
+		if want == proto.StatusWorking && pane != "" && (len(s.Queued) != 1 || s.Queued[0] != "next prompt") {
+			t.Fatalf("%s: queued prompts = %q", title, s.Queued)
 		}
 		return s
 	}
@@ -555,7 +553,8 @@ func TestHerdrActiveClaudeRetainedWhenAgentFlaps(t *testing.T) {
 	check("unknown", proto.StatusWorking, "w1:p1", report(sidA, proto.StatusUnknown))
 	check("offline", proto.StatusWorking, "w1:p1", report(sidA, proto.StatusOffline))
 	s := check("stale binding", proto.StatusWorking, "", report(sidB, proto.StatusUnknown))
-	if s.Capabilities == nil || !s.Capabilities.Read || s.Capabilities.Send || s.Capabilities.Terminal || n.isOutsideListed(sidA) {
+	if s.SourceKind != proto.SourceClaudeTerminal || s.ReadOnlyReason != proto.ReadOnlyClaudeUnbound ||
+		s.Capabilities == nil || !s.Capabilities.Read || s.Capabilities.Send || s.Capabilities.Terminal || n.isOutsideListed(sidA) {
 		t.Fatalf("unconfirmed pane must remain read-only: %+v", s.Capabilities)
 	}
 	if err := child.Process.Kill(); err != nil {

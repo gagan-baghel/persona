@@ -273,26 +273,36 @@ describe("entering the Health workspace", () => {
     await renderPage();
     expect(location.pathname).toBe("/health/new");
     expect(host.querySelector("textarea")).not.toBeNull();
-    // the page is never only the box (#36574): what it is for and where the data comes from
+    // the page is never only the box (#36574): what it is for, prompts, the report upload and where the data comes from
     const text = starter()?.textContent ?? "";
-    for (const key of ["health.starter_title", "health.starter_body", "health.starter_phone"]) {
+    for (const key of ["health.starter_title", "health.starter_body", "health.suggestion_sleep", "health.suggestion_steps", "health.suggestion_log", "health.report_upload", "health.starter_phone"]) {
       expect(text).toContain(t(key));
     }
+    expect(starter()?.querySelector('[data-testid="health-starter-upload"]')?.getAttribute("data-ui-placement")).toBe("module/health/starter-prompts");
     expect(byLabel("health.history")).not.toBeNull();
     expect(hub.started).toBe(0);
   });
 
-  it("says on a new chat that the earlier chats could not be read, until the next hello reads them", async () => {
+  it("says on a new chat that the earlier chats could not be read, and Retry reads them again", async () => {
     history.replaceState(null, "", "/health/new");
     hub.answers.push(failing);
     await renderPage();
     expect(starter()?.textContent).toContain(t("health.starter_title"));
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain(t("health.history_load_failed"));
+    const alert = host.querySelector<HTMLElement>('[role="alert"]');
+    expect(alert?.textContent).toContain(t("health.history_load_failed"));
     hub.answers.push(listed);
-    act(() => hub.listeners.get("hello")?.forEach((l) => l()));
-    await flush();
+    await click(byText(alert!, t("health.retry")));
     expect(host.textContent).not.toContain(t("health.history_load_failed"));
     expect(byLabel("health.history")).not.toBeNull();
+  });
+
+  it("fills the trial's box with a suggested question and sends nothing", async () => {
+    history.replaceState(null, "", "/health/new");
+    hub.answers.push(listed);
+    await renderPage();
+    await click(byText(starter()!, t("health.suggestion_log")));
+    expect(host.querySelector("textarea")?.value).toBe(t("health.suggestion_log"));
+    expect(hub.started).toBe(0);
   });
 
   it("keeps a missing, archived or deleted chat unavailable instead of sending through it", async () => {

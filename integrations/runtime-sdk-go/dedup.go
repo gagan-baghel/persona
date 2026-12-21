@@ -70,7 +70,7 @@ func (d *sendDedup) do(
 	d.mu.Lock()
 	if existing, ok := d.entries[clientMsgID]; ok {
 		canSupersede := existing.settled && unseen && existing.unknown
-		expired := existing.settled && !unseen && d.now().Sub(existing.at) > d.ttl
+		expired := existing.settled && d.now().Sub(existing.at) > d.ttl
 		if canSupersede || expired {
 			d.deleteLocked(clientMsgID)
 		} else {
@@ -91,16 +91,29 @@ func (d *sendDedup) do(
 	}
 	d.entries[clientMsgID] = entry
 	d.order = append(d.order, clientMsgID)
-	for len(d.entries) > d.max && len(d.order) > 0 {
-		oldest := d.order[0]
-		d.order = d.order[1:]
-		if oldest != clientMsgID {
-			delete(d.entries, oldest)
-		}
-	}
+	d.trimLocked(clientMsgID)
 	d.mu.Unlock()
 
-	res, err := fn(ctx)
+	var (
+		res     SendResult
+		err     error
+		settled bool
+	)
+	defer func() {
+		if settled {
+			return
+		}
+		d.mu.Lock()
+		entry.err = errors.New("runtimesdk: send handler panicked")
+		entry.settled = true
+		if d.entries[clientMsgID] == entry {
+			d.deleteLocked(clientMsgID)
+		}
+		close(entry.done)
+		d.mu.Unlock()
+	}()
+
+	res, err = fn(ctx)
 	unknown := isDeliveredUnknown(err)
 
 	d.mu.Lock()
@@ -108,13 +121,35 @@ func (d *sendDedup) do(
 	entry.err = err
 	entry.unknown = unknown
 	entry.settled = true
+	settled = true
 	if err != nil && !unknown && d.entries[clientMsgID] == entry {
 		d.deleteLocked(clientMsgID)
 	}
+	d.trimLocked(clientMsgID)
 	close(entry.done)
 	d.mu.Unlock()
 
 	return res, err
+}
+
+func (d *sendDedup) trimLocked(keep string) {
+	if len(d.entries) <= d.max {
+		return
+	}
+	for i := 0; i < len(d.order) && len(d.entries) > d.max; {
+		k := d.order[i]
+		e, ok := d.entries[k]
+		if !ok {
+			d.order = append(d.order[:i], d.order[i+1:]...)
+			continue
+		}
+		if k == keep || !e.settled {
+			i++
+			continue
+		}
+		delete(d.entries, k)
+		d.order = append(d.order[:i], d.order[i+1:]...)
+	}
 }
 
 func (d *sendDedup) deleteLocked(key string) {

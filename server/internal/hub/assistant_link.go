@@ -256,6 +256,12 @@ func (h *Hub) startConversationOnce() http.HandlerFunc {
 				r = withShareTurnStartProof(r, proof)
 			}
 		}
+		turnDone, ok := h.waitHandoverHoldTurnHTTP(w, r, id, false)
+		if !ok {
+			return
+		}
+		defer turnDone()
+		r = r.WithContext(rpc.WithAfterDispatched(r.Context(), turnDone))
 		h.bus.mu.Lock()
 		c := h.bus.current[id]
 		if c == nil || c.replaced {
@@ -986,7 +992,7 @@ func (a assistantRemote) callAsIs(ctx context.Context, method string, params, ou
 
 // assistantOffline is a bus call's error as the assistant's callers get it: assistant_offline while it is not connected.
 func assistantOffline(err error) error {
-	if errors.Is(err, errBusOffline) {
+	if errors.Is(err, errBusOffline) || errors.Is(err, bus.ErrHandoverHoldOverflow) || errors.Is(err, bus.ErrHandoverHoldTimeout) || errors.Is(err, bus.ErrHandoverAborted) {
 		return &rpc.Error{Code: assistantwire.CodeAssistantOffline, Message: errAssistantOffline.Error()}
 	}
 	return err

@@ -55,6 +55,8 @@ type Client struct {
 	maxFrameSet bool
 	onEvent     EventHandler
 	onApproval  ApprovalHandler
+	ctx         context.Context
+	cancel      context.CancelFunc
 
 	nextID atomic.Int64
 
@@ -76,9 +78,12 @@ type callResult struct {
 // NewClient creates a client over tr. The read loop is not started until Run
 // or Initialize.
 func NewClient(tr Transport, opts ...Option) *Client {
+	ctx, cancel := context.WithCancel(context.Background())
 	c := &Client{
 		tr:       tr,
 		maxFrame: defaultMaxFrameBytes,
+		ctx:      ctx,
+		cancel:   cancel,
 		pending:  make(map[string]chan callResult),
 		done:     make(chan struct{}),
 	}
@@ -187,13 +192,18 @@ func (c *Client) handleServerRequest(req *ServerRequest) {
 			// Fail closed: no handler means no implicit approval.
 			err = errors.New("appserver: no approval handler registered")
 		} else {
-			result, err = c.onApproval(context.Background(), req, &params)
+			result, err = c.onApproval(c.ctx, req, &params)
 		}
 		if err != nil {
 			_ = c.sendError(req.ID, CodeInternalError, err.Error())
 			return
 		}
-		_ = c.sendResult(req.ID, result)
+		raw, mErr := json.Marshal(result)
+		if mErr != nil {
+			_ = c.sendError(req.ID, CodeInternalError, fmt.Sprintf("appserver: encode approval result: %v", mErr))
+			return
+		}
+		_ = c.sendRawResult(req.ID, raw)
 	}()
 }
 
@@ -267,12 +277,8 @@ func (c *Client) Notify(method string, params any) error {
 	return c.writeLine(line)
 }
 
-// sendResult writes a response to a server request id.
-func (c *Client) sendResult(id ID, result any) error {
-	raw, err := json.Marshal(result)
-	if err != nil {
-		return err
-	}
+// sendRawResult writes a pre-marshaled JSON response to a server request id.
+func (c *Client) sendRawResult(id ID, raw json.RawMessage) error {
 	resp := Response{JSONRPC: JSONRPCVersion, ID: id, Result: raw}
 	line, err := encodeFrame(resp)
 	if err != nil {
@@ -318,6 +324,7 @@ func (c *Client) close(cause error) {
 	c.pending = make(map[string]chan callResult)
 	c.mu.Unlock()
 
+	c.cancel()
 	_ = c.tr.Close()
 	for _, ch := range pending {
 		select {

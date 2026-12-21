@@ -191,7 +191,7 @@ func (s *Service) reconcileKeyedOutcome(ctx context.Context, t *PlanTask, fallba
 		},
 		func(session string) (string, string, error) {
 			if sess, ok := s.session(ctx, t.startAttempt.Machine, session); ok {
-				if err := s.checkStartedPermission(ctx, t, t.startAttempt.Machine, sess); err != nil {
+				if err := s.checkStartedPermission(ctx, t, t.startAttempt.Machine, sess, true); err != nil {
 					return t.startAttempt.Machine, session, err
 				}
 				t.startedAgent, t.NativePermission = sess.Agent, sess.PermissionMode

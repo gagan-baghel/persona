@@ -582,3 +582,171 @@ printf '%s\n' '{"ok":true,"data":{}}'
 		}
 	}
 }
+
+func TestGetChatInviteMetaAsUserAndAddChatBotAsUser(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fake lark-cli script requires /bin/sh")
+	}
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "invite.log")
+	bin := filepath.Join(dir, "fake-lark-invite.sh")
+	script := `#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "` + logPath + `"
+if [ "${1:-}" = "--profile" ]; then
+  shift 2
+fi
+if [ "${1:-}" = "im" ] && [ "${2:-}" = "chats" ] && [ "${3:-}" = "get" ]; then
+  chat=""
+  uidtype=""
+  ident=""
+  prev=""
+  for arg in "$@"; do
+    case "$arg" in
+      --chat-id=*) chat="${arg#--chat-id=}" ;;
+      --user-id-type=*) uidtype="${arg#--user-id-type=}" ;;
+    esac
+    if [ "$prev" = "--as" ]; then ident="$arg"; fi
+    prev="$arg"
+  done
+  if [ "$ident" != "user" ] || [ "$uidtype" != "open_id" ]; then
+    printf '%s\n' '{"ok":false,"error":{"type":"validation","message":"bad flags"}}'
+    exit 0
+  fi
+  case "$chat" in
+    oc_test_meta_ok)
+      printf '%s\n' '{"ok":true,"data":{"name":"Team Group","chat_mode":"group","chat_type":"private","chat_status":"normal","external":false,"membership_approval":"no_approval_required","add_member_permission":"only_owner","owner_id":"ou_test_owner","owner_id_type":"open_id"}}'
+      ;;
+    oc_test_meta_missing_scope)
+      printf '%s\n' '{"ok":false,"code":99991672,"error":{"type":"permission","subtype":"missing_scope","missing_scopes":["im:chat:read"]}}'
+      ;;
+    oc_test_meta_bad_json)
+      printf '%s\n' 'not-json'
+      ;;
+    *)
+      printf '%s\n' '{"ok":true,"data":{"name":"Default","chat_mode":"group","external":false,"membership_approval":"no_approval_required","add_member_permission":"all_members"}}'
+      ;;
+  esac
+  exit 0
+fi
+if [ "${1:-}" = "im" ] && [ "${2:-}" = "chat.members" ] && [ "${3:-}" = "create" ]; then
+  chat=""
+  mtype=""
+  stype=""
+  data=""
+  ident=""
+  prev=""
+  for arg in "$@"; do
+    case "$arg" in
+      --chat-id=*) chat="${arg#--chat-id=}" ;;
+      --member-id-type=*) mtype="${arg#--member-id-type=}" ;;
+      --succeed-type=*) stype="${arg#--succeed-type=}" ;;
+    esac
+    if [ "$prev" = "--data" ]; then data="$arg"; fi
+    if [ "$prev" = "--as" ]; then ident="$arg"; fi
+    prev="$arg"
+  done
+  if [ "$ident" != "user" ] || [ "$mtype" != "app_id" ] || [ "$stype" != "2" ]; then
+    printf '%s\n' '{"ok":false,"error":{"type":"validation","message":"unexpected invite flags"}}' >&2
+    exit 2
+  fi
+  case "$chat" in
+    oc_test_invite_ok)
+      printf '%s\n' '{"ok":true,"data":{"invalid_id_list":[],"not_existed_id_list":[],"pending_approval_id_list":[]}}'
+      ;;
+    oc_test_invite_idempotent)
+      printf '%s\n' '{"ok":true,"data":{}}'
+      ;;
+    oc_test_invite_pending)
+      printf '%s\n' '{"ok":true,"data":{"pending_approval_id_list":["cli_test_bot_1"]}}'
+      ;;
+    oc_test_invite_invalid_id)
+      printf '%s\n' '{"ok":true,"data":{"invalid_id_list":["cli_test_bot_1"]}}'
+      ;;
+    oc_test_invite_not_existed)
+      printf '%s\n' '{"ok":true,"data":{"not_existed_id_list":["cli_test_bot_1"]}}'
+      ;;
+    oc_test_invite_dry_run)
+      printf '%s\n' '{"ok":true,"dry_run":true,"data":{}}'
+      ;;
+    oc_test_invite_exit0_scope)
+      printf '%s\n' '{"ok":false,"code":99991672,"error":{"type":"permission","subtype":"missing_scope","missing_scopes":["im:chat.members:write_only"]}}'
+      ;;
+    oc_test_invite_exit1_scope)
+      printf '%s\n' '{"code":99991672,"error":{"type":"permission","subtype":"missing_scope","missing_scopes":["im:chat.members:write_only"]}}' >&2
+      exit 1
+      ;;
+    *)
+      printf '{"ok":true,"data":{"echo":"%s"}}\n' "$data"
+      ;;
+  esac
+  exit 0
+fi
+exit 9
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := New(Config{Bin: bin, Profile: "example", Timeout: 3 * time.Second})
+	ctx := context.Background()
+
+	// Input validation fails closed without spawning CLI.
+	for _, badChat := range []string{"", "ou_user_1", "--flag", "oc_", "oc_bad space"} {
+		if _, err := r.GetChatInviteMetaAsUser(ctx, badChat); !errors.Is(err, ErrInvalidChatID) {
+			t.Fatalf("GetChatInviteMetaAsUser(%q) err = %v, want ErrInvalidChatID", badChat, err)
+		}
+		if err := r.AddChatBotAsUser(ctx, badChat, "cli_test_bot_1"); !errors.Is(err, ErrInvalidChatID) {
+			t.Fatalf("AddChatBotAsUser(%q) err = %v, want ErrInvalidChatID", badChat, err)
+		}
+	}
+	for _, badApp := range []string{"", "cli_", "app_123", `cli_bad"quote`, "cli_has space"} {
+		if err := r.AddChatBotAsUser(ctx, "oc_test_invite_ok", badApp); !errors.Is(err, ErrInvalidAppID) {
+			t.Fatalf("AddChatBotAsUser(app=%q) err = %v, want ErrInvalidAppID", badApp, err)
+		}
+	}
+	if _, err := os.Stat(logPath); err == nil {
+		t.Fatal("invalid inputs must not spawn CLI")
+	}
+
+	// GetChatInviteMetaAsUser decodes live metadata and classifies errors.
+	meta, err := r.GetChatInviteMetaAsUser(ctx, "oc_test_meta_ok")
+	if err != nil || meta.Name() != "Team Group" || meta.ChatMode() != "group" {
+		t.Fatalf("GetChatInviteMetaAsUser = (%+v, %v)", meta, err)
+	}
+	if _, err := r.GetChatInviteMetaAsUser(ctx, "oc_test_meta_missing_scope"); KindOf(err) != KindMissingPermission {
+		t.Fatalf("missing scope err = %v, want KindMissingPermission", err)
+	}
+	if _, err := r.GetChatInviteMetaAsUser(ctx, "oc_test_meta_bad_json"); KindOf(err) != KindOther {
+		t.Fatalf("bad json err = %v, want KindOther", err)
+	}
+
+	// AddChatBotAsUser handles success, idempotent already-joined, pending approval, and rejection cleanly.
+	if err := r.AddChatBotAsUser(ctx, "oc_test_invite_ok", "cli_test_bot_1"); err != nil {
+		t.Fatalf("AddChatBotAsUser(ok) err = %v", err)
+	}
+	if err := r.AddChatBotAsUser(ctx, "oc_test_invite_idempotent", "cli_test_bot_1"); err != nil {
+		t.Fatalf("AddChatBotAsUser(idempotent) err = %v", err)
+	}
+	if err := r.AddChatBotAsUser(ctx, "oc_test_invite_pending", "cli_test_bot_1"); !errors.Is(err, ErrBotInvitePendingApproval) {
+		t.Fatalf("AddChatBotAsUser(pending) err = %v, want ErrBotInvitePendingApproval", err)
+	}
+	for _, chatID := range []string{"oc_test_invite_invalid_id", "oc_test_invite_not_existed", "oc_test_invite_dry_run"} {
+		if err := r.AddChatBotAsUser(ctx, chatID, "cli_test_bot_1"); !errors.Is(err, ErrBotInviteRejected) {
+			t.Fatalf("AddChatBotAsUser(%s) err = %v, want ErrBotInviteRejected", chatID, err)
+		}
+	}
+	for _, chatID := range []string{"oc_test_invite_exit0_scope", "oc_test_invite_exit1_scope"} {
+		if err := r.AddChatBotAsUser(ctx, chatID, "cli_test_bot_1"); KindOf(err) != KindMissingPermission {
+			t.Fatalf("AddChatBotAsUser(%s) kind = %v, err=%v, want KindMissingPermission", chatID, KindOf(err), err)
+		}
+	}
+
+	rawLog, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLine := "--profile example im chat.members create --chat-id=oc_test_invite_ok --member-id-type=app_id --succeed-type=2 --data {\"id_list\":[\"cli_test_bot_1\"]} --as user --format json"
+	if !strings.Contains(string(rawLog), wantLine) {
+		t.Fatalf("CLI log missing exact invite invocation:\nwant: %s\ngot:\n%s", wantLine, string(rawLog))
+	}
+}

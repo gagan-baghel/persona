@@ -135,7 +135,13 @@ func (c *Component) refreshGatewayModels(ctx context.Context, l StoredLauncher, 
 
 func (c *Component) saveGatewayCatalog(ctx context.Context, fetched StoredLauncher, catalog *gatewayModelCatalog) bool {
 	c.models.Mu.Lock()
-	defer c.models.Mu.Unlock()
+	publish := false
+	defer func() {
+		c.models.Mu.Unlock()
+		if publish {
+			c.PushManaged(context.WithoutCancel(ctx), "")
+		}
+	}()
 	if ctx.Err() != nil {
 		return false
 	}
@@ -148,13 +154,16 @@ func (c *Component) saveGatewayCatalog(ctx context.Context, fetched StoredLaunch
 		gatewayDiscoveryConnection(list[i]) != gatewayDiscoveryConnection(fetched) {
 		return false
 	}
+	beforeRev := list[i].SavedRev()
 	list[i].GatewayCatalog = catalog
+	changedResolution := beforeRev != list[i].SavedRev()
 	if err := c.PutSetting(ctx, LaunchersManagedKey, persistedLaunchers(list)); err != nil {
 		return false
 	}
-	// The catalog is a manager projection. Publishing it as node configuration would change the provider's revision
-	// or restart a running process even though the user did not edit the provider.
+	// Catalog rows stay a manager projection. Only a changed alias resolution changes the delivered Rev and
+	// publishes it; an unchanged result neither invalidates pulled node entries nor interrupts running processes.
 	c.invalidateGatewayModelRows(fetched.Name)
+	publish = changedResolution
 	return true
 }
 

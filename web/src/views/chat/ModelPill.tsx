@@ -45,7 +45,7 @@ import { UltraMark } from "./Ultracode";
 // the panel (and what it is built from) loads on the pill's first tap, not with every chat's composer
 const SessionModelPanel = lazyOverlay(() => import("./SessionModelPanel").then((m) => m.SessionModelPanel));
 
-function pillDisplayName({ model, effort, engine }: PillSetup): string | undefined {
+export function pillDisplayName({ model, effort, engine }: PillSetup): string | undefined {
   if (!model || !effort) return model;
   // Before the catalog arrives, Antigravity can report only the variant ID and its effort: by its id
   // ("gemini-3-pro-high") or by its name for people ("Gemini 3 Pro High", #26534), the effort is said once.

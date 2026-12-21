@@ -122,6 +122,23 @@ func (d *DB) TaskPlansMadeSince(ctx context.Context, since time.Time) ([]TaskPla
 	return scanTaskPlans(rows)
 }
 
+// TaskPlansMadeSinceWindow reads the newest limit plans in the window, returned oldest first.
+// The inner query bounds JSON row reads before the assistant decodes its execution history.
+func (d *DB) TaskPlansMadeSinceWindow(ctx context.Context, since time.Time, limit int) ([]TaskPlanRow, error) {
+	if limit <= 0 {
+		return d.TaskPlansMadeSince(ctx, since)
+	}
+	rows, err := d.pool.Query(ctx, `SELECT id, conversation, tasks, state, created_at, updated_at FROM (
+		SELECT id, conversation, tasks, state, created_at, updated_at FROM task_plans
+		WHERE created_at >= $1 AND state IN ('started', 'dismissed')
+		ORDER BY created_at DESC, id DESC LIMIT $2
+	) recent ORDER BY created_at, id`, since, limit)
+	if err != nil {
+		return nil, err
+	}
+	return scanTaskPlans(rows)
+}
+
 // StartedTaskPlansForTodo reads every started plan with this exact execution binding, including ambiguous matches.
 func (d *DB) StartedTaskPlansForTodo(ctx context.Context, todoID string) ([]TaskPlanRow, error) {
 	rows, err := d.pool.Query(ctx, `SELECT id, conversation, tasks, state, created_at, updated_at FROM task_plans

@@ -1755,7 +1755,7 @@ func (c *Component) ResolveTimeoutContinue(ctx context.Context, machine, todo st
 
 // ResolveTaskSuccessor chooses the next worker on the stopped session's computer.
 // A nil pick keeps the original launcher and legacy permission handling.
-func (c *Component) ResolveTaskSuccessor(sctx context.Context, m assistantwire.Device, last proto.Session, todoID, runtime string, prev *assistantwire.ResolvedLaunchWire, confirmedMode string, fit *StartAgent) (assistantwire.ResolvedLaunchWire, *TierPick, error) {
+func (c *Component) ResolveTaskSuccessor(sctx context.Context, m assistantwire.Device, last proto.Session, todoID, runtime string, prev *assistantwire.ResolvedLaunchWire, confirmedMode, planCap string, fit *StartAgent) (assistantwire.ResolvedLaunchWire, *TierPick, error) {
 	req := LaunchResolveReq{
 		Draft: assistantwire.LaunchDraftInput{
 			Machine: m.ID, Workdir: last.Cwd, Launcher: last.Launcher,
@@ -1795,10 +1795,15 @@ func (c *Component) ResolveTaskSuccessor(sctx context.Context, m assistantwire.D
 		d := prev.DefaultsInput()
 		req.SpaceDefaults = &d
 	}
+	// The native mode of an enforced read-only session may itself be writable.
+	// Keep the independent restriction even without a collaboration role.
+	if prev != nil && prev.Capability == "readonly" {
+		req.Draft.Capability, req.Draft.ReadonlyWork, req.FailClosedReadonly = "readonly", true, true
+	}
 	// A verified task selection takes precedence over a new role default.
 	// Keep the previous ceiling and any enforced read-only phase.
 	if confirmedMode != "" && !req.Draft.ReadonlyWork {
-		req.Draft.LegacyPermissionMode = confirmedMode
+		req.Draft.LegacyPermissionMode, req.Draft.Capability = confirmedMode, planCap
 		req.OutAgent = fit
 	}
 	resolved, pick, err := c.ResolveLaunch(sctx, req)

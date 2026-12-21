@@ -201,10 +201,16 @@ func (e *Engine) refreshProjectCall(ctx context.Context, p *Project) (called boo
 	owner := e.knowledgeOwner()
 	in := e.projectInput(p)
 	in.Language = owner.Language
+	in.systemPrompt = prompts.RenderKBProject(owner)
+	if canReuseProject(p, in) {
+		in.reuseSummary = true
+		return false, e.commitProject(p, in, projectDigest{})
+	}
+	prepared := projectPromptView(in.KBProjectInput)
 	var d projectDigest
 	cctx, cancel := context.WithTimeout(ctx, projectRefreshTimeout)
 	defer cancel()
-	if err := jsonMaxNoThinking(cctx, e.modelFor("kb.project"), prompts.RenderKBProject(owner), prompts.RenderKBProjectInput(in.KBProjectInput), 8000, &d); err != nil {
+	if err := jsonMaxNoThinking(cctx, e.modelFor("kb.project"), in.systemPrompt, prompts.RenderKBProjectInput(prepared), 8000, &d); err != nil {
 		return true, err
 	}
 	return true, e.commitProject(p, in, d)

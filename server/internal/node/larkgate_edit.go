@@ -29,7 +29,7 @@ func (n *Node) larkGateWithEdit(ctx context.Context, in hookInput, ix proto.Inte
 		return n.larkGate(ctx, in, ix)
 	}
 	ix.EditableText = original
-	out, err := n.larkCheckOutcome(ctx, string(in.SessionID), in.Cwd, a.Command, ix)
+	out, err := n.larkCheckOutcomeWithMode(ctx, string(in.SessionID), in.Cwd, a.Command, ix, in.PermissionMode)
 	if err != nil || out.decision == "" {
 		return nil, err
 	}

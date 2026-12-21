@@ -110,8 +110,40 @@ func TestStopClosureEquivalence(t *testing.T) {
 	if again.Changed {
 		t.Fatal("already-closed stop must be Changed=false")
 	}
+	if !again.Stopped {
+		t.Fatalf("repeat stop on hub-stopped recording: out.Stopped = false, want true")
+	}
 	if st.commitCalls != calls {
 		t.Fatalf("repeat stop committed: calls %d -> %d", calls, st.commitCalls)
+	}
+}
+
+func TestStopOnRecorderCompletedMeetingReportsNotHubStopped(t *testing.T) {
+	ctx := context.Background()
+	st, svc := newMemService(t)
+
+	start := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	end := start.Add(15 * time.Minute)
+	if _, err := svc.PutRecording(ctx, docwriter.PutRecordingRequest{
+		ID:       testDomain,
+		Upload:   meetingUpload(),
+		Complete: true,
+		EndedAt:  end,
+		Duration: 900,
+	}); err != nil {
+		t.Fatalf("PutRecording: %v", err)
+	}
+
+	calls := st.commitCalls
+	out, err := svc.Stop(ctx, docwriter.StopRequest{ID: testDomain, At: end.Add(time.Minute)})
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if out.Changed || !out.Complete || out.Stopped {
+		t.Fatalf("Stop on recorder-completed meeting = %+v, want Changed=false Complete=true Stopped=false", out)
+	}
+	if st.commitCalls != calls {
+		t.Fatalf("Stop on recorder-completed meeting committed: calls %d -> %d", calls, st.commitCalls)
 	}
 }
 

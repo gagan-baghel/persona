@@ -698,7 +698,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 							n.applyAgyActivity(s, u.Turn())
 						}
 						if len(s.Subagents) == 0 && len(u.subagents) > 0 {
-							s.Subagents = agysubagent.Apply(s.SessionID, agyStopped(s.Status), u.subagents, now)
+							s.Subagents = agysubagent.Apply(s.SessionID, n.agyRuntimeSubagentStopped(s, conversation), u.subagents, now)
 						}
 					}
 				}
@@ -1456,4 +1456,24 @@ func (n *Node) codexPaneControls(s *proto.Session, rollout quickMeta) {
 	if s.ServiceTier == "" {
 		s.ServiceTier = rollout.speed.Tier
 	}
+}
+
+func (n *Node) agyRuntimeSubagentStopped(s *proto.Session, conversation string) bool {
+	h := n.runtimes.ownerOf(s.SessionID)
+	localAgy := h != nil && !h.isDaemon() && !h.remoteAgent() && h.id() == agyRuntimeID
+	var active, known, lockFreeOrMissing bool
+	if localAgy && !agyStopped(s.Status) && !s.Starting && !isAgyDesktopRow(*s) {
+		h.mu.Lock()
+		active, known = h.agyACPActive[s.SessionID]
+		h.mu.Unlock()
+		if known && !active {
+			root := h.agyDataDir()
+			if !agyHasConversation(root, conversation) {
+				root = n.agyRootKnownFor(conversation)
+			}
+			lock := agyPresenceLockProbe(filepath.Join(root, "presence", conversation+".lock"))
+			lockFreeOrMissing = lock == agyLockFree || lock == agyLockMissing
+		}
+	}
+	return agysubagent.ShouldMarkStopped(agyStopped(s.Status), s.Starting, isAgyDesktopRow(*s), localAgy, known, active, lockFreeOrMissing)
 }

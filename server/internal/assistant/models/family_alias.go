@@ -73,9 +73,16 @@ func (a familyAlias) matches(m proto.ProviderModel, vocab []string) bool {
 	if a.effort == "" {
 		return true
 	}
-	if slices.ContainsFunc(enriched.Efforts, func(effort string) bool { return strings.EqualFold(effort, a.effort) }) ||
-		slices.ContainsFunc(proto.ProjectEfforts(enriched.AllEfforts, vocab), func(effort string) bool { return strings.EqualFold(effort, a.effort) }) {
+	if len(enriched.AllEfforts) > 0 {
+		// AllEfforts is the gateway's complete report. Efforts is its lossy Claude projection and must not
+		// manufacture a level the provider's own runtime did not report.
+		return slices.ContainsFunc(proto.ProjectEfforts(enriched.AllEfforts, vocab), func(effort string) bool { return strings.EqualFold(effort, a.effort) })
+	}
+	if slices.ContainsFunc(enriched.Efforts, func(effort string) bool { return strings.EqualFold(effort, a.effort) }) {
 		return true
+	}
+	if len(enriched.Efforts) > 0 || enriched.NoEffort {
+		return false
 	}
 	// Some gateways expose effort variants as separate model IDs rather than metadata.
 	id := strings.TrimSuffix(normalizeCatalogID(m.ID), "[1m]")
@@ -189,9 +196,6 @@ func (c *Component) resolveConfiguredFamilyAlias(ctx context.Context, b assistan
 	for _, l := range c.StoredLaunchers(ctx) {
 		if l.Name != name {
 			continue
-		}
-		if _, err := resolveLauncherFamilyAliases(l); err != nil {
-			return b, err
 		}
 		model := b.Model
 		if model == "" {

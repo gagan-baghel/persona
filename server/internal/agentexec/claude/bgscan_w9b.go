@@ -422,6 +422,14 @@ func (f *BgFlow) recoverPaneActivity(rows []proto.Session, procs []BgProc) {
 		s := pending[c.sessionID]
 		if s != nil && c.busyCLI() && slices.Contains(f.h.EnginePaneRefs(f.h.PaneEnvOfPID(c.pid)), s.PaneID) {
 			s.Status = proto.StatusWorking
+			// The pane projection omitted queued prompts while the host status
+			// was uncertain. Reuse the list pass and keep the same revision.
+			if s.Rev > 0 {
+				path := f.h.TranscriptPathIn(s.SessionID)
+				if st, err := f.h.PassStat(path); err == nil && st.Size() == s.Rev {
+					s.Queued = f.h.Meta(path, st).Queue()
+				}
+			}
 			delete(pending, c.sessionID)
 		}
 	}
@@ -523,7 +531,10 @@ func (f *BgFlow) SessionsIn(procs []BgProc, rows []proto.Session, seen map[strin
 			Model: f.h.ShownModel(id, model), LastText: f.h.Snippet(metaLastText(mv)), UpdatedAt: updatedAt, Rev: rev, AgentSurface: surface,
 		}
 		if source == "" {
-			s.Capabilities = &proto.SessionCapabilities{Read: true}
+			// An empty source denotes a writable legacy terminal to consumers.
+			s.SourceKind = proto.SourceClaudeTerminal
+			s.ReadOnlyReason = proto.ReadOnlyClaudeUnbound
+			s.Capabilities = &proto.SessionCapabilities{Read: true, Modes: proto.CanModes(false), QueueEdit: proto.Bool(false), QueueSendNow: proto.Bool(false)}
 			f.h.DecorateIn(&s)
 			out = append(out, s)
 			listed[id] = false // deduplicate without advertising an outside delivery route

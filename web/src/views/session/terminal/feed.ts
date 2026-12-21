@@ -74,7 +74,7 @@ import {
 } from "../../../lib/terminal-details";
 import { FIND_LIMIT, findIndex, findInLines, marksFor, stepFind, type FindMarks, type FindPos, type RowMatch } from "../../../lib/terminal-search";
 import { subscribeAppearance } from "../../../lib/terminal-appearance";
-import { readTerminalRenderer, subscribeTerminalLocalOutput, terminalLocalOutputEnabled, type TerminalRenderer } from "../../../lib/labs";
+import { subscribeTerminalLocalOutput, terminalLocalOutputEnabled } from "../../../lib/labs";
 import { toast } from "../../../ui/atoms";
 import { copyNotice, copyWith, osc52Text, transferFiles } from "../../../lib/terminal-clipboard";
 import { cjkFontStack, terminalFontReady } from "./cjk";
@@ -156,9 +156,6 @@ export interface FeedView extends TerminalRendererState {
   /** "Cursor style" / "Blinking cursor": options in "Terminal settings" (remembered). */
   cursorStyle: CursorStyle;
   cursorBlink: boolean;
-  /** Settings › Labs › Terminal renderer as this view opened with it (lib/labs.ts): read once, when the view is made, so
-   *  changing it in Labs leaves this view as it is and applies to the next terminal opened. */
-  rendererChosen: TerminalRenderer;
   /** The search: the current match (0-based, -1 when none is current) among `count`; null while not searching. */
   find: { index: number; count: number } | null;
   /** The page's own rows (history, and the screen when the page draws it) that hold a match. */
@@ -393,7 +390,6 @@ export class TerminalFeed {
       palette: null,
       cursorStyle: parseCursorStyle(localStorage.getItem(CURSOR_KEY)),
       cursorBlink: parseFlag(localStorage.getItem(BLINK_KEY)),
-      rendererChosen: readTerminalRenderer().value,
       renderer: "standard",
       rendererFellBack: false,
       find: null,
@@ -566,9 +562,8 @@ export class TerminalFeed {
 
     this.measure(true); // the first grid sizes the empty terminal and is what driving asks for
     this.patch({ ready: true, fontFamily: family });
-    if (this.view.rendererChosen === "webgl") {
-      this.webgl = new TerminalWebgl(term, host, (state) => this.patch(state), this.shown);
-    }
+    // Every terminal starts with WebGL; TerminalWebgl falls back to the standard renderer when it cannot (#36568).
+    this.webgl = new TerminalWebgl(term, host, (state) => this.patch(state), this.shown);
     this.syncOutputPause();
     this.tick();
     void cjkFontStack(family).then((stack) => {

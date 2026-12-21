@@ -126,22 +126,27 @@ func (s *Service) installReservation(id assistantwire.ExecutionPoolReservationID
 }
 
 func (s *Service) sweepExpiredReservations(now time.Time) {
-	var expired []*poolReservation
+	type expiredReservation struct {
+		id  assistantwire.ExecutionPoolReservationID
+		res *poolReservation
+	}
+	var expired []expiredReservation
 	s.resMu.Lock()
 	for id, r := range s.reservations {
 		if !now.Before(r.expiresAt) {
 			delete(s.reservations, id)
-			expired = append(expired, r)
+			expired = append(expired, expiredReservation{id: id, res: r})
 		}
 	}
 	s.resMu.Unlock()
-	for _, r := range expired {
-		if r.timer != nil {
-			r.timer.Stop()
+	for _, item := range expired {
+		if item.res.timer != nil {
+			item.res.timer.Stop()
 		}
-		if r.release != nil {
-			r.release()
+		if item.res.release != nil {
+			item.res.release()
 		}
+		s.deleteExpiredReservation(item.id, item.res)
 	}
 }
 
@@ -156,16 +161,21 @@ func (s *Service) expireReservation(id assistantwire.ExecutionPoolReservationID)
 	if r.release != nil {
 		r.release()
 	}
-	// Restored rows stay read-only on timer expiry (W5-1 Stage-A probation safe); locally created rows use
-	// conditional expired delete so a retired/clock-skewed manager never deletes a live PG row.
-	if !r.restored {
-		if st := s.reservationStore(); st != nil {
-			dctx, cancel := context.WithTimeout(context.Background(), poolReservationStoreTimeout)
-			err := st.DeleteExpiredExecutionPoolReservation(dctx, string(id))
-			cancel()
-			if err != nil {
-				s.logf("execution-pools: delete expired reservation %s: %v", id, err)
-			}
+	s.deleteExpiredReservation(id, r)
+}
+
+// deleteExpiredReservation removes a locally created expired row via conditional delete so a retired/clock-skewed
+// manager never deletes a live PG row. Restored rows stay strictly read-only on expiry (W5-1 Stage-A probation safe).
+func (s *Service) deleteExpiredReservation(id assistantwire.ExecutionPoolReservationID, r *poolReservation) {
+	if r.restored {
+		return
+	}
+	if st := s.reservationStore(); st != nil {
+		dctx, cancel := context.WithTimeout(context.Background(), poolReservationStoreTimeout)
+		err := st.DeleteExpiredExecutionPoolReservation(dctx, string(id))
+		cancel()
+		if err != nil {
+			s.logf("execution-pools: delete expired reservation %s: %v", id, err)
 		}
 	}
 }

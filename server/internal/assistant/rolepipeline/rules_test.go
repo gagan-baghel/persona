@@ -282,3 +282,20 @@ func TestPriorStageSessionAcrossRework(t *testing.T) {
 		t.Fatalf("rework reference %+v, producer %+v", ref, writer)
 	}
 }
+
+func TestHandoffDraftConfirmedPlan(t *testing.T) {
+	p := testPipeline(t, 1)
+	prev := assistantwire.RolePipelineStageSession{MachineID: "box", SessionID: "old", Cwd: "/code/app"}
+	prior := assistantwire.ResolvedLaunchWire{Machine: "box", Runtime: "claude", Todo: string(p.TodoID), Workdir: prev.Cwd, Capability: "workspace", LegacyMode: "plan"}
+	lookup := func(string, string) (assistantwire.ResolvedLaunchWire, bool) { return prior, true }
+	for _, cap := range []string{"workspace", "full"} {
+		d, _, compatible := HandoffDraft(p, p.Stages[1], prev, "plan", cap, lookup)
+		if d.Capability != cap || d.LegacyPermissionMode != "plan" || compatible != (cap == prior.Capability) {
+			t.Fatalf("approved %s, draft %+v, compatible %t", cap, d, compatible)
+		}
+	}
+	review, _, _ := HandoffDraft(p, p.Stages[0], prev, "plan", "full", lookup)
+	if !review.ReadonlyWork || review.Capability != "readonly" {
+		t.Fatalf("review inherited the writer's plan: %+v", review)
+	}
+}

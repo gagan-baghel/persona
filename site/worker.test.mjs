@@ -337,6 +337,14 @@ test("/dl/*.gz HEAD evaluates conditional request headers without reading the ob
     [{ "if-unmodified-since": "Mon, 30 Nov 2026 00:00:00 GMT" }, 412],
     [{ "if-unmodified-since": "Tue, 01 Dec 2026 12:00:00 GMT" }, 200],
     [{ "if-modified-since": "not-a-date" }, 200],
+    [{ "if-modified-since": "2026-12-01T12:00:00Z" }, 200],
+    [{ "if-modified-since": "9999" }, 200],
+    [{ "if-unmodified-since": "2026-01-01" }, 200],
+    [{ "if-unmodified-since": "1" }, 200],
+    [{ "if-modified-since": "Tuesday, 01-Dec-26 12:00:00 GMT" }, 304],
+    [{ "if-modified-since": "Tue Dec  1 12:00:00 2026" }, 304],
+    [{ "if-unmodified-since": "Monday, 30-Nov-26 00:00:00 GMT" }, 412],
+    [{ "if-modified-since": "  Tue, 01 Dec 2026 12:00:00 GMT  " }, 304],
   ]) {
     const r = await head(headers);
     assert.equal(r.status, want, JSON.stringify(headers));
@@ -345,6 +353,25 @@ test("/dl/*.gz HEAD evaluates conditional request headers without reading the ob
     if (want === 200) assert.equal(r.headers.get("content-length"), "10", JSON.stringify(headers));
   }
   assert.ok(DL.calls.every((c) => c[0] === "head"), "HEAD never reads object bodies");
+});
+
+test("/dl/*.gz GET ignores non-HTTP-date If-Unmodified-Since when classifying unmet onlyIf", async () => {
+  const uploaded = new Date("2026-12-01T12:00:00Z");
+  // Simulates R2 ignoring an invalid non-HTTP-date If-Unmodified-Since and rejecting on matching If-None-Match.
+  const rfcDL = {
+    async get(key) {
+      return {
+        key, size: 10, httpEtag: '"a/x.gz"', uploaded,
+        writeHttpMetadata(h) { h.set("content-type", "application/gzip"); },
+      };
+    },
+  };
+  for (const invalidDate of ["2026-01-01", "2026-01-01T00:00:00Z", "1"]) {
+    const r = await worker.fetch(new Request("https://site.example/dl/x.gz", {
+      headers: { "if-unmodified-since": invalidDate, "if-none-match": '"a/x.gz"' },
+    }), { ASSETS: dlAssets("a"), DL: rfcDL });
+    assert.equal(r.status, 304, invalidDate);
+  }
 });
 
 test("/relay/* returns 503 on invalid RELAY_ORIGIN and 502 on upstream fetch failure", async () => {
@@ -815,6 +842,58 @@ test("/extensions/icons/<id> returns 503 no-store when the catalog is unavailabl
   assert.equal(headRes.status, 503);
   assert.equal(headRes.headers.get("cache-control"), "no-store");
   assert.equal(await headRes.text(), "");
+});
+
+test("HEAD /extensions/catalog.json and /extensions/icons/<id> return empty bodies on error", async () => {
+  edge();
+  upstream(() => { throw new Error("unreachable"); });
+  const cat503 = await worker.fetch(
+    new Request("https://site.example/extensions/catalog.json", { method: "HEAD" }),
+    { ASSETS: assets },
+    { waitUntil() {} },
+  );
+  assert.equal(cat503.status, 503);
+  assert.equal(cat503.headers.get("cache-control"), "no-store");
+  assert.match(cat503.headers.get("content-type") || "", /^application\/json\b/i);
+  assert.equal(await cat503.text(), "");
+
+  edge();
+  let mode = "throw";
+  upstream((url) => {
+    if (url.endsWith("persona-extensions.json")) {
+      return Response.json(index([entry("github", "GitHub", { icon_url: "https://example.com/gh.png" })]));
+    }
+    if (mode === "throw") throw new Error("network down");
+    if (mode === "badtype") return new Response("<html></html>", { status: 200, headers: { "content-type": "text/html" } });
+    if (mode === "declared") {
+      return new Response("x", { status: 200, headers: { "content-type": "image/png", "content-length": String(512 * 1024 + 1) } });
+    }
+    if (mode === "streamerr") {
+      return new Response(new ReadableStream({
+        pull(c) { c.error(new Error("reset")); },
+      }), { status: 200, headers: { "content-type": "image/png" } });
+    }
+    if (mode === "oversize") {
+      return new Response(new Uint8Array(512 * 1024 + 1), { status: 200, headers: { "content-type": "image/png" } });
+    }
+    return new Response("unexpected", { status: 500 });
+  });
+  const headIcon = (id) => worker.fetch(
+    new Request(`https://site.example/extensions/icons/${id}?v=1`, { method: "HEAD" }),
+    { ASSETS: assets },
+    { waitUntil() {} },
+  );
+
+  const missing = await headIcon("missing");
+  assert.equal(missing.status, 404);
+  assert.equal(await missing.text(), "");
+
+  for (const next of ["throw", "badtype", "declared", "streamerr", "oversize"]) {
+    mode = next;
+    const res = await headIcon("github");
+    assert.equal(res.status, 502, next);
+    assert.equal(await res.text(), "", `HEAD 502 body must be empty (${next})`);
+  }
 });
 
 test("the page itself and other /extensions paths are static files", async () => {

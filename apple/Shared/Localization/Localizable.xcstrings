@@ -166400,6 +166400,29 @@
         }
       }
     },
+    "Only what the list shows now (%@). You can undo it afterward.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只算列表现在显示的（%@）。完成后可以撤销。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only what the list shows now (%@). You can undo it afterward."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今リストに表示されている分（%@）だけです。完了後に取り消せます。"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "Only what the Mentions of You and Your Messages rules keep is stored, whatever the other rules say.": {
       "extractionState": "manual",
       "localizations": {
@@ -288872,6 +288895,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$@ 启动后就能登录。"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "You can undo it afterward.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成后可以撤销。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can undo it afterward."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完了後に取り消せます。"
           }
         }
       },

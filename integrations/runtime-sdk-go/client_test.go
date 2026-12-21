@@ -1,10 +1,12 @@
 package runtimesdk
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"reflect"
 	"strings"
 	"sync"
@@ -910,5 +912,225 @@ func TestCheckIdleRequiresAnExplicitDriverHandler(t *testing.T) {
 	out, err := c.handleRequest(t.Context(), MethodRuntimeCheckIdle, nil)
 	if err != nil || !reflect.DeepEqual(out, map[string]bool{"idle": true}) {
 		t.Fatalf("reply=%v err=%v", out, err)
+	}
+}
+
+type blockingSessionsConn struct {
+	net.Conn
+	blockOnce    sync.Once
+	writeStarted chan struct{}
+	allowWrite   <-chan struct{}
+}
+
+func (c *blockingSessionsConn) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(`"event":"`+EventRuntimeSessions+`"`)) {
+		c.blockOnce.Do(func() {
+			close(c.writeStarted)
+			<-c.allowWrite
+		})
+	}
+	return c.Conn.Write(p)
+}
+
+func TestClientPushSessionsHubReconnectInFlightDoesNotSuppressResync(t *testing.T) {
+	ctx := testCtx(t)
+	hubDown := false
+	node := startFakeNode(t, fakeNodeOptions{
+		HubConnected: &hubDown,
+	})
+
+	writeStarted := make(chan struct{})
+	allowWrite := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseWrite := func() {
+		releaseOnce.Do(func() { close(allowWrite) })
+	}
+
+	hubCh := make(chan bool, 4)
+	client, err := NewClient(Config{
+		Runtime:    "push-sessions-hub-race",
+		SocketPath: node.socketPath,
+		Dial: func(dialCtx context.Context, addr string) (net.Conn, error) {
+			raw, err := (&net.Dialer{}).DialContext(dialCtx, "unix", addr)
+			if err != nil {
+				return nil, err
+			}
+			return &blockingSessionsConn{
+				Conn:         raw,
+				writeStarted: writeStarted,
+				allowWrite:   allowWrite,
+			}, nil
+		},
+		OnHub: func(connected bool) {
+			hubCh <- connected
+		},
+		BaseRetry: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	t.Cleanup(releaseWrite)
+
+	if err := client.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if _, err := client.WaitReady(ctx); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+	select {
+	case v := <-hubCh:
+		if v {
+			t.Fatalf("initial OnHub = true, want false")
+		}
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for initial OnHub(false)")
+	}
+
+	rows := []SessionRow{{SessionID: "s-1", Status: "working", Rev: 1}}
+	type pushRes struct {
+		sent bool
+		err  error
+	}
+	firstPushCh := make(chan pushRes, 1)
+	go func() {
+		sent, err := client.PushSessions(rows, nil)
+		firstPushCh <- pushRes{sent: sent, err: err}
+	}()
+
+	// Wait until the first PushSessions has passed the dedup check and is in Write.
+	select {
+	case <-writeStarted:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for first PushSessions Write to start")
+	}
+
+	// Hub reconnects while the pre-reconnect PushSessions write is still in flight.
+	hubUp := true
+	if err := node.NotifyClient(EventRuntimeHub, RuntimeHubEvent{Connected: &hubUp}); err != nil {
+		t.Fatalf("NotifyClient(runtime.hub): %v", err)
+	}
+	select {
+	case v := <-hubCh:
+		if !v {
+			t.Fatalf("expected OnHub(true)")
+		}
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for OnHub(true)")
+	}
+
+	// Let the pre-reconnect Write finish and record its post-write state.
+	releaseWrite()
+	select {
+	case res := <-firstPushCh:
+		if res.err != nil || !res.sent {
+			t.Fatalf("first PushSessions: sent=%v err=%v, want true/nil", res.sent, res.err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for first PushSessions to return")
+	}
+	if _, err := node.WaitEvent(ctx, EventRuntimeSessions); err != nil {
+		t.Fatalf("WaitEvent(first runtime.sessions): %v", err)
+	}
+
+	// Post-reconnect PushSessions with the same snapshot must NOT be suppressed.
+	sent, err := client.PushSessions(rows, nil)
+	if err != nil || !sent {
+		t.Fatalf("post-reconnect PushSessions: sent=%v err=%v, want true/nil", sent, err)
+	}
+	if _, err := node.WaitEvent(ctx, EventRuntimeSessions); err != nil {
+		t.Fatalf("WaitEvent(post-reconnect runtime.sessions): %v", err)
+	}
+
+	// A subsequent identical PushSessions after the post-reconnect push IS suppressed.
+	if sent, err := client.PushSessions(rows, nil); err != nil || sent {
+		t.Fatalf("duplicate PushSessions after resync: sent=%v err=%v, want false/nil", sent, err)
+	}
+}
+
+func TestClientPushSessionsConcurrentOrderMatchesCache(t *testing.T) {
+	ctx := testCtx(t)
+	node := startFakeNode(t, fakeNodeOptions{})
+
+	client, err := NewClient(Config{
+		Runtime:    "push-sessions-concurrent",
+		SocketPath: node.socketPath,
+		BaseRetry:  20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+
+	if err := client.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if _, err := client.WaitReady(ctx); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+
+	rowsA := []SessionRow{{SessionID: "s-1", Status: "working", Rev: 1}}
+	rowsB := []SessionRow{{SessionID: "s-1", Status: "idle", Rev: 2}}
+
+	for round := range 24 {
+		var sentCount atomic.Int32
+		errCh := make(chan error, 4)
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+
+		for _, batch := range [][]SessionRow{rowsA, rowsB, rowsA, rowsB} {
+			wg.Add(1)
+			go func(rows []SessionRow) {
+				defer wg.Done()
+				<-start
+				sent, err := client.PushSessions(rows, nil)
+				if err != nil {
+					errCh <- err
+					return
+				}
+				if sent {
+					sentCount.Add(1)
+				}
+			}(batch)
+		}
+		close(start)
+		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			t.Fatalf("round %d concurrent PushSessions error: %v", round, err)
+		}
+
+		n := int(sentCount.Load())
+		var lastStatus string
+		for range n {
+			ev, err := node.WaitEvent(ctx, EventRuntimeSessions)
+			if err != nil {
+				t.Fatalf("round %d WaitEvent: %v", round, err)
+			}
+			var payload SessionsEvent
+			if err := json.Unmarshal(ev.Params, &payload); err != nil {
+				t.Fatalf("round %d unmarshal sessions: %v", round, err)
+			}
+			if len(payload.Sessions) != 1 {
+				t.Fatalf("round %d unexpected sessions len=%d", round, len(payload.Sessions))
+			}
+			lastStatus = payload.Sessions[0].Status
+		}
+
+		var other, same []SessionRow
+		if lastStatus == "working" {
+			same, other = rowsA, rowsB
+		} else {
+			same, other = rowsB, rowsA
+		}
+		if sent, err := client.PushSessions(same, nil); err != nil || sent {
+			t.Fatalf("round %d PushSessions(lastWire=%s): sent=%v err=%v, want false/nil", round, lastStatus, sent, err)
+		}
+		if sent, err := client.PushSessions(other, nil); err != nil || !sent {
+			t.Fatalf("round %d PushSessions(other after lastWire=%s): sent=%v err=%v, want true/nil", round, lastStatus, sent, err)
+		}
+		if _, err := node.WaitEvent(ctx, EventRuntimeSessions); err != nil {
+			t.Fatalf("round %d WaitEvent(other): %v", round, err)
+		}
 	}
 }

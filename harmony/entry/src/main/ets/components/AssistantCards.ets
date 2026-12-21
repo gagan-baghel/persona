@@ -1805,6 +1805,7 @@ export struct AssistantCards {
     this.decisionImagesUnmounted = false;
     this.updateReceiptView();
     this.syncRequests();
+    if (this.dockOnly) this.onDockVisibility(this.visibleDock);
     this.needsTimeNow = Date.now();
     this.needsTickTimer = setInterval(() => { this.needsTimeNow = Date.now(); }, 60000);
   }
@@ -4769,7 +4770,7 @@ export struct AssistantCards {
       if (this.shownDecisions.length && this.decisionIds.length > 1) this.decisionNavigation()
       ForEach(this.shownDecisions,(request:Decision) => {
         this.questionCard(request,this.supervised(request),this.trayScope())
-      },(request:Decision) => this.trayScope() + ':' + request.id + ':' + request.revision + ':' + request.status + ':' + fastTextHash(request.raw))
+      },(request:Decision) => this.trayScope() + ':' + request.id + ':' + request.revision + ':' + (request.status === 'resolved' ? 'resolved' : 'active') + ':' + fastTextHash(request.raw))
       Stack({ alignContent: Alignment.End }) {
         Scroll() {
           Row({space:8}) {

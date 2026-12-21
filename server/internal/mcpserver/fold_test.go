@@ -1561,3 +1561,37 @@ func TestFoldUngrantableReadHint(t *testing.T) {
 		t.Fatalf("hint: %s", text)
 	}
 }
+
+func TestFoldSearchUsesCurrentSessionGrants(t *testing.T) {
+	t.Setenv("PERSONA_ASSISTANT", "1")
+	tools := []foldNodeTool{{Name: "usage_summary", DeferLoading: true}, {Name: "kb_get", DeferLoading: true}}
+	rec := installFoldRecorder(t, foldReplyBody(t, "before", true, tools), nil)
+	search := func(args map[string]any) string {
+		t.Helper()
+		res, err := handle(t.Context(), "test", foldCallRequest(t, foldSearchTool, args))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, failed := foldResultText(t, res)
+		if failed {
+			t.Fatal(text)
+		}
+		return text
+	}
+	names := map[string]any{"names": []string{"usage_summary", "kb_get"}}
+	if !strings.Contains(search(names), "usage_summary") {
+		t.Fatal("missing granted tool")
+	}
+	rec.listBody = foldReplyBody(t, "after", true, tools[1:])
+	for _, args := range []map[string]any{names, {"query": "usage"}, {}} {
+		if got := search(args); strings.Contains(got, "usage_summary") {
+			t.Fatalf("revoked tool returned: %s", got)
+		}
+	}
+	if !strings.Contains(search(names), "kb_get") {
+		t.Fatal("lost permitted tool")
+	}
+	if route := foldCallRoute(t.Context(), foldCallTool, json.RawMessage(`{"name":"kb_get"}`)); route.inner != "kb_get" {
+		t.Fatalf("permitted tool refused: %+v", route)
+	}
+}

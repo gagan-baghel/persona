@@ -150,7 +150,10 @@ export const register: Register = on => {
     let step = e
     const observingTurn = classicTurn
     if (e.agentId === undefined) {
-      const session = activeTurn?.turnId === e.turnId ? activeTurn.session : await $.session.id().catch(() => '')
+      const session =
+        activeTurn?.turnId === e.turnId && activeTurn.session !== ''
+          ? activeTurn.session
+          : await $.session.id().catch(() => '')
       if (session !== '') activeTurn = { session, turnId: e.turnId }
       if (override !== undefined) {
         const sessionModel = override.model !== undefined ? await $.session.model().catch(() => undefined) : undefined
@@ -573,7 +576,13 @@ async function run(
   let previousSession: string | undefined
   let reset: StepEffort | undefined
   const poll = async (waitMs: number): Promise<void> => {
-    const session = await $.session.id()
+    const session = await $.session.id().catch(() => '')
+    if (session === '') {
+      if (!current()) return
+      backoff = nextBackoff(backoff)
+      if (waitMs === POLL_WAIT_MS) await sleep($, backoff)
+      return
+    }
     if (previousSession !== session) {
       previousSession = session
       const at = await $.clock.now().catch(() => 0)
@@ -627,7 +636,15 @@ async function run(
     wakeRevision++
     return poll(1).catch(() => {})
   })
-  while (current()) await poll(POLL_WAIT_MS)
+  while (current()) {
+    try {
+      await poll(POLL_WAIT_MS)
+    } catch {
+      if (!current()) return
+      backoff = nextBackoff(backoff)
+      await sleep($, backoff)
+    }
+  }
 }
 
 // Keep engine calls in a top-level helper so Claude Code's module analyzer can trace them.
@@ -699,7 +716,10 @@ async function applyInterrupt(
   clearActiveTurn: (turnId: string) => void,
 ): Promise<void> {
   let ack: { submitted: boolean; reason?: string }
-  if ((await $.clock.now()) > req.deadlineMs) {
+  const now = await $.clock.now().catch(() => undefined)
+  if (now === undefined) {
+    ack = { submitted: false, reason: 'failed' }
+  } else if (now > req.deadlineMs) {
     ack = { submitted: false, reason: 'late' }
   } else {
     const turn = getActiveTurn()
@@ -765,7 +785,8 @@ async function deliver($: Engine, sock: string, session: string, m: Message): Pr
       // The node went away: it reads the transcript to learn what became of the message.
     }
   }
-  let outcome: string = verdict(m, await $.clock.now())
+  const now = await $.clock.now().catch(() => undefined)
+  let outcome: string = now === undefined ? 'failed' : verdict(m, now)
   if (outcome === 'ok' && typeof m.text === 'string') {
     try {
       const pending = $.prompt.submit({ text: m.text, asUser: true })

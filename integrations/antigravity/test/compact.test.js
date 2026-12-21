@@ -137,6 +137,7 @@ test('sending /compact with CHECKPOINT export does not retry or report No respon
 
   const dbPath = join(agyDir, 'conversation_summaries.db')
   const db = new DatabaseSync(dbPath)
+  db.exec('PRAGMA journal_mode = WAL')
   db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle NUMERIC, killed NUMERIC, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
   db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, 0, 0, ?, ?, ?, ?)').run(RAW, 'CASCADE_RUN_STATUS_IDLE', 2, 'Compact Test', JSON.stringify([`file://${cwd}`]), AT)
   db.close()
@@ -237,6 +238,7 @@ async function setupCompactRuntime(t, { summaryStepCount = 2, promptHandler, run
 
   const dbPath = join(agyDir, 'conversation_summaries.db')
   const db = new DatabaseSync(dbPath)
+  db.exec('PRAGMA journal_mode = WAL')
   db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, not_fully_idle NUMERIC, killed NUMERIC, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
   db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, 0, 0, ?, ?, ?, ?)').run(RAW, 'CASCADE_RUN_STATUS_IDLE', summaryStepCount, 'Compact Test', JSON.stringify([`file://${cwd}`]), AT)
   db.close()
@@ -307,7 +309,7 @@ rl.on('line', (line) => {
   await node.ready
   const row = () => node.last('runtime.sessions')?.sessions?.find((s) => s.session_id === SESSION)
   await until('runtime registered', () => !!row())
-  return { node, runtime, row, transcriptPath, release: () => writeFileSync(transcriptPath + '.release', '') }
+  return { node, runtime, row, dbPath, transcriptPath, release: () => writeFileSync(transcriptPath + '.release', '') }
 }
 
 test('/compact emits session.compaction.settled on resolve even when summary_behind keeps status unknown', async (t) => {
@@ -349,7 +351,7 @@ test('/compact emits session.compaction.settled with error on reject and cancell
 })
 
 test('non-compact prompts do not emit session.compaction.settled on resolve or reject', async (t) => {
-  const { node, row } = await setupCompactRuntime(t, {
+  const { node, row, dbPath } = await setupCompactRuntime(t, {
     summaryStepCount: 2,
     promptHandler: ({ msg, idx, send, ctx }) => {
       if (idx === 0) {
@@ -367,8 +369,17 @@ test('non-compact prompts do not emit session.compaction.settled on resolve or r
       return send({ id: msg.id, error: { code: -32000, message: 'normal prompt failed' } })
     },
   })
-  await node.peer.call('session.send', { session_id: SESSION, text: 'please run /compact' })
-  await until('normal turn settled', () => row()?.status === 'done' && row()?.last_text === 'Sure, noted.')
+  // Hold the same kind of read snapshot as a concurrent session scan.
+  // The fake native writer must still be able to finish the normal turn.
+  const reader = new DatabaseSync(dbPath, { readOnly: true })
+  try {
+    reader.exec('BEGIN')
+    assert.equal(reader.prepare('SELECT step_count FROM conversation_summaries WHERE conversation_id = ?').get(RAW).step_count, 2)
+    await node.peer.call('session.send', { session_id: SESSION, text: 'please run /compact' })
+    await until('normal turn settled', () => row()?.status === 'done' && row()?.last_text === 'Sure, noted.')
+  } finally {
+    reader.close()
+  }
   await node.peer.call('session.send', { session_id: SESSION, text: 'trigger error' })
   await until('normal turn error surfaced', () => row()?.turn_error === 'normal prompt failed')
   assert.deepEqual(node.all('session.compaction.settled'), [])

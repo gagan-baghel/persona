@@ -55,7 +55,7 @@ func (s *Service) relayLaterWriteCtx() (context.Context, context.CancelFunc) {
 }
 
 func encodeRelayLaterRow(to string, msg relayMsg, legacyKey string) (db.RelayLaterRow, error) {
-	return keptwatch.EncodeLaterRow(msg.laterID, to, msg.Tool, msg.OnceID, msg.DeferredWake,
+	return keptwatch.EncodeLaterRow(msg.LaterID, to, msg.Tool, msg.OnceID, msg.DeferredWake,
 		msg.QueuedAt, msg.LookBy, msg.LookByTold, legacyKey, msg)
 }
 
@@ -64,12 +64,12 @@ func decodeRelayLaterRow(r db.RelayLaterRow) (relayMsg, error) {
 	if err := json.Unmarshal(r.Payload, &m); err != nil {
 		return relayMsg{}, err
 	}
-	m.laterID, m.DeferredWake, m.LookBy, m.LookByTold = r.ID, r.DeferredWake, r.LookBy, r.LookByTold
+	m.LaterID, m.DeferredWake, m.LookBy, m.LookByTold = r.ID, r.DeferredWake, r.LookBy, r.LookByTold
 	return m, nil
 }
 
 func relayMsgQueuedAt(m relayMsg) time.Time       { return m.QueuedAt }
-func relayMsgLaterID(m relayMsg) int64            { return m.laterID }
+func relayMsgLaterID(m relayMsg) int64            { return m.LaterID }
 func relayMsgOnceID(m relayMsg) string            { return m.OnceID }
 func relayMsgTool(m relayMsg) string              { return m.Tool }
 func relayLaterSendAt(c relayLaterSend) time.Time { return c.At }
@@ -274,7 +274,7 @@ func (s *Service) keepRelayLaterWithStatus(to string, msg relayMsg, now time.Tim
 			b.loaded = false
 			return 0, time.Time{}, false, errRelayLaterUnavailable
 		}
-		next[len(next)-1].laterID = id
+		next[len(next)-1].LaterID = id
 		b.st.Later[to] = next
 		if noted {
 			s.saveRelayBestEffortLocked()
@@ -780,7 +780,7 @@ func (s *Service) sweepKeptRelays(ctx context.Context, now time.Time) {
 			if m := &q[i]; keptwatch.ShouldNotifyUnread(m.Tool, m.From, m.NoWake, m.LookBy, m.LookByTold, now) {
 				m.LookByTold = true
 				due = append(due, keptwatch.NewNote(keptwatch.Unread, to, m.From, m.FromTitle, m.At, m.LookBy, "", m.Text))
-				if ls != nil && m.laterID > 0 {
+				if ls != nil && m.LaterID > 0 {
 					if row, err := encodeRelayLaterRow(to, *m, ""); err == nil {
 						updatedRows = append(updatedRows, row)
 					}
