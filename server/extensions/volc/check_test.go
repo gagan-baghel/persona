@@ -366,3 +366,44 @@ func TestCheckSettingsPreservesActiveBoardAndSpeakBodyValidation(t *testing.T) {
 		t.Fatalf("optional model field speak: status=%d", res.StatusCode)
 	}
 }
+
+func TestCheckSettingsVoiceChangeWhileReadAnswersOffDoesNotReuseOldTTS(t *testing.T) {
+	fast(t)
+	fv := fake(t)
+	dir := t.TempDir()
+
+	// Active run has working ASR and TTS for Voices[0].
+	active := testPlugin(t, settingsForm{Voice: Voices[0]}, "good-key")
+	active.board.load(dir, fingerprint(active.cred, active.form))
+	if r := active.checkSettings(context.Background(), settingsForm{Voice: Voices[0]}, "good-key", active.client); !r.Ok {
+		t.Fatalf("initial checkSettings: %+v", r)
+	}
+
+	// Change voice to Voices[2] while turning read_answers off: neither service is probed,
+	// so ASR carries over to the new fingerprint while TTS must stay untested for Voices[2].
+	off := false
+	nextForm := settingsForm{Voice: Voices[2], ReadAnswers: &off}
+	if r := active.checkSettings(context.Background(), nextForm, "good-key", active.client); !r.Ok {
+		t.Fatalf("voice change with read_answers=false: %+v", r)
+	}
+
+	restarted := testPlugin(t, nextForm, "good-key")
+	restarted.board.load(dir, fingerprint(restarted.cred, restarted.form))
+	asr, tts := restarted.board.get()
+	if asr == nil || !asr.OK {
+		t.Fatalf("expected ASR status to carry over, got %+v", asr)
+	}
+	if tts != nil {
+		t.Fatalf("stale TTS status from %s leaked onto untested voice %s: %+v", Voices[0], Voices[2], tts)
+	}
+
+	// Later turning read_answers back on for Voices[2] must actually probe Voices[2] and reject it if disallowed.
+	fv.Set(func(s *volctest.Script) {
+		s.TTSLineCode, s.TTSLineMessage = 45000000, "speaker permission denied"
+	})
+	on := true
+	reEnable := settingsForm{Voice: Voices[2], ReadAnswers: &on}
+	if r := restarted.checkSettings(context.Background(), reEnable, "good-key", restarted.client); r.Ok {
+		t.Fatalf("re-enabling read_answers skipped TTS probe for untested voice %s: %+v", Voices[2], r)
+	}
+}

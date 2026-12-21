@@ -78,6 +78,7 @@ export function createGrokRuntime(options = {}) {
   let selectedModel = defaultModel
   let scanning
   let rescanning
+  let stopped = false
   const acp = options.acp || new GrokAcp({ bin: options.bin, args: options.args,
     env: { ...process.env, GROK_HOME: grokHome }, log, request: handleRequest })
   acp.request = handleRequest
@@ -281,7 +282,7 @@ export function createGrokRuntime(options = {}) {
               if (await readTranscript(s) && rt.watching(s.id)) rt.append(s.id, { items: s.items.map(placeholder), fromSeq: 0, toSeq: s.items.length, history: s.history })
               // A terminal's conversation is remembered beside its transcript, so it stays listed after the terminal exits.
               // A write that failed is tried again on the next scan, whether or not the terminal still holds it.
-              if (!await readMetadata(s) && !conversations && (held || s.terminal)) {
+              if (!stopped && !await readMetadata(s) && !conversations && (held || s.terminal)) {
                 s.terminal = true
                 await saveMetadata(s, { create: false }).catch((error) => {
                   s.metadataLoaded = false
@@ -598,7 +599,7 @@ export function createGrokRuntime(options = {}) {
     s.queued++
     s.tail = s.tail.catch(() => {}).then(async () => {
       s.queued--
-      if (epoch !== s.epoch || s.closed) { if (msgId) s.seen.delete(msgId); return }
+      if (stopped || epoch !== s.epoch || s.closed) { if (msgId) s.seen.delete(msgId); return }
       s.running = true
       s.abort = new AbortController()
       s.memoryDir = params.memory_dir
@@ -618,7 +619,7 @@ export function createGrokRuntime(options = {}) {
       }
       try {
         await loaded(s)
-        if (epoch !== s.epoch || s.closed || s.abort.signal.aborted) { if (msgId) s.seen.delete(msgId); return }
+        if (stopped || epoch !== s.epoch || s.closed || s.abort.signal.aborted) { if (msgId) s.seen.delete(msgId); return }
         echoUser()
         await apply(s, { model: params.model, effort: params.effort, mode: params.mode || params.permission_mode })
         s.personaTools = await rt.tools({ assistant: s.assistant, sessionId: s.id })
@@ -626,7 +627,7 @@ export function createGrokRuntime(options = {}) {
         const prompt = [{ type: 'text', text: context + (params.text || '') }, ...(params.images || []).filter((i) => i.data).map((i) => ({ type: 'image', data: i.data, mimeType: i.media_type || i.mime || 'image/png' }))]
         await acp.call('session/prompt', { sessionId: s.raw, prompt }, 0)
       } catch (error) {
-        if (!s.abort.signal.aborted) { echoUser(); s.failure = error.message; s.failureKey = inputKey(s) }
+        if (!stopped && !s.abort.signal.aborted) { echoUser(); s.failure = error.message; s.failureKey = inputKey(s) }
       } finally {
         s.running = false
         s.segment = null
@@ -634,12 +635,14 @@ export function createGrokRuntime(options = {}) {
         s.abort.abort()
         for (const abort of s.asks) abort.abort()
         s.approved.clear()
-        s.updated = new Date().toISOString()
-        await readTranscript(s)
-        if (s.failure) recordFailure(s)
-        await saveMetadata(s)
-        rt.streamEnd(s.id)
-        push(s)
+        if (!stopped) {
+          s.updated = new Date().toISOString()
+          await readTranscript(s)
+          if (s.failure) recordFailure(s)
+          await saveMetadata(s)
+          rt.streamEnd(s.id)
+          push(s)
+        }
       }
     })
     // A turn's error is part of its transcript, and cannot become an unhandled rejection in the companion.
@@ -754,6 +757,21 @@ export function createGrokRuntime(options = {}) {
     throw new Error(`Unsupported Grok request: ${method}`)
   }
 
-  return { start: () => rt.start(), stop: async () => { for (const s of sessions.values()) for (const abort of s.asks) abort.abort(); rt.stop(); await acp.stop(); mcp.stop() },
+  return {
+    start: () => rt.start(),
+    stop: async () => {
+      stopped = true
+      for (const s of sessions.values()) {
+        s.epoch++
+        s.abort?.abort()
+        for (const abort of s.asks) abort.abort()
+      }
+      rt.stop()
+      await acp.stop()
+      mcp.stop()
+      await Promise.all([...sessions.values()].map((s) => s.tail.catch(() => {})))
+      await scanning?.catch(() => {})
+      await Promise.all([...sessions.values()].map((s) => s.saving?.catch(() => {})))
+    },
     runtime: rt, driver: { start, send, interrupt, rename: renameSession, models, modes, items, listSessions, listHistory, check }, sessions }
 }

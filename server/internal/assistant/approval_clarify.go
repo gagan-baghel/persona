@@ -258,10 +258,6 @@ func (s *Service) expirePreparedGen(p *pending, gen uint64) {
 	clarifyFlow.ExpirePreparedGen(clarifyPortFor(s), p, gen)
 }
 
-func (s *Service) detachPreparedGen(p *pending, gen uint64, expireOnError bool) bool {
-	return clarifyFlow.DetachPreparedGen(clarifyPortFor(s), p, gen, expireOnError)
-}
-
 func stopPreparedTimersLocked(a *approvaldurable.Prepared) {
 	a.StopTimersLocked()
 }

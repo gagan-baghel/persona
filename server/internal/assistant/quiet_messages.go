@@ -274,7 +274,7 @@ func (s *Service) deliverKeptRelays(ctx context.Context, id string) (int, error)
 	} else if store, ok := s.store().(keptwatch.PromotionStore); ok {
 		ids := make([]int64, 0, len(items))
 		for _, m := range items {
-			ids = append(ids, m.laterID)
+			ids = append(ids, m.LaterID)
 		}
 		persisted := next
 		persisted.Later, persisted.LaterSends = nil, nil

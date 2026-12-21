@@ -61,13 +61,17 @@ function world(
   let settleSubmit: ((outcome: 'reject' | 'drop') => void) | undefined
   let abortError: string | undefined
   let sessionId = SESSION
+  let failSessionId = false
   let sessionModel = 'claude-sonnet-5-5'
   let permCalls = 0
   let elicitationCalls = 0
   mock.env(on, env)
   const clock = mock.clock(on, { now: 1_000 })
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
-  on('session.id', () => ({ value: sessionId }))
+  on('session.id', () => {
+    if (failSessionId) throw new Error('session id unavailable')
+    return { value: sessionId }
+  })
   on('session.model', () => ({ value: sessionModel }))
   on('session.version', () => ({ value: { version: '2.1.330', base: '2.1.330' } }))
   on('fs.read', () => ({ value: '{"name":"persona","version":"0.3.4"}' }))
@@ -169,6 +173,9 @@ function world(
     },
     setSessionId(id: string) {
       sessionId = id
+    },
+    setFailSessionId(v: boolean) {
+      failSessionId = v
     },
     setSessionModel(m: string) {
       sessionModel = m
@@ -609,6 +616,61 @@ describe('persona plugin', () => {
     expect(w.steps.at(-1)?.effort).toBeUndefined()
     expect(w.requests.filter(r => r.url.endsWith('/poll'))[1]?.body.observed_effort).toEqual({ level: 'auto', at_ms: 1000 })
     expect(w.aborted).toEqual(['t1'])
+  })
+
+  test('survives transient session.id rejection and empty session id in poll loop', async ($, on) => {
+    const w = world(on, [
+      { status: 200, body: { messages: [{ id: 'm-after-recover', text: 'recovered message', deadline_ms: 99_000 }] } },
+    ])
+    w.setFailSessionId(true)
+    await $.session.start(start)
+    await w.clock.settle()
+    expect(w.requests.filter(r => r.url.endsWith('/poll'))).toEqual([])
+
+    // An empty session id during a session transition also backs off without polling empty session_id.
+    w.setFailSessionId(false)
+    w.setSessionId('')
+    await w.clock.advance(2_000)
+    await w.clock.settle()
+    expect(w.requests.filter(r => r.url.endsWith('/poll'))).toEqual([])
+
+    // Once session.id returns the real session, polling resumes and delivers messages.
+    w.setSessionId(SESSION)
+    await w.clock.advance(4_000)
+    await w.clock.settle()
+    const polls = w.requests.filter(r => r.url.endsWith('/poll'))
+    expect(polls.length).toBeGreaterThanOrEqual(1)
+    expect(polls[0]?.body.session_id).toBe(SESSION)
+    expect(w.submitted).toEqual([{ text: 'recovered message', origin: { kind: 'plugin', name: 'persona', asUser: true } }])
+    expect(w.requests.filter(r => r.url.endsWith('/ack')).map(r => r.body)).toEqual([
+      { session_id: SESSION, id: 'm-after-recover', submitted: true },
+    ])
+  })
+
+  test('recovers session id in turn.step when turn.start missed it', async ($, on) => {
+    const w = world(on, [
+      { status: 200, body: { messages: [], settings: { id: 's1', model: 'gateway-opus-5-5', effort: 'high' }, retry_ms: 100 } },
+      { status: 200, body: { messages: [], interrupt: { id: 'stop-recover', deadline_ms: 9_000 } } },
+    ])
+    await $.session.start(start)
+    await w.clock.settle()
+
+    w.setSessionId('')
+    await $.turn.start({ text: 'task', turnId: 't-recover' })
+    w.setSessionId(SESSION)
+    const gen = $.turn.step({ turnId: 't-recover', index: 0, model: 'claude-sonnet-5-5', effort: 'low', messageCount: 1 })
+    while (!(await gen.next()).done) { /* drain the step */ }
+
+    expect(w.steps.at(-1)).toEqual({ model: 'gateway-opus-5-5', effort: 'high' })
+    await w.clock.advance(100)
+    await w.clock.settle()
+    expect(w.requests.filter(r => r.url.endsWith('/poll'))[1]?.body.observed_effort).toEqual({ level: 'high', at_ms: 1000 })
+    expect(w.aborted).toEqual(['t-recover'])
+    expect(w.requests.filter(r => r.url.endsWith('/ack')).at(-1)?.body).toEqual({
+      session_id: SESSION,
+      id: 'stop-recover',
+      submitted: true,
+    })
   })
 
   test('polls with the effective main-loop effort only for the session that ran the step', async ($, on) => {

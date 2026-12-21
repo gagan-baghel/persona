@@ -135,8 +135,10 @@ func (s *Recordings) attendeeCheckRead(ctx context.Context, ref recordingwire.Se
 	if found && sess.Assistant {
 		_, guest, err := s.guestOf(ctx, machine, ref.SessionID)
 		f.guest, f.unknown = guest, err != nil
+		ownRoom := false
 		if rec, room, rerr := s.roomOf(ctx, machine, ref.SessionID); guest && rerr == nil && room && recording != "" && rec == recording {
 			f.guest = false // the meeting's own room: it has no tool that acts
+			ownRoom = true
 			// Its conversation being compacted (#8253): batches and photos wait for that as for a turn.
 			f.running = roomCompacting(sess)
 		}
@@ -145,7 +147,7 @@ func (s *Recordings) attendeeCheckRead(ctx context.Context, ref recordingwire.Se
 		} else if o, ok := origins[ref.SessionID]; ok {
 			sess.Origin, sess.OpenedBy = o.origin, o.ext // the book is where the lists' fields come from
 		}
-		if sess.Origin == OriginMeeting && !f.guest && recording == "" {
+		if sess.Origin == OriginMeeting && !f.guest && !ownRoom {
 			f.guest = true // a room, whatever the book says: never the attendee of another meeting
 		}
 	}

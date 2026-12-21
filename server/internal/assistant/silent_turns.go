@@ -10,7 +10,7 @@ import (
 
 // ---- a task Agent's turn with no output, on its row (#10187) ----
 //
-// A turn in which a task's Agent neither replied nor called a tool (silentTurn, #2349) is no end of the work: its
+// A turn in which a task's Agent neither replied nor called a tool (turnread.Silent, #2349) is no end of the work: its
 // task gets an interrupted receipt (tasks_follow.go). The node has no error for it, so the Agent's row said "done" all
 // the same: the task read unread ("done, not seen") on every screen and in the assistant's snapshot. The verdict is
 // kept here by session and put on the row as a turn error of the hub's own kind (decorateInventory): the row, the task

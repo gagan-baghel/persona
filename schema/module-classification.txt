@@ -53,6 +53,8 @@ module openai-speech
 module deepseek-speech
 module outbound-style
 module proposal-brief
+module deploy-health-check
+module deploy-release-file
 module captures
 # Module roots, standard extensions and portable driver clients.
 go server/extensions/briefing briefing
@@ -68,6 +70,8 @@ go server/extensions/office/... office
 go server/extensions/openai-speech openai-speech
 go server/extensions/outbound-style/... outbound-style
 go server/extensions/proposal-brief/... proposal-brief
+go server/extensions/deploy-health-check/... deploy-health-check
+go server/extensions/deploy-release-file/... deploy-release-file
 go server/extensions/recording/... recording
 go server/extensions/second-opinion second-opinion
 go server/extensions/volc/... volc
@@ -468,6 +472,7 @@ go server/internal/assistant/organization core
 go server/internal/assistant/outboundonce core
 go server/internal/assistant/outboundreceipt core
 go server/internal/assistant/overviewdigest core
+go server/internal/assistant/overviewdigest/integration core
 go server/internal/assistant/ownconfig core
 go server/internal/assistant/owndb core
 go server/internal/assistant/ownercard core

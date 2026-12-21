@@ -306,7 +306,7 @@ func (s *Service) superviseJudged(ctx context.Context, t Todo, work time.Time, c
 		label, gate = deliveryLabels[c.Delivery.State], c.Delivery.Gate
 	}
 	detail := taskapp.FormatJudgeStopDetail(verdictWords[c.Verdict], c.Reason, false, held, label, gate)
-	s.signal(superviseSignal{Todo: t.ID, Kind: sigIdle, Key: key, Detail: detail})
+	s.signal(superviseSignal{Todo: t.ID, Kind: sigIdle, Key: key, Detail: detail, Unfinished: c.Verdict == verdictNotDone && c.reasonKey == ""})
 }
 
 // settleSupervisedExecution moves an open todo's canonical execution back to idle once all linked agents stop.
@@ -501,6 +501,7 @@ func (s *Service) supervisedWorking(ctx context.Context, t Todo) {
 		}
 	}
 	if t.Supervision == nil || !taskapp.ShouldMarkSupervisionResumed(t.Supervision.State, len(t.Supervision.Reviews), t.Supervision.Waits != nil) {
+		s.roundStarted(ctx, t) // a first round gets no resumed mark: the turn ledger keeps its start instead
 		return
 	}
 	ownerWaitEnded, endedPendingReview := false, false

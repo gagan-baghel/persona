@@ -551,7 +551,7 @@ export function createPiHost(deps, options = {}) {
     if (web.password) headers.authorization = 'Basic ' + Buffer.from(`pi:${web.password}`).toString('base64')
     browsers.asking = (async () => {
       try {
-        const res = await doFetch(`http://${web.host}:${web.port}/api/agent/debug`, { method: 'GET', headers, signal: AbortSignal.timeout(5000) })
+        const res = await doFetch(`${webOrigin(web)}/api/agent/debug`, { method: 'GET', headers, signal: AbortSignal.timeout(5000) })
         const data = res.ok ? await res.json() : (await res.body?.cancel?.().catch(() => {}), undefined)
         const rows = Array.isArray(data?.sessions) ? data.sessions : undefined
         browsers.open = rows ? new Set(rows.filter((r) => typeof r?.sessionId === 'string' && r.eventStreams > 0).map((r) => r.sessionId)) : undefined
@@ -604,7 +604,7 @@ export function createPiHost(deps, options = {}) {
   async function webCall(path, body) {
     const headers = { 'content-type': 'application/json' }
     if (web.password) headers.authorization = 'Basic ' + Buffer.from(`pi:${web.password}`).toString('base64')
-    const res = await doFetch(`http://${web.host}:${web.port}${path}`, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) })
+    const res = await doFetch(`${webOrigin(web)}${path}`, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) })
     const data = await res.json().catch(() => ({}))
     if (!res.ok || data?.success === false || data?.error) {
       throw new RpcError(`pi-web：${data?.error ?? res.status}`, data?.code === 'prompt_rejected' ? 'rejected' : 'pi_web')
@@ -1078,6 +1078,11 @@ export function createPiHost(deps, options = {}) {
   }
 }
 
+function webOrigin(web) {
+  const host = typeof web.host === 'string' && web.host.includes(':') && !web.host.startsWith('[') ? `[${web.host}]` : web.host
+  return `http://${host}:${web.port}`
+}
+
 /**
  * Where pi-web's server listens, read from its process (`next start -p <port> -H <host>`, PORT, PI_WEB_HOSTNAME);
  * undefined when this process is not pi-web's server.
@@ -1088,8 +1093,9 @@ export function piWebOf(argv = process.argv, env = process.env) {
   if (!isWeb) return undefined
   const i = argv.indexOf('-p')
   const port = Number(i >= 0 ? argv[i + 1] : env.PORT) || 30141
-  let host = env.PI_WEB_HOSTNAME || '127.0.0.1'
-  if (host === '0.0.0.0' || host === '::') host = '127.0.0.1'
+  const hi = argv.indexOf('-H')
+  let host = (hi >= 0 && argv[hi + 1]) || env.PI_WEB_HOSTNAME || '127.0.0.1'
+  if (host === '0.0.0.0' || host === '::' || host === '[::]') host = '127.0.0.1'
   return { port, host, password: env.PI_WEB_PASSWORD || undefined }
 }
 

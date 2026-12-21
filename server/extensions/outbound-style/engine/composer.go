@@ -764,8 +764,10 @@ func hasDisallowedInvisibleOrControl(draft, candidate string) bool {
 func validateSlotAndLinkRetention(prep PreparedMessage, candidate string) []Diagnostic {
 	draft := prep.NormalizedDraft()
 	var diags []Diagnostic
+	knownSlots := make(map[string]struct{}, len(prep.Slots()))
 	for _, slot := range prep.Slots() {
 		tok := slot.Placeholder()
+		knownSlots[tok] = struct{}{}
 		draftCount := strings.Count(draft, tok)
 		candCount := strings.Count(candidate, tok)
 		if draftCount == 0 {
@@ -785,12 +787,59 @@ func validateSlotAndLinkRetention(prep PreparedMessage, candidate string) []Diag
 			diags = append(diags, NewDiagnostic(DiagUnauthorizedSlot, slot.ID(), "authorized slot repeated abnormally in composed output"))
 		}
 	}
+	candTokens, candDanglingOpen, candDanglingClose := scanSlotDelimiters(candidate)
+	draftTokens, draftDanglingOpen, draftDanglingClose := scanSlotDelimiters(draft)
+	for tok, candCount := range candTokens {
+		if _, declared := knownSlots[tok]; declared {
+			continue
+		}
+		if candCount > draftTokens[tok] {
+			id := strings.TrimSuffix(strings.TrimPrefix(tok, SlotOpenDelim), SlotCloseDelim)
+			diags = append(diags, NewDiagnostic(DiagUnauthorizedSlot, id, "undeclared placeholder emitted by composed output"))
+		}
+	}
+	if candDanglingOpen > draftDanglingOpen || candDanglingClose > draftDanglingClose {
+		diags = append(diags, NewDiagnostic(DiagUnauthorizedSlot, "delimiter", "unmatched slot delimiter emitted by composed output"))
+	}
 	for _, rawURL := range extractDraftHTTPURLs(draft) {
 		if !strings.Contains(candidate, rawURL) {
 			diags = append(diags, NewDiagnostic(DiagUnresolvedReference, "link", "authorized draft URL dropped from composed output"))
 		}
 	}
 	return diags
+}
+
+func scanSlotDelimiters(s string) (tokens map[string]int, danglingOpen, danglingClose int) {
+	if !strings.Contains(s, SlotOpenDelim) && !strings.Contains(s, SlotCloseDelim) {
+		return nil, 0, 0
+	}
+	for i := 0; i < len(s); {
+		if strings.HasPrefix(s[i:], SlotOpenDelim) {
+			after := i + len(SlotOpenDelim)
+			nextOpen := strings.Index(s[after:], SlotOpenDelim)
+			nextClose := strings.Index(s[after:], SlotCloseDelim)
+			if nextClose >= 0 && (nextOpen < 0 || nextClose < nextOpen) {
+				if tokens == nil {
+					tokens = make(map[string]int, 4)
+				}
+				end := after + nextClose + len(SlotCloseDelim)
+				tokens[s[i:end]]++
+				i = end
+				continue
+			}
+			danglingOpen++
+			i = after
+			continue
+		}
+		if strings.HasPrefix(s[i:], SlotCloseDelim) {
+			danglingClose++
+			i += len(SlotCloseDelim)
+			continue
+		}
+		_, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+	}
+	return tokens, danglingOpen, danglingClose
 }
 
 func extractDraftHTTPURLs(s string) []string {

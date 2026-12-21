@@ -150,6 +150,37 @@ var (
 	inputKey = backfillKey{string(modapi.OwnerUtteranceChannelPersona), string(modapi.OwnerUtteranceSourceOwnerApp), string(modapi.OwnerUtteranceRuleOwnerInput)}
 )
 
+// backfillInheritedItems applies the live writer's ancestor rule to the window already read, without more database
+// queries. The result is keyed by session, then by the item ids that session inherited rather than wrote itself.
+func backfillInheritedItems(ctx context.Context, origins map[string]db.ConversationOrigin, lines []db.SearchHitRow) (map[string]map[string]bool, error) {
+	indexed := map[conversationPlace]map[string]bool{}
+	bySession := map[string][]string{}
+	machines := map[string]string{}
+	for _, l := range lines {
+		place := conversationPlace{machine: l.MachineID, session: l.SessionID}
+		if indexed[place] == nil {
+			indexed[place] = map[string]bool{}
+		}
+		if !indexed[place][l.ItemID] {
+			bySession[l.SessionID] = append(bySession[l.SessionID], l.ItemID)
+		}
+		indexed[place][l.ItemID] = true
+		machines[l.SessionID] = l.MachineID
+	}
+	read := func(_ context.Context, machine, session string, _ []string) (map[string]bool, error) {
+		return indexed[conversationPlace{machine: machine, session: session}], nil
+	}
+	out := map[string]map[string]bool{}
+	for session, items := range bySession {
+		present, err := inheritedSideItems(ctx, origins, machines[session], session, items, read)
+		if err != nil {
+			return nil, err
+		}
+		out[session] = present
+	}
+	return out, nil
+}
+
 // readWindow reads the window [since, until) from st and keeps the owner's lines as the writers at arrival would.
 func readWindow(ctx context.Context, st BackfillStore, since, until time.Time) (window, error) {
 	type candidate struct {
@@ -172,12 +203,17 @@ func readWindow(ctx context.Context, st BackfillStore, since, until time.Time) (
 	if err != nil {
 		return w, fmt.Errorf("read the guest conversations: %w", err)
 	}
+	inherited, err := backfillInheritedItems(ctx, origins, lines)
+	if err != nil {
+		return w, fmt.Errorf("read the conversations' inherited items: %w", err)
+	}
 	for _, l := range lines {
 		w.count(chatKey).read++
 		text, ok := ownerWordsLine(l.Body)
+		copied := inherited[l.SessionID][l.ItemID]
 		// A conversation an extension opened, or a guest answering someone else, holds their words, not the owner's,
-		// as the writer at arrival leaves it out.
-		if !ok || l.TS.IsZero() || conversationOfSomeoneElse(origins, guests, l.SessionID) {
+		// as the writer at arrival leaves it out. A side chat's inherited history is a copy too, not a new utterance.
+		if !ok || l.TS.IsZero() || copied || conversationOfSomeoneElse(origins, guests, l.SessionID) {
 			w.count(chatKey).refused++
 			continue
 		}

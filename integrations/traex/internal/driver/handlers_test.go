@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -290,5 +291,81 @@ func TestIdleRowsRequireKnownStoppedSessions(t *testing.T) {
 		if idleRows([]runtimesdk.SessionRow{row}) {
 			t.Errorf("accepted a missing identity in state %q", status)
 		}
+	}
+}
+
+func TestHandleCloseRemovesAliasKeyedSessionAndWatch(t *testing.T) {
+	d, _ := newHandlerTestDriver(t)
+	const nodeSID = "node-alias-close"
+	const threadID = "thread-canonical-close"
+
+	d.identity.Bind(nodeSID, threadID, true, ownedStarted)
+	st := d.stateFor(nodeSID)
+	d.mu.Lock()
+	st.AppThread = threadID
+	st.owned = true
+	d.mu.Unlock()
+	d.watchMu.Lock()
+	d.watches[nodeSID] = watchState{SinceSeq: 1}
+	d.watchMu.Unlock()
+
+	if _, err := d.handleClose(context.Background(), runtimesdk.MethodSessionClose, mustJSON(map[string]any{
+		"session_id": threadID,
+	})); err != nil {
+		t.Fatalf("handleClose: %v", err)
+	}
+
+	d.mu.Lock()
+	_, stillSession := d.sessions[nodeSID]
+	d.mu.Unlock()
+	if stillSession {
+		t.Fatalf("handleClose by canonical thread id leaked alias-keyed session %q", nodeSID)
+	}
+	d.watchMu.Lock()
+	_, stillWatched := d.watches[nodeSID]
+	d.watchMu.Unlock()
+	if stillWatched {
+		t.Fatalf("handleClose by canonical thread id leaked alias-keyed watch %q", nodeSID)
+	}
+	rows, err := d.snapshotRows()
+	if err != nil {
+		t.Fatalf("snapshotRows: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("closed session still reported in snapshotRows: %+v", rows)
+	}
+}
+
+func TestHandleCloseConcurrentWithAppThreadUpdateHasNoRace(t *testing.T) {
+	for i := 0; i < 64; i++ {
+		d, _ := newHandlerTestDriver(t)
+		const nodeSID = "node-race"
+		const threadID = "thread-race"
+		d.identity.Bind(nodeSID, threadID, true, ownedStarted)
+		st := d.stateFor(nodeSID)
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			// Mirrors tailDisk/handleModes updating AppThread on a resolved
+			// sessionState under d.mu while handleClose runs concurrently.
+			d.mu.Lock()
+			if st.AppThread == "" {
+				st.AppThread = threadID
+			}
+			d.mu.Unlock()
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _ = d.handleClose(context.Background(), runtimesdk.MethodSessionClose, mustJSON(map[string]any{
+				"session_id": nodeSID,
+			}))
+		}()
+		close(start)
+		wg.Wait()
 	}
 }

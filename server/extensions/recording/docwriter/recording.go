@@ -41,8 +41,11 @@ func (s *Service) PutRecording(ctx context.Context, req PutRecordingRequest) (*W
 		if err != nil {
 			return kbdoc.Commit{}, err
 		}
-		if attempt == 1 {
-			out.Created = !exists
+		out.Created = !exists
+		// Legacy kind guard: a record is fixed as all-day or not at its first
+		// upload; a later PUT cannot switch sides (putRecording).
+		if exists && (cur.Kind == KindDay) != (u.Kind == materialalgo.KindDay) {
+			return kbdoc.Commit{}, ErrKindChanged
 		}
 		// Legacy stale guard: a newer client revision is already stored.
 		if exists && cur.Revision > u.Revision {
@@ -52,6 +55,13 @@ func (s *Service) PutRecording(ctx context.Context, req PutRecordingRequest) (*W
 			out.Next = cur.Next
 			out.Stopped = cur.Stopped()
 			return kbdoc.Commit{}, errUploadStale
+		}
+		// A day upload over the position/text caps is day_full, not a stored
+		// oversized record: the client splits it into the next part. Next is the
+		// held position count (zero for a brand-new record), as putRecording
+		// reports put.Next.
+		if u.DayFull {
+			return kbdoc.Commit{}, DayFullError{Next: cur.Next}
 		}
 
 		m := buildUploadMeta(cur, exists, did, u, req, endedAt, now)
@@ -118,9 +128,10 @@ func (s *Service) PutRecording(ctx context.Context, req PutRecordingRequest) (*W
 // buildUploadMeta maps a cleaned upload onto the current meta, replacing the
 // fields the upload owns and carrying every other field forward.
 func buildUploadMeta(cur *Meta, exists bool, did kbdoc.DomainID, u materialalgo.Upload, req PutRecordingRequest, endedAt time.Time, now time.Time) *Meta {
-	m := cur
-	if !exists || m == nil {
-		m = &Meta{ID: RecordID(did)}
+	m := &Meta{ID: RecordID(did)}
+	if exists && cur != nil {
+		cp := *cur
+		m = &cp
 	}
 	m.ID = RecordID(did)
 	m.Revision = u.Revision
@@ -129,6 +140,13 @@ func buildUploadMeta(cur *Meta, exists bool, did kbdoc.DomainID, u materialalgo.
 	m.Duration = req.Duration
 	m.Language = u.Language
 	m.Device = u.Device
+	// The phone renamed it since the web did: the newer phone title wins and
+	// the stale web rename must stop masking it (#8877, legacy putRecording).
+	// Compare against the title carried by the stored record before replacing.
+	if m.Renamed != "" && u.Title != m.Title {
+		m.Renamed = ""
+		m.RenamedAt = time.Time{}
+	}
 	m.Title = u.Title
 	m.Bookmarks = mapBookmarks(u.Bookmarks)
 	m.Complete = req.Complete

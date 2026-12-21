@@ -8706,7 +8706,7 @@ struct Composer: View, Equatable {
                 ComposerShellHost(draft: draftState, selectionBox: selectionBox, writeDraft: { applyTypedDraft($0) },
                                   placeholder: showQueueHint ? String(localized: "Add a note (queued)")
                                       : (suggestion ?? (shellChat ? String(localized: "Ask \(model.assistantShownName)") : placeholder ?? String(localized: "Message Claude"))),
-                                  showsFieldHoldPrompt: !showQueueHint && suggestion == nil && (shellChat || placeholder == nil),
+                                  showsFieldHoldPrompt: !showQueueHint && suggestion == nil,
                                   focused: {
                                       #if os(iOS)
                                       $shellFocused

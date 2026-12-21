@@ -8,7 +8,7 @@ import { arrangeSessions, isDefaultView, refreshAgentSessions, removeSection, to
 import { stateCount, stateName } from "../../../lib/state-labels";
 import { useAgentRowStyle } from "../../../lib/agents-display";
 import { useAgentNaming } from "../../../lib/agent-naming";
-import { activityOf, backgroundWaiting, baseName, externalLink, sessionCanRename, sessionDisplayTab, sessionHasRenameTitle, sessionTitle, sessionTitleDetail, stateOf, tabLabel } from "../../../lib/format";
+import { activityOf, backgroundWaiting, baseName, externalLink, sessionCanRename, sessionDisplayTab, sessionHasRenameTitle, sessionTitle, sessionTitleDetail, stateOf, tabLabel, viewOf } from "../../../lib/format";
 import { useHerdrTabName } from "../../../lib/agents-display";
 import { useSidebarConversationTreeEnabled } from "../../../lib/sidebar-conversation-tree";
 import { firstAndCurrent } from "../../../lib/persona-nav";
@@ -637,6 +637,8 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
   // The mark draws the activity, which tells Unread, Just finished and Awaiting reply apart within `done`; an `error`
   // phase (a refused start, a usage limit, an interrupted session) has no activity of its own, so it draws the phase.
   const phase = stateOf(s);
+  // Usage-limit stops and needs-you rows keep the resting dot; other stopped errors stay visible without opening the chat.
+  const actionableError = phase === "error" && viewOf(s).reason?.kind !== "usage_limit";
   // Awaiting Reply (#5096): seen, but it asked you something you have not answered
   const awaiting = useStore((x) => awaitsReply(s, x.mutes));
   // Just finished (#9751): done before you looked, less than three hours ago
@@ -952,7 +954,7 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
         </>
       ) : chatRow ? (
         // a Persona chat's row shares the 20×20 leading slot with Main chat's 20px avatar so dot centers and titles align.
-        !combinedRoleAvatar && <span className="flex size-5 shrink-0 items-center justify-center">{result ? <UnseenResultMark /> : st === "working" || unseen || leadActive ? stateMark : <StatusMark state={phase === "error" ? "error" : st === "needs_you" ? "needs_you" : "idle"} />}</span>
+        !combinedRoleAvatar && <span className="flex size-5 shrink-0 items-center justify-center">{result ? <UnseenResultMark /> : st === "working" || unseen || leadActive ? stateMark : <StatusMark state={actionableError ? "error" : "idle"} />}</span>
       ) : (
         !combinedRoleAvatar && <span className="flex size-5 shrink-0 items-center justify-center">{showState || st === "working" || unseen || leadActive ? stateMark : <Icon name={icon} size={12} className="text-ink-3" />}</span>
       )}

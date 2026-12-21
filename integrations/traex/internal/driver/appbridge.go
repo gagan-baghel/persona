@@ -12,6 +12,8 @@ import (
 	"github.com/nwverse/persona/integrations/traex/internal/apprun"
 )
 
+var errDriverClosed = errors.New("driver: closed")
+
 // ensureApp returns the shared app-server, starting it once. A previously held
 // client whose child process has exited is reaped and replaced, so a crash or
 // exit of the app-server is self-healing on the next request. The caller's
@@ -19,6 +21,10 @@ import (
 func (d *Driver) ensureApp(ctx context.Context) (*apprun.Server, error) {
 	for {
 		d.appMu.Lock()
+		if d.appClosed {
+			d.appMu.Unlock()
+			return nil, errDriverClosed
+		}
 		if d.app != nil {
 			app := d.app
 			if !app.Exited() {
@@ -57,6 +63,11 @@ func (d *Driver) ensureApp(ctx context.Context) (*apprun.Server, error) {
 		}
 
 		d.appMu.Lock()
+		if d.appClosed {
+			d.appMu.Unlock()
+			_ = app.Close()
+			return nil, errDriverClosed
+		}
 		if d.app != nil {
 			// A concurrent start won (or another goroutine restarted after a
 			// crash); close the loser and return the winner.

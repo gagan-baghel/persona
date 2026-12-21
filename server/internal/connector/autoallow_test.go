@@ -3,6 +3,7 @@ package connector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -246,4 +247,155 @@ func TestAutoAllowTargetAndDelegation(t *testing.T) {
 	if !r.ActionTakesArg("ext_resolve", AutoAllowDelegateArg) || r.ActionTakesArg("ext_update", AutoAllowDelegateArg) || r.ActionTakesArg("nope_x", AutoAllowDelegateArg) {
 		t.Fatal("ActionTakesArg reads the schema wrong")
 	}
+}
+
+func TestAutoAllowSensitiveArgsNullAndNested(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args string
+		want bool
+	}{
+		{"null literal fails closed", `null`, true},
+		{"nested password object", `{"payload":{"password":"x"}}`, true},
+		{"nested card number", `{"details":{"card_number":"4111"}}`, true},
+		{"nested cvv inside array", `{"items":[{"cvv":"123"}]}`, true},
+		{"deeply nested api key", `{"meta":{"auth":{"api_key":"k"}}}`, true},
+		{"benign nested payload", `{"payload":{"title":"hello","items":[{"id":"1"}]}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := AutoAllowSensitiveArgs(json.RawMessage(tc.args)); got != tc.want {
+				t.Fatalf("AutoAllowSensitiveArgs(%s) = %v, want %v", tc.args, got, tc.want)
+			}
+		})
+	}
+
+	rule := mustAutoRule(t, AutoAllowConversation, "conv_1", "", "", AutoAllowWhileConversation)
+	r := autoRegistry(t, nil, nil, rule)
+	for _, args := range []string{`null`, `{"payload":{"password":"x"}}`, `{"items":[{"cvv":"123"}]}`} {
+		if got := outcome(ownerInConv("conv_1"), r, "ext_update", args, true); got != "ran after a card" {
+			t.Fatalf("conversation auto-allow let %s through: got %q, want ran after a card", args, got)
+		}
+	}
+}
+
+func TestAutoAllowTargetRejectsRepeatedAndSensitiveFields(t *testing.T) {
+	for _, args := range []string{
+		`{"account_id":"safe","account_id":"evil"}`,
+		`{"account_id":"safe","ACCOUNT_ID":"evil"}`,
+	} {
+		if f, v, ok := AutoAllowTarget(Manifest{}, "ext_update", json.RawMessage(args)); ok {
+			t.Fatalf("AutoAllowTarget accepted repeated key %s: %q=%q", args, f, v)
+		}
+	}
+	m := Manifest{WritePolicies: []WritePolicy{{Action: "ext_update", ResourceArg: "token"}}}
+	if f, v, ok := AutoAllowTarget(m, "ext_update", json.RawMessage(`{"token":"secret"}`)); ok {
+		t.Fatalf("AutoAllowTarget accepted sensitive ResourceArg token: %q=%q", f, v)
+	}
+}
+
+type describeSpyConn struct {
+	*fake
+	describeCalls int
+	doCalls       int
+}
+
+func (c *describeSpyConn) Actions() []proto.Tool {
+	return []proto.Tool{
+		{Name: "ext_resolve", InputSchema: json.RawMessage(`{"type":"object","properties":{"account_id":{"type":"string"},"always_allow":{}}}`)},
+	}
+}
+
+func (c *describeSpyConn) Describe(_ context.Context, name string, args json.RawMessage) (Action, string, error) {
+	c.describeCalls++
+	return Action{Name: name}, name + " " + string(args), nil
+}
+
+func (c *describeSpyConn) Do(_ context.Context, _ string, _ json.RawMessage) (string, error) {
+	c.doCalls++
+	return "done", nil
+}
+
+func TestApplyDelegatedAlwaysAllowHardening(t *testing.T) {
+	always, ok := DelegatedAlwaysAllow(AutoAllowConversation, AutoAllowWhileConversation)
+	if !ok {
+		t.Fatal("DelegatedAlwaysAllow failed")
+	}
+
+	t.Run("nil registry fails closed without panic", func(t *testing.T) {
+		var nilReg *Registry
+		if _, err := nilReg.ApplyDelegatedAlwaysAllow(context.Background(), "ext", "ext_resolve", json.RawMessage(`{"account_id":"a"}`), always); !errors.Is(err, ErrPrecheckFailed) {
+			t.Fatalf("nil registry err = %v, want ErrPrecheckFailed", err)
+		}
+	})
+
+	newSpy := func(t *testing.T, status Status, hand []Rule) (*Registry, *describeSpyConn) {
+		t.Helper()
+		spy := &describeSpyConn{fake: &fake{id: "ext", status: status}}
+		r := NewRegistry(hand)
+		if err := r.Add(spy); err != nil {
+			t.Fatal(err)
+		}
+		return r, spy
+	}
+
+	for _, tc := range []struct {
+		name string
+		args string
+	}{
+		{"duplicate key", `{"account_id":"safe","account_id":"evil"}`},
+		{"case-variant duplicate key", `{"account_id":"safe","Account_ID":"evil"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, spy := newSpy(t, Status{State: StateOK}, nil)
+			if _, err := r.ApplyDelegatedAlwaysAllow(context.Background(), "ext", "ext_resolve", json.RawMessage(tc.args), always); !errors.Is(err, ErrPrecheckFailed) {
+				t.Fatalf("err = %v, want ErrPrecheckFailed", err)
+			}
+			if spy.describeCalls != 0 || spy.doCalls != 0 {
+				t.Fatalf("Describe/Do ran on duplicate-key payload: describe=%d do=%d", spy.describeCalls, spy.doCalls)
+			}
+		})
+	}
+
+	t.Run("disabled connector does not run Describe", func(t *testing.T) {
+		r, spy := newSpy(t, Status{State: StateOK}, nil)
+		if err := r.SetEnabled("ext", false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.ApplyDelegatedAlwaysAllow(context.Background(), "ext", "ext_resolve", json.RawMessage(`{"account_id":"a"}`), always); !errors.Is(err, ErrPrecheckFailed) {
+			t.Fatalf("err = %v, want ErrPrecheckFailed", err)
+		}
+		if spy.describeCalls != 0 || spy.doCalls != 0 {
+			t.Fatalf("Describe/Do ran on disabled connector: describe=%d do=%d", spy.describeCalls, spy.doCalls)
+		}
+	})
+
+	t.Run("not signed in connector does not run Describe", func(t *testing.T) {
+		r, spy := newSpy(t, Status{State: StateNotSignedIn}, nil)
+		if _, err := r.ApplyDelegatedAlwaysAllow(context.Background(), "ext", "ext_resolve", json.RawMessage(`{"account_id":"a"}`), always); !errors.Is(err, ErrPrecheckFailed) {
+			t.Fatalf("err = %v, want ErrPrecheckFailed", err)
+		}
+		if spy.describeCalls != 0 || spy.doCalls != 0 {
+			t.Fatalf("Describe/Do ran on non-OK connector: describe=%d do=%d", spy.describeCalls, spy.doCalls)
+		}
+	})
+
+	t.Run("gate-denied action does not run Describe", func(t *testing.T) {
+		r, spy := newSpy(t, Status{State: StateOK}, []Rule{{Connector: "ext", Action: "ext_resolve", Decision: Deny}})
+		if _, err := r.ApplyDelegatedAlwaysAllow(context.Background(), "ext", "ext_resolve", json.RawMessage(`{"account_id":"a"}`), always); !errors.Is(err, ErrPrecheckFailed) {
+			t.Fatalf("err = %v, want ErrPrecheckFailed", err)
+		}
+		if spy.describeCalls != 0 || spy.doCalls != 0 {
+			t.Fatalf("Describe/Do ran on gate-denied action: describe=%d do=%d", spy.describeCalls, spy.doCalls)
+		}
+	})
+
+	t.Run("unknown action does not run Describe", func(t *testing.T) {
+		r, spy := newSpy(t, Status{State: StateOK}, nil)
+		if _, err := r.ApplyDelegatedAlwaysAllow(context.Background(), "ext", "ext_missing", json.RawMessage(`{"account_id":"a"}`), always); !errors.Is(err, ErrPrecheckFailed) {
+			t.Fatalf("err = %v, want ErrPrecheckFailed", err)
+		}
+		if spy.describeCalls != 0 || spy.doCalls != 0 {
+			t.Fatalf("Describe/Do ran on unknown action: describe=%d do=%d", spy.describeCalls, spy.doCalls)
+		}
+	})
 }

@@ -3,3 +3,4 @@ src_files    822
 test_files   1358
 src_lines    206485
 test_lines   395825
+testkit_lines 10212

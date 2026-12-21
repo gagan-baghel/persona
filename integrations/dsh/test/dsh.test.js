@@ -2547,3 +2547,101 @@ test('assistant session.start applies permission_mode preset, context, and memor
   )
   assert.equal(n.asked.length, 0, 'memory write inside memory_dir recorded on session.start must not ask')
 })
+
+test('send validates content and serializes assistant mode, memory_dir, and running state inside promptQueues', async (t) => {
+  const id = 'assistant-queue-guard'
+  const session = { id }
+  const agents = { get: (sid) => (sid === id ? { session } : undefined) }
+  let failNextPreset = false
+  const permissionPresets = {
+    set(_target, _name) {
+      if (failNextPreset) {
+        failNextPreset = false
+        throw new Error('preset switch failed')
+      }
+    },
+  }
+  const { n, ctl, ev, rt } = await setup(t, { assistant: true, liveClient: true, agents, permissionPresets })
+  ctl.add(id, { cwd: '/home/u/.persona/assistant' })
+  let holdFirstPrompt = false
+  let enteredFirstPrompt
+  const firstEntered = new Promise((resolve) => { enteredFirstPrompt = resolve })
+  let releaseFirstPrompt
+  const firstRelease = new Promise((resolve) => { releaseFirstPrompt = resolve })
+  const origPrompt = ctl.prompt.bind(ctl)
+  ctl.prompt = async (request) => {
+    if (holdFirstPrompt && request.requestId === 'plan-first') {
+      enteredFirstPrompt()
+      await firstRelease
+    }
+    return origPrompt(request)
+  }
+  rt.start()
+  await n.ready
+  n.resolve = () => ({ allow: true })
+
+  const emitWriteCall = (seq, callId, filePath) => {
+    ev.emit('session/event', { id }, {
+      type: 'assistant/message',
+      seq,
+      data: {
+        message: {
+          content: [{ type: 'tool-call', id: callId, name: 'write', arguments: JSON.stringify({ file_path: filePath }) }],
+        },
+      },
+    })
+  }
+  const askWrite = (callId) =>
+    ev.waterfall('approval/request', { agent: { session: { id } }, toolName: 'write', callId }, () => 'web-gui')
+
+  // 1. Establish plan mode, then verify a rejected empty send cannot overwrite mode to default.
+  await n.peer.call('session.send', {
+    session_id: id, assistant: true, mode: 'plan', memory_dir: '/m/memory', text: 'stay in plan',
+  })
+  await assert.rejects(
+    n.peer.call('session.send', { session_id: id, assistant: true, mode: 'default', text: '   ' }),
+    { code: 'bad_request' },
+  )
+  emitWriteCall(1, 'w-empty-reject', '/m/memory/after-empty.md')
+  assert.equal(await askWrite('w-empty-reject'), 'allowed-once')
+  assert.equal(n.asked.length, 1, 'rejected empty send must not overwrite plan mode to default')
+
+  // 2. A failed applyPreset must not leave assistant mode upgraded to default.
+  failNextPreset = true
+  await assert.rejects(
+    n.peer.call('session.send', { session_id: id, assistant: true, mode: 'default', text: 'try default' }),
+    /preset switch failed/,
+  )
+  emitWriteCall(2, 'w-preset-fail', '/m/memory/after-preset-fail.md')
+  assert.equal(await askWrite('w-preset-fail'), 'allowed-once')
+  assert.equal(n.asked.length, 2, 'failed applyPreset must keep plan mode intact')
+
+  // 3. A queued default send behind an in-flight plan admission must neither bypass plan mode early nor use stale running=false.
+  holdFirstPrompt = true
+  const firstSend = n.peer.call('session.send', {
+    session_id: id, assistant: true, mode: 'plan', memory_dir: '/m/memory', text: 'plan turn', client_msg_id: 'plan-first',
+  })
+  await firstEntered
+  const secondSend = n.peer.call('session.send', {
+    session_id: id, assistant: true, mode: 'default', memory_dir: '/m/memory', text: 'default turn', client_msg_id: 'default-second',
+  })
+  // Give the RPC handler a tick to enter send() and enqueue behind firstSend while running is still false.
+  await new Promise((resolve) => setTimeout(resolve, 20))
+
+  // While plan-first is still active and turn/start fires, memory writes must still require approval.
+  ev.emit('session/event', { id }, { type: 'turn/start', seq: 3, data: { turn: 1 } })
+  emitWriteCall(4, 'w-during-plan', '/m/memory/during-plan.md')
+  assert.equal(await askWrite('w-during-plan'), 'allowed-once')
+  assert.equal(n.asked.length, 3, 'queued default send must not unlock memoryWrite while earlier plan send is still admitting')
+
+  releaseFirstPrompt()
+  await Promise.all([firstSend, secondSend])
+
+  const secondPrompt = ctl.prompts.find((p) => p.requestId === 'default-second')
+  assert.equal(secondPrompt?.mode, 'steer', 'queued send must re-check running state when its turn in promptQueues executes')
+
+  // Once default-second is admitted, memory writes inside memory_dir are auto-approved.
+  emitWriteCall(5, 'w-after-default', '/m/memory/after-default.md')
+  assert.equal(await askWrite('w-after-default'), 'allowed-once')
+  assert.equal(n.asked.length, 3, 'admitted default send should now allow memoryWrite without asking')
+})

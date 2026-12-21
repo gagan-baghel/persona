@@ -1117,6 +1117,7 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 		ps.h.extTokens.revoke(id, why)
 		ps.h.revokeTranscriptionBridge(id)
 		ps.h.revokeAudioBridge(id)
+		ps.h.revokeSessionBridge(id)
 	}
 	ps.forgetEgress(id) // the same for its proxy credential (extension_sandbox.go)
 	if ps.h != nil {
@@ -1136,6 +1137,7 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 		ps.h.extTokens.revoke(id, why)
 		ps.h.revokeTranscriptionBridge(id)
 		ps.h.revokeAudioBridge(id)
+		ps.h.revokeSessionBridge(id)
 	}
 	if restore != nil {
 		// The restore runs before the old program is constructed or started;
@@ -1208,6 +1210,8 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 			ps.h.bindTranscriptionBridge(id, &spec)
 			// Wave C2b: the same per-run grant pattern for the in-place audio range binary stream.
 			ps.h.bindAudioBridge(id, &spec)
+			// Wave C4a-1: meeting-session commands and reads reach the one resident Core book.
+			ps.h.bindSessionBridge(id, &spec)
 		}
 		if ps.h != nil {
 			name := func(l i18n.Lang) string { return p.L10n.Name(l, p.Full.Name) }

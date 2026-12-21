@@ -1549,4 +1549,23 @@ test('fork preserves persisted explicit session models across companion restarts
     await until('fallback prompt reached', () => calls().some((call) => call.method === 'session/prompt' && call.params?.sessionId === branch))
     assert.equal(readFileSync(join(config, 'brain', branch, '.persona-model'), 'utf8').trim(), '')
   })
+
+  await t.test('cold fork with empty catalog still inherits transcript model ID without persisting .persona-model (#36645)', async (t) => {
+    const withXHighId = records.map((step) =>
+      step.type === 'PLANNER_RESPONSE' ? { ...step, model: 'gemini-future-xhigh' } : step)
+    const { node, config, fork, calls } = await fixture(t, {
+      models: [],
+      resumeDefaults: { model: 'gemini-future-low', mode: 'default' },
+      sourceRecords: withXHighId,
+    })
+
+    const result = await fork()
+    assert.equal(result.session.model, 'gemini-future-xhigh')
+    assert.equal(existsSync(join(config, 'brain', branch, '.persona-model')), false)
+
+    await node.peer.call('session.send', { session_id: branched, text: 'Continue cold fork model' })
+    await until('prompt reached', () => calls().some((call) => call.method === 'session/prompt' && call.params?.sessionId === branch))
+    const setModels = calls().filter((call) => call.method === 'session/set_model' && call.params?.sessionId === branch).map((call) => call.params.modelId)
+    assert.deepEqual(setModels, ['gemini-future-xhigh'])
+  })
 })

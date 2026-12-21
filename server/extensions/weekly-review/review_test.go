@@ -410,3 +410,35 @@ func TestExtensionViews(test *testing.T) {
 		test.Fatal("prepare should open the current week")
 	}
 }
+
+func TestPreviewSettingsPreservesCurrentOmittedFields(test *testing.T) {
+	fixture := testService(test, friday)
+	initialBody := `{"enabled":false,"weekday":4,"time":"14:30","sources":{"chats":false,"knowledge":false},"call":"notify"}`
+	var initial reviewSettings
+	must(test, json.Unmarshal(fixture.send(test, "PUT", settingsPath, initialBody, 200, "full"), &initial))
+
+	partialBody := `{"enabled":true,"weekday":5,"time":"10:00","sources":{"todos":false}}`
+	var preview struct {
+		Before reviewSettings `json:"before"`
+		After  reviewSettings `json:"after"`
+	}
+	must(test, json.Unmarshal(fixture.send(test, "POST", settingsPath+"/preview", partialBody, 200, "full"), &preview))
+	if preview.Before != initial {
+		test.Fatalf("preview.Before = %+v, want %+v", preview.Before, initial)
+	}
+
+	var saved reviewSettings
+	must(test, json.Unmarshal(fixture.send(test, "PUT", settingsPath, partialBody, 200, "full"), &saved))
+	if preview.After != saved {
+		test.Fatalf("preview.After = %+v, does not match PUT result %+v", preview.After, saved)
+	}
+
+	var resetPreview struct {
+		Before reviewSettings `json:"before"`
+		After  reviewSettings `json:"after"`
+	}
+	must(test, json.Unmarshal(fixture.send(test, "POST", settingsPath+"/preview", `null`, 200, "full"), &resetPreview))
+	if resetPreview.After != defaultSettings() {
+		test.Fatalf("null preview.After = %+v, want defaults %+v", resetPreview.After, defaultSettings())
+	}
+}

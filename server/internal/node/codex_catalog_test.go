@@ -1,8 +1,9 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"log"
 	"net/http"
@@ -20,28 +21,6 @@ import (
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// catalogEntry is a Codex model entry with every field Codex requires (codexCatalogFields), and a few it reads.
-func catalogEntry(slug, visibility string, levels ...string) map[string]any {
-	ls := []map[string]any{}
-	for _, l := range levels {
-		ls = append(ls, map[string]any{"effort": l, "description": l})
-	}
-	return map[string]any{"slug": slug, "display_name": slug, "description": "From example-gateway", "visibility": visibility,
-		"supported_reasoning_levels": ls, "shell_type": "shell_command", "supported_in_api": true, "priority": 1,
-		"support_verbosity": false, "truncation_policy": map[string]any{"mode": "tokens", "limit": 10000},
-		"experimental_supported_tools": []string{}, "context_window": 1000000}
-}
-
-func catalogJSON(entries ...map[string]any) string {
-	b, _ := json.Marshal(map[string]any{"models": entries})
-	return string(b)
-}
-
-// codexCatalogBody is a Codex model catalog as a gateway serves it: a listed model with levels, one that takes none,
-// and a hidden one.
-var codexCatalogBody = catalogJSON(catalogEntry("example-big", "list", "low", "high"), catalogEntry("example-plain", "list"),
-	catalogEntry("example-hidden", "hide", "low"))
 
 // openAIModelsBody is OpenAI's model list, which Codex cannot read as a catalog.
 const openAIModelsBody = `{"object":"list","data":[{"id":"example-big","object":"model"}]}`

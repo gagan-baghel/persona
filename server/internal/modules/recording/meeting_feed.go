@@ -182,6 +182,9 @@ func (s *Recordings) attendRun(id string) {
 // attendLook looks at recording id once: feeds what is due when it can, notes the problem when it cannot; when to look
 // again (zero: when it next changes).
 func (s *Recordings) attendLook(ctx context.Context, id string) time.Time {
+	if canon, ok := recordingwire.RecordingID(id); ok {
+		id = canon
+	}
 	now := s.attendNow()
 	if s.hello(ctx).Assistant.Standby { // a mesh member's: the center's knowledge base is the group's
 		return now.Add(feedRetry)

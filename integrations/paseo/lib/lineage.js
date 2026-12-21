@@ -127,7 +127,7 @@ export function createLineage({ dirs = () => [], home = homedir(), env = process
     let h = path && head(path, id)
     const created = Date.parse(createdAt)
     if (!h?.parent || !Number.isFinite(created) || !(h.startedAt >= created - BEGAN_SLACK)) {
-      if (h) { // read, and no fork of its agent's own: it stays so (an agent's every change asks again)
+      if (h && (!h.parent || !Number.isFinite(h.startedAt))) { // read, and never a fork for any createdAt
         if (plain.size > 4000) plain.clear()
         plain.add(id)
       }

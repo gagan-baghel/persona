@@ -133,13 +133,18 @@ internal fun AgentHandoffCard(handoff: AgentHandoff, host: AssistantTaskHost, mo
     }
     val agent = !handoff.machineId.isNullOrBlank() && !handoff.sessionId.isNullOrBlank()
     val closed = todo?.doneAt != null
+    val rolePipeline = todo?.rolePipeline?.takeIf { host.collaborationRolesEnabled }
     val interactive = agent || handoff.todoId != null
     val open: (() -> Unit)? = if (!interactive) null else {
         {
-            val mid = handoff.machineId
-            val sid = handoff.sessionId
-            if (!mid.isNullOrBlank() && !sid.isNullOrBlank()) host.onOpen(SessionKey(mid, sid))
-            else handoff.todoId?.let { host.sheet.value = TaskSheet.Task(it) }
+            if (rolePipeline != null && todo != null) {
+                openTask(host, todo)
+            } else {
+                val mid = handoff.machineId
+                val sid = handoff.sessionId
+                if (!mid.isNullOrBlank() && !sid.isNullOrBlank()) host.onOpen(SessionKey(mid, sid))
+                else handoff.todoId?.let { host.sheet.value = TaskSheet.Task(it) }
+            }
         }
     }
     val title = session?.title?.trim()?.takeIf { it.isNotEmpty() }
@@ -159,6 +164,9 @@ internal fun AgentHandoffCard(handoff: AgentHandoff, host: AssistantTaskHost, mo
                 }
                 if (host.collaborationRolesEnabled) HandoffBindingLine(handoff, session)
                 HandoffMeta(handoff, session, agent, closed)
+                if (rolePipeline != null) {
+                    PipelineLaunchReceipt(rolePipeline)
+                }
             }
             if (interactive) JIcon(PersonaIcons.open, decorative = true, size = Tokens.Size.iconXS, tint = palette.ink2)
         }

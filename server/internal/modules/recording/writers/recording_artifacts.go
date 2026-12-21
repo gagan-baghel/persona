@@ -375,6 +375,8 @@ func (e *engine) ArtifactsForRoom(rawID string) []recordingwire.RoomArtifact {
 }
 
 // ArtifactForwarded records that version of artifact n was delivered to recording rawID's meeting room.
+// The files write lock is held across the read-modify-write so a concurrent KBDoc.UpdateBook commit cannot
+// be overwritten, and the gone-recording check runs under it before writing the book.
 func (e *engine) ArtifactForwarded(rawID string, n, version int) error {
 	id, ok := RecordingID(rawID)
 	if !ok {
@@ -383,6 +385,9 @@ func (e *engine) ArtifactForwarded(rawID string, n, version int) error {
 	st := e.Store
 	st.recMu.Lock()
 	defer st.recMu.Unlock()
+	if gone := st.tombstoned(id); gone {
+		return ErrRecordingDeleted
+	}
 	r, ok := st.Recording(id)
 	if !ok {
 		return ErrNotFound
@@ -390,7 +395,13 @@ func (e *engine) ArtifactForwarded(rawID string, n, version int) error {
 	if st.ReadOnly() {
 		return ErrReadOnly
 	}
-	b, err := st.readArtifacts(id)
+	zone := st.Zone()
+	st.recFilesMu.Lock()
+	defer st.recFilesMu.Unlock()
+	if !st.photosHereLocked(id) {
+		return ErrNotFound
+	}
+	b, err := st.readArtifactsBookLocked(id)
 	if err != nil {
 		return err
 	}
@@ -411,9 +422,6 @@ func (e *engine) ArtifactForwarded(rawID string, n, version int) error {
 		a.RoomNotBefore = time.Time{}
 		a.LastRoomQueuedAt = time.Now().UTC()
 	}
-	zone := st.Zone()
-	st.recFilesMu.Lock()
-	defer st.recFilesMu.Unlock()
 	return st.putArtifactsLocked(id, &b, r.StartedAt, zone)
 }
 

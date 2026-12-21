@@ -346,3 +346,29 @@ func TestPermanentRPCError(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskResultModelRefusalPreservesUncertainty(t *testing.T) {
+	for _, tc := range []struct {
+		name, receipt                string
+		tried, doubted, queued, want bool
+	}{
+		{"confirmed refusal", "none", false, false, false, true},
+		{"previous attempt", "none", true, false, false, false},
+		{"previous doubt", "none", false, true, false, false},
+		{"logical input queue", "none", false, false, true, false},
+		{"missing receipt", "", false, false, false, false},
+		{"unknown receipt", "unknown", false, false, false, false},
+		{"positive receipt", "yes", false, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := &rpc.Error{Code: proto.CodeOrchestratorOverrideUnsupported, Message: "model mismatch"}
+			if tc.receipt != "" {
+				err.Data, _ = json.Marshal(map[string]string{"delivered": tc.receipt})
+			}
+			notTaken := SendNotTaken(err, classifyRelayTestError(err), err.Code, assistantwire.CodeMachineOffline)
+			if got := ReviewRefusalRetryable(err.Code, tc.tried, tc.doubted, tc.queued, notTaken); got != tc.want {
+				t.Fatalf("retryable = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

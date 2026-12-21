@@ -562,15 +562,24 @@ type taskFollowers map[[2]string]bool
 
 func (s *Service) taskFollowers() taskFollowers {
 	var agents [][2]string
-	s.todos.mu.RLock()
-	for _, t := range s.todos.todos {
+	add := func(t *Todo) {
 		if !openSupervisedTask(t) {
-			continue
+			return
 		}
 		for _, a := range t.Agents {
 			if a.active() {
 				agents = append(agents, [2]string{a.MachineID, a.SessionID})
 			}
+		}
+	}
+	s.todos.mu.RLock()
+	if curGen := s.todos.gen.Load(); curGen != 0 {
+		for _, id := range s.todos.indexCache.SnapshotLocked(curGen, s.buildTodoIndexSnapshotLocked).OpenOrFailedIDs() {
+			add(s.todos.todos[id])
+		}
+	} else {
+		for _, t := range s.todos.todos {
+			add(t)
 		}
 	}
 	s.todos.mu.RUnlock()

@@ -166,11 +166,11 @@ func TestOwnerConfirmedRowStartsAtItsRequestedModeOnTheSameTarget(t *testing.T) 
 	}
 	r := assistantwire.ResolvedLaunchWire{LegacyLauncher: "cc-wrap", LegacyMode: mode}
 	wrapper := models.StartAgent{Agent: "claude", Source: "zshrc"} // no Snapshot: what the launcher runs is unproven
-	if err := permconfirm.ValidateTaskPermissionStart(kept, false, mode, "mac", proto.EngineHerdr, "/Users/me", "", r, wrapper); err != nil {
+	if err := permconfirm.ValidateTaskPermissionStart(kept, false, mode, "", "mac", proto.EngineHerdr, "/Users/me", "", r, wrapper); err != nil {
 		t.Fatalf("the start refused the owner's confirmation: %v", err)
 	}
 	moved := assistantwire.ResolvedLaunchWire{LegacyLauncher: "other-wrap", LegacyMode: mode}
-	if err := permconfirm.ValidateTaskPermissionStart(kept, false, mode, "mac", proto.EngineHerdr, "/Users/me", "", moved, wrapper); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
+	if err := permconfirm.ValidateTaskPermissionStart(kept, false, mode, "", "mac", proto.EngineHerdr, "/Users/me", "", moved, wrapper); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
 		t.Fatalf("a changed target started on the owner's confirmation: %v", err)
 	}
 	capped := assistantwire.ResolvedLaunchWire{LegacyLauncher: "cc-wrap", LegacyMode: mode, Capability: "workspace"}
@@ -179,7 +179,7 @@ func TestOwnerConfirmedRowStartsAtItsRequestedModeOnTheSameTarget(t *testing.T) 
 	}
 	plain := unverifiedRow()
 	plain.Effective, plain.AllowedModes = mode, []string{mode}
-	if err := permconfirm.ValidateTaskPermissionStart(&plain, false, mode, "mac", proto.EngineHerdr, "/Users/me", "", r, wrapper); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
+	if err := permconfirm.ValidateTaskPermissionStart(&plain, false, mode, "", "mac", proto.EngineHerdr, "/Users/me", "", r, wrapper); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
 		t.Fatalf("an unverified row without the owner's confirmation started: %v", err)
 	}
 }

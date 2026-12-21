@@ -206,6 +206,12 @@ func (d *Driver) handleStart(ctx context.Context, _ string, raw json.RawMessage)
 func (d *Driver) resolveState(sid string) *sessionState {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	return d.resolveStateLocked(sid)
+}
+
+// resolveStateLocked finds a live sessionState by node alias or canonical
+// app-server thread id. Callers must hold d.mu.
+func (d *Driver) resolveStateLocked(sid string) *sessionState {
 	if st := d.sessions[sid]; st != nil {
 		return st
 	}
@@ -310,7 +316,7 @@ func (d *Driver) startTurn(ctx context.Context, sid, threadID string, opts turnO
 	turnID := res.Turn.ID
 	d.turns.register(turnID)
 	d.mu.Lock()
-	if st := d.sessions[sid]; st != nil {
+	if st := d.resolveStateLocked(sid); st != nil {
 		st.turnID = turnID
 		if opts.Model != "" {
 			st.Model = opts.Model
@@ -369,16 +375,26 @@ func (d *Driver) handleClose(ctx context.Context, _ string, raw json.RawMessage)
 	if err := decodeParams(raw, &p); err != nil {
 		return nil, runtimesdk.NewRPCError(runtimesdk.ErrCodeInvalidParams, err.Error(), nil)
 	}
-	st := d.resolveState(p.SessionID)
 	d.mu.Lock()
+	st := d.resolveStateLocked(p.SessionID)
+	var stID, threadID string
+	if st != nil {
+		stID = st.ID
+		threadID = st.AppThread
+		if stID != "" {
+			delete(d.sessions, stID)
+		}
+	}
 	delete(d.sessions, p.SessionID)
 	d.mu.Unlock()
 	d.watchMu.Lock()
 	delete(d.watches, p.SessionID)
+	if stID != "" {
+		delete(d.watches, stID)
+	}
 	d.watchMu.Unlock()
-	if st != nil {
-		threadID := st.AppThread
-		if app := d.currentApp(); app != nil && threadID != "" {
+	if threadID != "" {
+		if app := d.currentApp(); app != nil {
 			_ = app.Client().Notify(appserver.MethodThreadClose, map[string]any{"threadId": threadID})
 		}
 	}

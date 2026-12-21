@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"runtime/debug"
 	"slices"
@@ -413,6 +414,38 @@ func TestFingerprintFoldsIDsDurationsAndRoutes(t *testing.T) {
 	}
 }
 
+// A request log line's id and duration leave the message for the tags, so two times of one problem read the same to a
+// backend that groups by the message (Luxray); the rest of the line, and any other line, stays as it was.
+func TestLineTagsWhatVaries(t *testing.T) {
+	b := Build{Source: "hub", Release: "r1"}
+	one := b.Line(`[slot b] 2026/12/21 09:06:41 [e66e2838] POST /api/v1/telemetry/envelope -> 502 (10.004s) client="web/1" trace_id=0af7`)
+	two := b.Line(`[slot b] 2026/12/21 09:06:53 [574641c9] POST /api/v1/telemetry/envelope -> 502 (10.002s) client="web/1" trace_id=0af7`)
+	if one.Message != `POST /api/v1/telemetry/envelope -> 502 client="web/1" trace_id=0af7` || one.Message != two.Message {
+		t.Fatalf("messages:\n%q\n%q", one.Message, two.Message)
+	}
+	if one.Tags["request_id"] != "e66e2838" || one.Tags["duration"] != "10.004s" || two.Tags["request_id"] != "574641c9" || len(one.Tags) != 2 {
+		t.Fatalf("tags: %v %v", one.Tags, two.Tags)
+	}
+	if Fingerprint(&one) != Fingerprint(&two) {
+		t.Fatal("one problem, two fingerprints")
+	}
+	for _, tc := range []struct {
+		line, message string
+		tags          map[string]string
+	}{
+		// a duration in parentheses varies in any line; a component's prefix stays
+		{"assistant: 2026/12/21 04:01:08 todo list cache lookup took (3s)", "assistant: todo list cache lookup took", map[string]string{"duration": "3s"}},
+		{"2026/12/21 04:07:12 rpc call method=launchers.models result=deadline took=3s via=local", "rpc call method=launchers.models result=deadline took=3s via=local", nil},
+		// a bracket that is no request id stays
+		{"[slot a] 2026/12/21 04:07:12 [not-an-id] GET /x -> 500", "[not-an-id] GET /x -> 500", nil},
+	} {
+		r := b.Line(tc.line)
+		if r.Message != tc.message || !maps.Equal(r.Tags, tc.tags) {
+			t.Errorf("%q: %q %v, want %q %v", tc.line, r.Message, r.Tags, tc.message, tc.tags)
+		}
+	}
+}
+
 func TestFingerprintAndGate(t *testing.T) {
 	a := wire.ErrorReport{Source: "hub", Kind: "log", Message: "2026/11/06 09:00:00 dial timeout after 31s (conn 7)"}
 	b := wire.ErrorReport{Source: "hub", Kind: "log", Message: "2026/11/06 09:05:00 dial timeout after 2s (conn 12)"}
@@ -704,16 +737,16 @@ func TestTee(t *testing.T) {
 		Sink: func(r wire.ErrorReport) { mu.Lock(); got = append(got, r); mu.Unlock() }}
 	_, _ = tee.Write([]byte("2026/11/06 09:00:00 inbox: round failed: x\n"))
 	on = true
-	_, _ = tee.Write([]byte("2026/11/06 09:00:00 all good\n2026/11/06 09:00:01 [abc] GET /api/v1/x -> 502 (3ms)\n"))
+	_, _ = tee.Write([]byte("2026/11/06 09:00:00 all good\n2026/11/06 09:00:01 [17387d82] GET /api/v1/x -> 502 (3ms)\n"))
 	_, _ = tee.Write([]byte("2026/11/06 09:00:02 mail: sync error: "))
 	_, _ = tee.Write([]byte("refused\n"))
 	_, _ = tee.Write([]byte(Reported + " handler GET /x: panic\nstack error\n"))
 	if !strings.Contains(buf.String(), "all good") || !strings.Contains(buf.String(), "round failed") {
 		t.Fatal("every line goes on")
 	}
-	if len(got) != 2 || got[0].Message != "[abc] GET /api/v1/x -> 502 (3ms)" || got[1].Message != "mail: sync error: refused" ||
-		got[0].Kind != "log" || got[0].Release != "v1" {
-		t.Fatalf("only error lines while on, whole, without the time; a reported write skipped: %+v", got)
+	if len(got) != 2 || got[0].Message != "GET /api/v1/x -> 502" || got[1].Message != "mail: sync error: refused" ||
+		got[0].Tags["request_id"] != "17387d82" || got[0].Tags["duration"] != "3ms" || got[0].Kind != "log" || got[0].Release != "v1" {
+		t.Fatalf("only error lines while on, without the time, the request's id and duration in tags; a reported write skipped: %+v", got)
 	}
 }
 

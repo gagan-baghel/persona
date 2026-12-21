@@ -270,6 +270,14 @@ func TestListOfASessionOutsideGitIsEmpty(t *testing.T) {
 	if w := list(); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"checkpoints":[]}` {
 		t.Fatalf("outside Git = %d %s, want 200 and an empty list", w.Code, w.Body)
 	}
+	n.fail[assistantwire.DeviceCheckpointList] = &rpc.Error{Code: proto.CodeNoFolder, Message: "folder is not there"}
+	if w := list(); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"checkpoints":[]}` {
+		t.Fatalf("folder gone = %d %s, want 200 and an empty list (#36558)", w.Code, w.Body)
+	}
+	n.fail[assistantwire.DeviceCheckpointList] = &rpc.Error{Code: proto.CodeCheckpointsUnreadable, Message: "could not read the checkpoints: for-each-ref failed"}
+	if w := list(); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"checkpoints_unreadable"`) {
+		t.Fatalf("Git could not read them = %d %s, want 409 checkpoints_unreadable (#36558)", w.Code, w.Body)
+	}
 	n.fail[assistantwire.DeviceCheckpointList] = errors.New("checkpoint.list timed out")
 	if w := list(); w.Code == http.StatusOK {
 		t.Fatalf("another failure answered 200: %s", w.Body)

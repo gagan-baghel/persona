@@ -86,12 +86,13 @@ type edge struct {
 	extEvents chan extEvent
 
 	// The update the active slot is the result of, until it confirms it.
-	confirmBuild      int64
-	restoreBuild      int64 // requested update selector, including wildcard zero
-	previousBuild     int64
-	rollback          *Msg // restored target until a matching slot serves it
-	preflightFailures int
-	confirmBy         *time.Timer
+	confirmBuild       int64
+	confirmHandoverGen int64
+	restoreBuild       int64 // requested update selector, including wildcard zero
+	previousBuild      int64
+	rollback           *Msg // restored target until a matching slot serves it
+	preflightFailures  int
+	confirmBy          *time.Timer
 
 	// Nothing serves: start retryBinary again at retry (the edge's loop only).
 	failures    int
@@ -416,6 +417,7 @@ func (e *edge) clearConfirm() {
 		e.confirmBy.Stop()
 		e.confirmBy = nil
 	}
+	e.confirmHandoverGen = 0
 }
 
 // switchTo preflights the standby before holding traffic and restores service on activation failure.
@@ -428,7 +430,7 @@ func (e *edge) switchTo(r switchReq) error {
 	}
 	e.o.Logf("hub edge: switching to %s (%s)", m.Binary, m.Kind)
 	r.progress("starting")
-	green, err := e.spawn(m.Binary, true)
+	green, err := e.spawnWithHandover(m.Binary, true, ChildHandoverEnv(m.HandoverGen, m.HandoverTakeBack))
 	if err != nil {
 		return fmt.Errorf("start %s: %w", m.Binary, err)
 	}
@@ -441,10 +443,11 @@ func (e *edge) switchTo(r switchReq) error {
 	if e.ctx.Err() != nil {
 		return errors.Join(e.ctx.Err(), e.kill(green))
 	}
-	if m.Idle || m.Kind == KindDeploy {
+	// Older deploy clients set Idle. The operation kind owns the policy.
+	if m.Idle && m.Kind != KindDeploy {
 		if err := e.checkIdle(old); err != nil {
 			if errors.Is(err, ErrBusy) {
-				e.o.Logf("hub edge: slot %s is busy; dropping standby slot %s", old.name, green.name)
+				e.o.Logf("hub edge: slot %s is busy; dropping standby slot %s: %v", old.name, green.name, err)
 			}
 			return errors.Join(err, e.kill(green))
 		}
@@ -469,7 +472,7 @@ func (e *edge) switchTo(r switchReq) error {
 			}
 			if ok {
 				back = cmp.Or(b, old.binary) // the binary at the restored path is the previous build
-				e.setRollback(back, old.helloMsg().Build)
+				e.setRollbackWithHandover(back, old.helloMsg().Build, m.HandoverGen)
 			}
 		}
 		if e.ctx.Err() != nil {
@@ -499,6 +502,7 @@ func (e *edge) switchTo(r switchReq) error {
 		e.previousBuild = old.helloMsg().Build
 		e.restoreBuild = m.Expect
 		e.confirmBuild = green.helloMsg().Build
+		e.confirmHandoverGen = m.HandoverGen
 		e.confirmBy = time.NewTimer(e.o.ConfirmWait)
 	}
 	r.progress("serving")
@@ -526,12 +530,25 @@ func (e *edge) unconfirmed() error {
 	}
 	e.o.Logf("hub edge: the update to build %d was not confirmed within %s: going back", build, e.o.ConfirmWait)
 	e.retry, e.retryBinary, e.failures = nil, "", 0
-	e.setRollback(binary, e.previousBuild)
+	gen := e.confirmHandoverGen
+	e.confirmHandoverGen = 0
+	e.setRollbackWithHandover(binary, e.previousBuild, gen)
 	return e.restart(binary)
 }
 
 func (e *edge) setRollback(binary string, build int64) {
-	e.rollback = &Msg{T: MsgSwitch, Binary: binary, Kind: KindRollback, Expect: build}
+	e.setRollbackWithHandover(binary, build, 0)
+}
+
+func (e *edge) setRollbackWithHandover(binary string, build, handoverGen int64) {
+	e.rollback = &Msg{
+		T:                MsgSwitch,
+		Binary:           binary,
+		Kind:             KindRollback,
+		Expect:           build,
+		HandoverGen:      handoverGen,
+		HandoverTakeBack: handoverGen > 0,
+	}
 	e.preflightFailures = 0
 }
 
@@ -788,7 +805,7 @@ func (e *edge) switchExternal(r switchReq) error {
 		}
 		return errors.Join(fmt.Errorf("standby slot %s failed self-check: %s", target, reason), e.kill(green))
 	}
-	if old := e.current(); old != nil && (r.m.Idle || r.m.Kind == KindDeploy) {
+	if old := e.current(); old != nil && r.m.Idle && r.m.Kind != KindDeploy {
 		if err := e.checkIdle(old); err != nil {
 			return err
 		}
@@ -918,6 +935,10 @@ func (e *edge) newExternalProc(req regReq) *proc {
 
 // spawn uses the name opposite the last serving slot so failed standbys cannot unlink its sockets.
 func (e *edge) spawn(binary string, standby bool) (*proc, error) {
+	return e.spawnWithHandover(binary, standby, "")
+}
+
+func (e *edge) spawnWithHandover(binary string, standby bool, handoverSpec string) (*proc, error) {
 	name := "a"
 	e.mu.Lock()
 	if e.served == "a" {
@@ -941,7 +962,7 @@ func (e *edge) spawn(binary string, standby bool) (*proc, error) {
 	if standby {
 		role = "standby"
 	}
-	env := procs.ChildEnv(append(os.Environ(), EnvSlot+"="+name, EnvRole+"="+role, EnvSockets+"="+socks))
+	env := procs.ChildEnv(WithChildHandoverEnv(append(os.Environ(), EnvSlot+"="+name, EnvRole+"="+role, EnvSockets+"="+socks), handoverSpec))
 	cmd := exec.Command(binary, e.o.Args...)
 	cmd.Env = env
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
@@ -1174,7 +1195,11 @@ func (e *edge) startServing(binary string) error {
 			return fmt.Errorf("%w: %w", errUpdateRecovery, err)
 		}
 	}
-	p, err := e.spawn(binary, target != nil)
+	handoverSpec := ""
+	if target != nil {
+		handoverSpec = ChildHandoverEnv(target.HandoverGen, target.HandoverTakeBack)
+	}
+	p, err := e.spawnWithHandover(binary, target != nil, handoverSpec)
 	if err != nil {
 		return err
 	}
@@ -1246,8 +1271,14 @@ func (e *edge) checkIdle(p *proc) error {
 				if m.Seq != seq {
 					continue
 				}
-				if !m.OK || !m.NativeIdle {
+				if !m.OK {
+					if m.Reason != "" {
+						return fmt.Errorf("%w: %s", ErrBusy, m.Reason)
+					}
 					return ErrBusy
+				}
+				if !m.NativeIdle {
+					return fmt.Errorf("%w: slot %s does not support native idle checks", ErrBusy, p.name)
 				}
 				return nil
 			case MsgConfirmed:

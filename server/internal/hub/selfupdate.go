@@ -172,17 +172,18 @@ type updater struct {
 	nowBy       upgradeRequester
 	confirmed   bool // no update to confirm, or this process confirmed it
 
-	developmentProgress *update.DevelopmentProgress // protected by mu, like the phase
-	developmentStarted  time.Time
-	upgradeStatus       *proto.HubUpgradeStatus // immutable snapshot, protected by mu
-	upgradeFor          *update.Published       // the selection the checks belong to
-	upgradeBridge       *string                 // nil for ordinary checks, empty for a bridge without a verified version
-	upgradeProblem      string                  // localized key for a declared check that could not run
-	clientConfirmation  *clientConfirmation
-	lastClientNotice    map[clientImpact]struct{}
-	controlledBoot      *update.Pending // set by boot before loading config or opening the database
-	cutoverShutdown     atomic.Pointer[update.Pending]
-	requestCutoverStop  context.CancelFunc
+	developmentProgress    *update.DevelopmentProgress // protected by mu, like the phase
+	developmentStarted     time.Time
+	upgradeStatus          *proto.HubUpgradeStatus // immutable snapshot, protected by mu
+	upgradeFor             *update.Published       // the selection the checks belong to
+	upgradeBridge          *string                 // nil for ordinary checks, empty for a bridge without a verified version
+	upgradeProblem         string                  // localized key for a declared check that could not run
+	clientConfirmation     *clientConfirmation
+	lastClientNotice       map[clientImpact]struct{}
+	controlledBoot         *update.Pending // set by boot before loading config or opening the database
+	cutoverShutdown        atomic.Pointer[update.Pending]
+	childHandoverConfirmed atomic.Bool
+	requestCutoverStop     context.CancelFunc
 
 	// refreshing is held by the one request reading latest.json for an install script (freshRelease); refreshTried
 	// is when one last did. releaseRead is when release was read: a read that worked (lastCheck is when the hub last
@@ -225,12 +226,17 @@ func newUpdater(h *Hub) *updater {
 	if h.slot != nil {
 		u.exec = u.slotExec
 		h.slot.SetIdle(u.canHandoverIdle)
-		h.slot.SetReleaseCheck(func() bool { return h.verifyIdleRoster(true) })
+		h.slot.SetReleaseCheck(func() error { return h.verifyIdleRoster(true) })
 		u.handover = func(ctx context.Context, target string, build int64) error {
-			if u.forceRequested() {
-				return h.slot.Switch(ctx, target, "", hubedge.KindUpdate, build)
-			}
-			return h.slot.SwitchIfIdle(ctx, target, "", hubedge.KindUpdate, build)
+			return hubedge.RunChildHandoverSwitch(ctx, h.slot, target, build, !u.forceRequested(), h.cfg != nil && h.cfg.Assistant.StartsBuiltin(),
+				func() bool { return h.bus.handover.IsHolding(busAssistant) },
+				func(cctx context.Context, method string, params, out any) error {
+					return h.callBusAsIs(cctx, busAssistant, method, params, out)
+				},
+				func() {
+					h.dropProbationConn(busAssistant, "handover abort fallback")
+					_ = h.bus.handover.Abort(busAssistant, 0)
+				}, h.logf)
 		}
 		u.edgeConfirmed = h.slot.Confirmed
 		u.edgeRefresh = h.slot.RefreshEdge
@@ -245,8 +251,11 @@ func (u *updater) forceRequested() bool {
 }
 
 // canHandoverIdle answers the edge's last-moment idle recheck before releasing this slot for an update.
-func (u *updater) canHandoverIdle() bool {
-	return u.forceRequested() || len(u.h.updateBusy()) == 0
+func (u *updater) canHandoverIdle() error {
+	if u.forceRequested() {
+		return nil
+	}
+	return updateprogram.BusyRefusal(u.h.updateBusy())
 }
 
 // slotExec is how a slot (the edge started it, hub_edge.go) runs the binary at path instead of exec'ing it: once it
@@ -256,6 +265,11 @@ func (u *updater) slotExec(path string) error {
 	if !u.h.slot.Serving() {
 		u.h.logf("update: starting again on %s", path)
 		os.Exit(hubedge.RespawnCode)
+	}
+	if !u.childHandoverConfirmed.Load() {
+		if gen, takeback, ok := hubedge.InheritedChildHandoverSpec(); ok && !takeback {
+			return u.h.slot.SwitchRollbackHandover(context.Background(), path, "", 0, gen)
+		}
 	}
 	return u.h.slot.Switch(context.Background(), path, "", hubedge.KindRollback, 0)
 }
@@ -641,23 +655,41 @@ func (u *updater) confirm(ctx context.Context, p update.Pending) {
 	u.set("confirming", "", "")
 	controlled := p.ControlledAttempt != ""
 	deadline := time.Now().Add(u.confirmIn)
+	childGen, childTakeBack, childHandover := hubedge.InheritedChildHandoverSpec()
+	childDeadline := time.Time{}
+	if childHandover && !childTakeBack && !controlled && u.h.slot != nil && u.h.cfg != nil && u.h.cfg.Assistant.StartsBuiltin() {
+		childDeadline = time.Now().Add(hubedge.DefaultChildHandoverConfirmWait)
+	}
+	childConfirmed := childDeadline.IsZero()
 	for ctx.Err() == nil {
-		var missing []string
-		var ready bool
-		if controlled {
-			ready = u.h.builtinManagerReady(p.ToVersion)
-		} else {
-			missing = u.offline(p.Online)
-			ready = len(missing) == 0
-		}
 		dbOK := u.h.store == nil
 		if !dbOK {
 			var x updateSettings
 			_, err := u.h.store.Setting(ctx, updateSettingsKey, &x)
 			dbOK = err == nil
 		}
+		if !childConfirmed && dbOK && u.h.busConnOf(busAssistant) != nil && !u.h.bus.handover.IsHolding(busAssistant) {
+			childConfirmed = true
+			u.childHandoverConfirmed.Store(true)
+			childDeadline = time.Time{}
+		}
+		var missing []string
+		var ready bool
+		if controlled {
+			ready = u.h.builtinManagerReady(p.ToVersion)
+		} else {
+			missing = u.offline(p.Online)
+			ready = len(missing) == 0 && childConfirmed
+		}
 		if dbOK && ready {
 			break
+		}
+		if !childConfirmed && !childDeadline.IsZero() && !time.Now().Before(childDeadline) {
+			why := fmt.Sprintf("child manager handover generation %d did not confirm within %s", childGen, hubedge.DefaultChildHandoverConfirmWait)
+			if err := u.rollback(p, why); err != nil {
+				u.settleFailedRollback(ctx, p, why, err)
+			}
+			return
 		}
 		if !deadline.IsZero() && !time.Now().Before(deadline) {
 			if controlled {

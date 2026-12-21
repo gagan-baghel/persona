@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/sdk/go/kbdoc"
+	sdktextfmt "github.com/nwverse/persona/sdk/go/textfmt"
 	"github.com/nwverse/persona/server/extensions/recording/materialalgo"
 )
 
@@ -105,7 +106,9 @@ func (s *Service) AppendDay(ctx context.Context, req AppendDayRequest) (*WriteOu
 				m.EndedAt = normalizeEnded(req.EndedAt)
 			}
 			if req.Title != nil {
-				m.Title = strings.Join(strings.Fields(*req.Title), " ")
+				// Legacy oneLine: fold whitespace and clip to 200 runes with
+				// the same ellipsis helper the upload title uses.
+				m.Title = sdktextfmt.Clip(strings.Join(strings.Fields(*req.Title), " "), materialalgo.MaxOneLineRunes)
 			}
 			if a.Bookmarks != nil {
 				bms := make([]Bookmark, len(*a.Bookmarks))

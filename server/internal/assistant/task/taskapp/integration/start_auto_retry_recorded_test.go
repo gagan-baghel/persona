@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -1333,6 +1334,7 @@ func TestAutoRetryLauncherScopePrecheckNotSentDoesNotIncrementRetryCount(t *test
 	var calls atomic.Int32
 	var cleared atomic.Bool
 	var scopeRestricted atomic.Bool
+	var svc *assistant.Service
 	st.onUpdate = func(store *autoRetryStore, _ string, _, _ string, tasks json.RawMessage) {
 		if calls.Load() == 0 {
 			return
@@ -1351,6 +1353,14 @@ func TestAutoRetryLauncherScopePrecheckNotSentDoesNotIncrementRetryCount(t *test
 			}); err != nil {
 				t.Errorf("PutSetting managed launchers: %v", err)
 			}
+			// Invalidate the managed-launcher cache through the existing model-config write path.
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/model-config/purposes/agent.new", strings.NewReader(`{"revision":0}`))
+			req.Header.Set(w.RoleHeader, "full")
+			rec := httptest.NewRecorder()
+			svc.ServeHTTP(rec, req)
+			if rec.Code == http.StatusInternalServerError {
+				t.Errorf("PUT model-config = %d %s", rec.Code, rec.Body.String())
+			}
 		}
 	}
 	h.onStart = func(_ *autoRetryHub, _ map[string]any) (string, error) {
@@ -1359,8 +1369,8 @@ func TestAutoRetryLauncherScopePrecheckNotSentDoesNotIncrementRetryCount(t *test
 		}
 		return "unexpected-second-call", nil
 	}
-	s := newAutoRetryService(t, h, st, []time.Duration{time.Millisecond, 2 * time.Millisecond})
-	_, todo := createAndWaitAutoRetryPlan(t, s, st, "launcher scope precheck not sent zero retries")
+	svc = newAutoRetryService(t, h, st, []time.Duration{time.Millisecond, 2 * time.Millisecond})
+	_, todo := createAndWaitAutoRetryPlan(t, svc, st, "launcher scope precheck not sent zero retries")
 	if !scopeRestricted.Load() {
 		t.Fatal("expected managed launcher scope restriction to trigger after new attempt save")
 	}

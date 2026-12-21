@@ -581,7 +581,7 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 		}
 		for i, g := range kept {
 			// Keep the matching turn end with the reply wake so they still coalesce when the sender is ready.
-			if supervisionSignalNeedsRevalidation(g) || replyTodos[g.Todo] && agentSendReplyCovered(g.Kind) {
+			if supervisionSignalNeedsRevalidation(g) || replyTodos[g.Todo] && supervisequeue.AgentSendReplyCovered(g.Kind) {
 				reval = append(reval, g)
 			} else {
 				queueableEntries = append(queueableEntries, entries[i])
@@ -797,7 +797,7 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 			s.ackSupervisePending(list)
 			return false
 		}
-		if s.refusedDirect(ctx, toMachine, to, msg, err) {
+		if s.refusedDirectRelay(ctx, toMachine, to, &msg, err) {
 			accepted = true // retire this delivery while keeping the task available for review
 			return true
 		}
@@ -1055,12 +1055,16 @@ func (s *Service) digestEntryChecked(ctx context.Context, g superviseSignal, web
 func (s *Service) digestEntryForCurrentSignal(ctx context.Context, g superviseSignal, web string) (prompts.SuperviseEntry, bool, bool) {
 	if g.matterWake() {
 		st, _ := s.store().(truth.WakeReader)
-		return truth.WakeEntry(ctx, st, g.Todo, g.Kind, g.Key, g.To, s.settings(ctx).Main, answerLanguage(s.hello(ctx).Locale), truth.WakeOptions{Web: web, Route: s.JobRoute, Name: func(id string) string { return s.originDisplayName(ctx, s.settings(ctx), id) }})
+		entry, deliver, retry := truth.WakeEntry(ctx, st, g.Todo, g.Kind, g.Key, g.To, s.settings(ctx).Main, answerLanguage(s.hello(ctx).Locale), truth.WakeOptions{Web: web, Route: s.JobRoute, Name: func(id string) string { return s.originDisplayName(ctx, s.settings(ctx), id) }})
+		if g.Kind == truth.Unattended && s.parkedMatter(g.Todo, time.Now()) {
+			return prompts.SuperviseEntry{}, false, false
+		}
+		return entry, deliver, retry
 	}
 	if g.BgJob != nil {
 		return bgjob.DigestEntry(ctx, s, *g.BgJob, g.Kind, g.To, web)
 	}
-	if g.TaskResultID != "" {
+	if g.TaskResultID != "" || g.ordinaryTaskReview() {
 		if current, err := s.taskResultSignalCurrent(ctx, g); !current || err != nil {
 			return prompts.SuperviseEntry{}, false, err != nil
 		}
@@ -1860,8 +1864,6 @@ func (s *Service) agentSendRepliesDigestEntry(ctx context.Context, g superviseSi
 	s.setEntryTaskContext(ctx, t, web, &e)
 	return e, true, false
 }
-
-func agentSendReplyCovered(kind string) bool { return supervisequeue.AgentSendReplyCovered(kind) }
 
 func coalesceAgentSendReplyEntries(list []prompts.SuperviseEntry) []prompts.SuperviseEntry {
 	return supervisequeue.CoalesceAgentSendReplyEntries(list)

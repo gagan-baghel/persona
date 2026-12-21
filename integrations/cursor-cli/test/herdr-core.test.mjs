@@ -215,3 +215,32 @@ test('closes a pending composer send when Cursor switches chats', { timeout: 300
   assert.equal(await terminal.send(target, 'do not submit', () => {}), 'do not submit')
   await until('dedicated send connection was closed', () => cancelled)
 })
+
+test('ignores stale unbound terminal labels when another terminal holds the live Cursor session', async t => {
+  const f = await fixture(t)
+  const terminal = cursorHerdrCoreTerminal(f.path)
+  await runHook(f.path, 'sessionStart', id)
+
+  // Stale terminal returned to zsh after an earlier Cursor process exited without running sessionEnd.
+  f.terminals.push({
+    address: 't2', state: 'live', created_ms: 50, pid: 300, keep: false,
+    foreground: { name: 'zsh', argv: ['/bin/zsh'], pid: 300, cwd: '/work/project' },
+    status: null,
+    labels: { [cursorCoreLabel]: `${id}:50:299` },
+  })
+
+  assert.equal((await terminal.available()).get('cursor-cli-' + id), 'native')
+  assert.deepEqual(await terminal.find(id), { address: 't1', nativeId: id, createdMs: 100, pid: 200 })
+
+  // Two genuinely bound live Cursor terminals must still be treated as ambiguous.
+  f.terminals.push({
+    ...structuredClone(f.current),
+    address: 't3',
+    created_ms: 150,
+    pid: 250,
+    foreground: { name: 'node', argv: ['/bin/cursor-agent'], pid: 250, cwd: '/work/project' },
+    labels: { [cursorCoreLabel]: `${id}:150:250` },
+  })
+  assert.equal((await terminal.available()).size, 0)
+  await assert.rejects(terminal.find(id), { code: 'cursor_terminal_ambiguous' })
+})

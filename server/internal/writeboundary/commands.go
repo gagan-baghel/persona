@@ -403,19 +403,38 @@ var gitExecOrOutputFlags = []gitFlagPrefix{
 	{"--exec-path", len("--exec-p")},
 }
 
+var gitGrepLongValueFlags = []gitFlagPrefix{
+	{"--after-context", len("--af")},
+	{"--before-context", len("--be")},
+	{"--context", len("--con")},
+	{"--max-count", len("--max-c")},
+	{"--max-depth", len("--max-d")},
+	{"--parent-basename", len("--pa")},
+	{"--threads", len("--th")},
+}
+
 func gitSubcommandReadOnly(sub string, args []string) bool {
-	for _, arg := range args {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
 		if arg == "--" {
 			break
 		}
-		flag, _, _ := strings.Cut(arg, "=")
+		flag, _, inline := strings.Cut(arg, "=")
 		if strings.HasPrefix(flag, "--") && slices.ContainsFunc(gitExecOrOutputFlags, func(unsafe gitFlagPrefix) bool {
 			return len(flag) >= unsafe.minLen && strings.HasPrefix(unsafe.flag, flag)
 		}) {
 			return false
 		}
-		if sub == "grep" && strings.HasPrefix(flag, "-O") {
-			return false
+		if sub == "grep" {
+			openPager, takesNext := inspectGitGrepShortFlag(arg)
+			if openPager {
+				return false
+			}
+			if takesNext || (!inline && strings.HasPrefix(flag, "--") && slices.ContainsFunc(gitGrepLongValueFlags, func(opt gitFlagPrefix) bool {
+				return len(flag) >= opt.minLen && strings.HasPrefix(opt.flag, flag)
+			})) {
+				i++
+			}
 		}
 	}
 	switch sub {
@@ -449,6 +468,25 @@ func gitSubcommandReadOnly(sub string, args []string) bool {
 		return len(args) > 0 && (args[0] == "list" || args[0] == "show")
 	}
 	return false
+}
+
+// inspectGitGrepShortFlag scans a git grep short-option bundle for -O
+// (--open-files-in-pager) and reports whether the bundle consumes the next
+// argument as a required option value (-e, -f, -A, -B, -C, -m).
+func inspectGitGrepShortFlag(arg string) (openPager, takesNext bool) {
+	if !strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "--") || len(arg) <= 1 {
+		return false, false
+	}
+	bundle := arg[1:]
+	for i := 0; i < len(bundle); i++ {
+		switch bundle[i] {
+		case 'O':
+			return true, false
+		case 'e', 'f', 'A', 'B', 'C', 'm':
+			return false, i == len(bundle)-1
+		}
+	}
+	return false, false
 }
 
 func gitConfigReadOnly(args []string) bool {

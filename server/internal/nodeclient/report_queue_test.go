@@ -19,16 +19,28 @@ import (
 
 func TestDurableReportDeadLettersPermanentRefusal(t *testing.T) {
 	oldAlert := deadLetterAlertFunc
-	deadLetterAlertFunc = func(deadLetterAlert) (string, error) { return deadLetterNotifySent, nil }
 	t.Cleanup(func() { deadLetterAlertFunc = oldAlert })
 	for _, when := range []string{"initial", "replay"} {
 		t.Run(when, func(t *testing.T) {
 			t.Setenv("PERSONA_HOME", t.TempDir())
+			alerts := 0
+			deadLetterAlertFunc = func(deadLetterAlert) (string, error) {
+				alerts++
+				return deadLetterNotifySent, nil
+			}
 			req := Request{Name: "report_to_supervisor", CodexThreadID: "thread", Args: json.RawMessage(`{"kind":"done","text":"Complete."}`)}
-			refusal, _ := json.Marshal(proto.TextResult("invalid report", true))
+			rejected := proto.TextResult("invalid report", true)
+			if when == "replay" {
+				rejected.ErrorKind = proto.ToolErrorDeclined
+			}
+			refusal, _ := json.Marshal(rejected)
+			var original Request
 			calls := 0
-			send := func(context.Context, any) ([]byte, error) {
+			send := func(_ context.Context, raw any) ([]byte, error) {
 				calls++
+				if calls == 1 {
+					original = raw.(Request)
+				}
 				if when == "replay" && calls <= 2 {
 					res := proto.TextResult("try later", true)
 					res.ErrorKind = proto.ToolErrorUnavailable
@@ -72,7 +84,76 @@ func TestDurableReportDeadLettersPermanentRefusal(t *testing.T) {
 			if err != nil || info.Mode().Perm() != 0600 {
 				t.Fatalf("dead-letter file is not private: %v, %v", info, err)
 			}
+			// A late response from another sender must not overwrite the winning reason.
+			path := filepath.Join(ReportQueuePath(), entries[0].Name())
+			if err := deadLetterReport(original, path, proto.TextResult("late refusal", true), false); err != nil || alerts != 1 {
+				t.Fatalf("late refusal: alerts = %d, err = %v", alerts, err)
+			}
+			raw, err := os.ReadFile(filepath.Join(dir, entries[0].Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stored Request
+			if err := json.Unmarshal(raw, &stored); err != nil || !reflect.DeepEqual(stored, original) {
+				t.Fatalf("original request changed: %s, %v", raw, err)
+			}
+			var record struct {
+				Rejection map[string]any `json:"rejection"`
+			}
+			wantRejection := map[string]any{"is_error": true, "reason": "invalid report"}
+			if rejected.ErrorKind != "" {
+				wantRejection["error_kind"] = rejected.ErrorKind
+			}
+			if err := json.Unmarshal(raw, &record); err != nil || !reflect.DeepEqual(record.Rejection, wantRejection) {
+				t.Fatalf("unexpected rejection: %s, %v", raw, err)
+			}
 		})
+	}
+}
+
+func TestReplayReportsRedactsDeadLetterDiagnostics(t *testing.T) {
+	t.Setenv("PERSONA_HOME", t.TempDir())
+	oldAlert := deadLetterAlertFunc
+	deadLetterAlertFunc = func(deadLetterAlert) (string, error) { return deadLetterNotifySent, nil }
+	t.Cleanup(func() { deadLetterAlertFunc = oldAlert })
+	dir := ReportQueuePath()
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// A spooled request from another version may have fields unknown to this node.
+	const legacy = `{"kind":"cli.call","name":"report_to_supervisor","args":{"text":"original"},"extra":9007199254740993}`
+	if err := os.WriteFile(filepath.Join(dir, "old.json"), []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := ReplayReports(t.Context(), func(context.Context, any) ([]byte, error) {
+		res := proto.ErrorResult(proto.ToolErrorDeclined, "invalid report: https://example.test/?token=hidden-url\n"+
+			"Authorization: Bearer hidden-auth\napi_key=hidden-key\n"+strings.Repeat("\u20ac", 1800), 0)
+		res.SourceDeviceName = "hidden-device"
+		res.Content = append(res.Content, proto.Content{Type: "image", Data: "hidden-data"})
+		return json.Marshal(res)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(dir, "dead-letter", "old.json"), deadLetterLedgerPath()} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(raw, []byte("invalid report")) || bytes.Contains(raw, []byte("hidden-")) ||
+			bytes.Contains(raw, []byte("example.test")) || bytes.Contains(raw, []byte("http_status")) {
+			t.Fatalf("missing refusal or unsafe metadata in %s", path)
+		}
+		if filepath.Ext(path) == ".json" {
+			var record struct {
+				Extra     int64
+				Rejection struct{ Reason string }
+			}
+			if err := json.Unmarshal(raw, &record); err != nil || record.Extra != 9007199254740993 ||
+				len(record.Rejection.Reason) > 4096 || strings.ContainsRune(record.Rejection.Reason, '\ufffd') {
+				t.Fatalf("bad legacy field or clipped diagnostic: %v", err)
+			}
+		}
 	}
 }
 

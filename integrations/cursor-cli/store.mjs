@@ -227,25 +227,37 @@ function slugVariants(name) {
 
 async function resolveProjectCwd(slug) {
   if (!slug || /^\d+$/.test(slug)) return ''
-  let cur = '/'
-  let rest = slug
-  while (rest) {
-    const names = (await entries(cur)).filter(e => e.isDirectory()).map(e => e.name)
-    let matched = ''
-    let matchedLen = 0
-    for (const name of names) {
-      for (const encoded of slugVariants(name)) {
-        if ((rest === encoded || rest.startsWith(encoded + '-')) && encoded.length > matchedLen) {
-          matched = name
-          matchedLen = encoded.length
+  let budget = 256
+  async function walk(cur, rest) {
+    if (!rest) return cur === '/' ? '' : cur
+    if (--budget < 0) return ''
+    let list
+    try {
+      list = await entries(cur)
+    } catch (err) {
+      if (err.code === 'EACCES' || err.code === 'EPERM') return ''
+      throw err
+    }
+    const candidates = []
+    for (const entry of list) {
+      if (!entry.isDirectory()) continue
+      let bestLen = 0
+      for (const encoded of slugVariants(entry.name)) {
+        if ((rest === encoded || rest.startsWith(encoded + '-')) && encoded.length > bestLen) {
+          bestLen = encoded.length
         }
       }
+      if (bestLen > 0) candidates.push({ name: entry.name, len: bestLen })
     }
-    if (!matched) return cur === '/' ? '' : cur
-    cur = join(cur, matched)
-    rest = rest.length === matchedLen ? '' : rest.slice(matchedLen + 1)
+    candidates.sort((a, b) => b.len - a.len)
+    for (const { name, len } of candidates) {
+      const nextRest = rest.length === len ? '' : rest.slice(len + 1)
+      const found = await walk(join(cur, name), nextRest)
+      if (found) return found
+    }
+    return ''
   }
-  return cur === '/' ? '' : cur
+  return walk('/', slug)
 }
 
 async function transcriptCwd(path) {
@@ -255,7 +267,7 @@ async function transcriptCwd(path) {
     const buffer = Buffer.alloc(64 * 1024)
     const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
     const text = buffer.subarray(0, bytesRead).toString('utf8')
-    const wsMatch = /Workspace Path:\s*(\/[^\s\n"'<>]+)/.exec(text)
+    const wsMatch = /Workspace Path:\s*(\/[^\s\n"'<>\\]+)/.exec(text)
     if (wsMatch) {
       try {
         if ((await lstat(wsMatch[1])).isDirectory()) return wsMatch[1]

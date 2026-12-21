@@ -5426,11 +5426,12 @@ nonisolated struct MailAccount: Codable, Identifiable, Hashable, Sendable {
     var smtpSecurity: String?
     var status: String?
     var error: String?
+    var webURL: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, name, email, provider, auth, username, status, error
         case imapHost = "imap_host", imapPort = "imap_port", smtpHost = "smtp_host", smtpPort = "smtp_port",
-             smtpSecurity = "smtp_security"
+             smtpSecurity = "smtp_security", webURL = "web_url"
     }
 }
 
@@ -5473,6 +5474,7 @@ nonisolated struct MailSummary: Codable, Identifiable, Hashable, Sendable {
 }
 
 nonisolated struct MailAttachment: Codable, Hashable, Sendable {
+    var id: String? = nil
     var filename: String?
     var mime: String?
     var size: Int?
@@ -5495,10 +5497,11 @@ nonisolated struct MailMessage: Codable, Hashable, Sendable {
     var references: [String]?
     var seen: Bool?
     var flagged: Bool?
+    var openURL: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case mailbox, uid, subject, from, to, cc, date, text, html, attachments, references, seen, flagged
-        case accountID = "account_id", messageID = "message_id", inReplyTo = "in_reply_to"
+        case accountID = "account_id", messageID = "message_id", inReplyTo = "in_reply_to", openURL = "open_url"
     }
 }
 

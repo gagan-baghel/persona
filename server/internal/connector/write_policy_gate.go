@@ -246,6 +246,20 @@ func (b *batchGrants) detach(key batchKey, owner *batchGrant) {
 	delete(b.m, key)
 }
 
+// release clears a pending batch when the opening call did not show a card (Describe failed or guarded auto-confirm
+// allowed it without a card), waking waiting sibling calls to re-evaluate independently rather than treating the
+// batch as user-declined.
+func (b *batchGrants) release(key batchKey, owner *batchGrant) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	g := b.m[key]
+	if g == nil || g != owner || g.pending == nil {
+		return
+	}
+	close(g.pending)
+	delete(b.m, key)
+}
+
 // batchNotice is the line a batch's first card ends with, in the conversation's language.
 func batchNotice(ctx context.Context, name, resource string) string {
 	return i18n.T(i18n.From(ctx), "connector-gate.batch_notice", i18n.Args{"action": name, "resource": resource,

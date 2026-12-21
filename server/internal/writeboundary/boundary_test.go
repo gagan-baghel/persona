@@ -1392,3 +1392,39 @@ func TestCheckCommandSortTreeAndGHReadOnlyFalsePositives(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckCommandSedTrailingFlagsAfterPositional(t *testing.T) {
+	f := setup(t)
+	b := f.boundary(ModeEnforce)
+
+	for _, cmd := range []string{
+		"sed -- 's/a/b/' -weird.txt",
+		"sed -e 's/a/b/' -- -weird.txt",
+		"sed -i '' -- 's/a/b/' " + f.assistant + "/-weird.txt",
+		"sed -n '1,3p' -",
+	} {
+		t.Run("allow/"+cmd, func(t *testing.T) {
+			if got := b.CheckCommand(f.repo, cmd); got.Action() != Pass {
+				t.Errorf("%q should pass, got %+v", cmd, got)
+			}
+		})
+	}
+
+	for _, cmd := range []string{
+		"sed 's/a/b/' -i " + f.repo + "/notes.md",
+		"sed 's/a/b/' --in-place " + f.repo + "/notes.md",
+		"sed 's/a/b/' --in-place=.bak " + f.assistant + "/notes.md",
+		"sed 's/a/b/' -e '1w " + f.repo + "/pwn.txt' " + f.assistant + "/notes.md",
+		"sed 's/a/b/' -e 's/a/b/e' " + f.assistant + "/notes.md",
+		"sed 's/a/b/' -f " + f.repo + "/evil.sed " + f.assistant + "/notes.md",
+		"sed p -i -e 's/a/b/'",
+		"sed -e 's/a/b/' " + f.repo + "/notes.md -i",
+		"sed -i '' 's/a/b/' -- " + f.assistant + "/notes.md",
+	} {
+		t.Run("refuse/"+cmd, func(t *testing.T) {
+			if got := b.CheckCommand(f.repo, cmd); got.Action() != Deny {
+				t.Errorf("%q should be denied, got %+v", cmd, got)
+			}
+		})
+	}
+}

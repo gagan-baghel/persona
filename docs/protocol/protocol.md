@@ -2726,7 +2726,8 @@ request: the phone, the web; not the watch, pairing tokens or extension tokens; 
   before it is compressed. On the repository's mock data a page load's span batch was 448,630 bytes (20,121 gzipped)
   and a first replay segment 617,422 bytes (82,951 gzipped).
 - **Items forwarded**: `event`, `transaction`, `span`, `session`, `sessions`, `client_report`, `profile`,
-  `profile_chunk`, a replay's `replay_event` and `replay_recording` (masked and scrubbed by the app), and
+  `profile_chunk`, a session replay (the web SDK's `replay_event` and `replay_recording`, the iPhone SDK's one
+  `replay_video` item holding its event, its recording and its video; masked and scrubbed by the app, #36584), and
   `trace_metric`, the SDK's own metrics (a name, a number and the few attributes the SDK
   sets, such as the web SDK's back/forward cache restores; #36371). Any other item (attachments such as screenshots or
   view hierarchies, feedback, logs, check-ins) is dropped without an error; an envelope with nothing left is answered as forwarded. The
@@ -3714,7 +3715,10 @@ boolean only when it is absent. An unreadable policy leaves both fields absent, 
 For a compact Main or Leader loading projection, `budget_projection` identifies the byte unit (`weighted_bytes`), the client
 profiles, and whether they use a recent session's negotiation (`session`) or reference limits (`reference`). The server
 adds 256 bytes per portable tool declaration, including the search and compatibility tools, and uses the MCP selector
-for each scene's own core. Startup uses at most 20,000 weighted bytes. The full client limit applies to discovery. Both limits and the default
+for each scene's own core. Startup uses at most 20,000 weighted bytes. The full client limit applies to discovery, except
+for Antigravity: its prompt cache keys on the exact tool list, so a search there returns its matches (called through
+`persona_tool_call`) without promoting them, and its `tools/list` stays the startup list with no
+`notifications/tools/list_changed` for the whole session (#36669). Both limits and the default
 for clients that declare none (40,000 for Claude Code; 20,000 for other undeclared clients; the Antigravity proxy
 declares 26,000) can be adjusted with `assistant.tool_startup_budget_bytes` (1024–128000, default 20000) and
 `assistant.tool_discovery_budget_bytes` (1024–128000, default 40000); a saved startup budget caps startup, and a
@@ -8315,19 +8319,20 @@ it `partial` (`mail_move_partial`, retaining valid `COPYUID` destination mapping
 the chunk 1:1 without wildcards or duplicates; callers can batch-undo by passing the returned `dest_uid`s and
 `dest_uid_validity` back to the batch move route.
 
-The mail details page first reads the body and attachment list, then submits `{"mailbox":"INBOX","seen":true}` via `/flags`. The details GET uses `BODY.PEEK`, preserving old clients' behavior rather than marking messages read automatically. Attachments include a stable `id`, filename, MIME type and decoded size; IDs bind the MIME order, file metadata and decoded content, so attachments with the same name can be distinguished. Downloads also use read-only `BODY.PEEK`, with no dependency on extensions such as BINARY; the server streams decoded content into a temporary file, then returns byte ranges of the decoded content via HTTP Range. Unknown attachments or changed content return 404; an account the manager doesn't have is 404 `mail_account_unknown`, with an `error` that names the account in the request's language (`/test` still answers `{"ok":false,"error"}`); a mailbox that couldn't be reached even after reconnecting once is 502 `mail_unreachable`, its `error` in the request's language.
+The mail details GET uses read-only `BODY.PEEK`, so viewing an email never marks it seen automatically. Clients display the original message read-only and submit `{"mailbox":"INBOX","seen":true}` via `/flags` only when the user explicitly marks it as read (older clients may still submit automatic `/flags` updates on open). Attachments include a stable `id`, filename, MIME type and decoded size; IDs bind the MIME order, file metadata and decoded content, so attachments with the same name can be distinguished. Downloads also use read-only `BODY.PEEK`, with no dependency on extensions such as BINARY; the server streams decoded content into a temporary file, then returns byte ranges of the decoded content via HTTP Range. Unknown attachments or changed content return 404; an account the manager doesn't have is 404 `mail_account_unknown`, with an `error` that names the account in the request's language (`/test` still answers `{"ok":false,"error"}`); a mailbox that couldn't be reached even after reconnecting once is 502 `mail_unreachable`, its `error` in the request's language.
 
 ```jsonc
 // MailAccount
 {"id":"acc_…","name":"Gmail","email":"me@example.com","provider":"gmail|feishu|imap","auth":"password|oauth2",
  "username":"…","imap_host":"imap.gmail.com","imap_port":993,"smtp_host":"smtp.gmail.com","smtp_port":465,
- "smtp_security":"tls|starttls","status":"ok|error","error":""}
-// Extra field on add: password. With provider feishu, the supplied servers are ignored; the hub tries both imap/smtp.larkoffice.com and imap/smtp.feishu.cn (993 / 465, SSL), saving the first pair that signs in successfully (docs/extensions/mail.md ("Lark mail"))
+ "smtp_security":"tls|starttls","status":"ok|error","error":"","web_url":"https://mail.google.com/mail/u/?authuser=…"}
+// Extra field on add: password. `web_url` is omitted for unknown custom IMAP servers. With provider feishu, the supplied servers are ignored; the hub tries both imap/smtp.larkoffice.com and imap/smtp.feishu.cn (993 / 465, SSL), saving the first pair that signs in successfully (docs/extensions/mail.md ("Lark mail"))
 // MailSummary
 {"account_id","mailbox","uid":123,"message_id","subject","from":{"name","email"},"to":[{"name","email"}],
  "date","snippet","seen":false,"answered":false,"flagged":false,"has_attachments":false}
 // MailMessage = MailSummary + {"cc":[…],"text":"…","html":"…","attachments":[{"id","filename","mime","size"}],
-//                               "in_reply_to","references":[…]}
+//                               "in_reply_to","references":[…],"open_url":"…"}
+// `open_url` is omitted when unknown; for providers that support message-level web deep links (such as Gmail) it points to the message, otherwise to the account's webmail URL.
 ```
 
 ## Outward-message settings (#9762)
@@ -9393,6 +9398,9 @@ the current Manager cannot serve the contract.
   controls, pinned accounts bar, reset timeline and unconnected providers. `core/shell.side-workspace` has the
   right-hand workspace's New tab, `core/shell.side-workspace-new-tab`: its +, its page of what the conversation can
   open and the New tab left when the last tab closes (Settings › Labs › Right-hand workspace, `docs/web/web.md`).
+  `core/media.health-starter` has Health's starter on the trial layout (#36574, Settings › Labs › Health conversations
+  and dashboard): `module/health/starter-prompts`, its prompts and the report upload, and `module/health/starter-retry`,
+  Retry when the earlier health chats could not be read. Both are `pinned` under the default-off `health_workspace`.
   These entries bind only Web. The remaining entries default to `pinned` at both widths.
   `core/message.process-blocks` recommends the background-activity fold switch, thinking, work steps, the answer body, turn sources and changed files in
   that order. The background-activity leaf (`core/message.background-activity`, #36137) defaults to `hidden` at both widths on every host
