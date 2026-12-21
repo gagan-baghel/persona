@@ -52,6 +52,15 @@ func TestOwnerConfirmsAnUnverifiedRowOnTheReview(t *testing.T) {
 	if err := permconfirm.CheckConfirmedReview(permconfirm.MarkOwnerConfirmed(rows, []int{0}), rows, 0, 1, false); err == nil {
 		t.Fatal("an unresolved row started on the owner's confirmation")
 	}
+	// A client from before owner_confirmable sends the preview back without it: the ready rows still start.
+	ready := unverifiedRow()
+	ready.Reason, ready.Effective, ready.AllowedModes, ready.Agent = "", proto.ModeBypass, []string{proto.ModeBypass}, "codex"
+	offered := unverifiedRow()
+	offered.OwnerConfirmable = true
+	if err := permconfirm.CheckConfirmedReview([]assistantwire.TaskPermissionPreview{ready, unverifiedRow()},
+		[]assistantwire.TaskPermissionPreview{ready, offered}, 1, 1, true); err != nil {
+		t.Fatalf("an older client's start of the ready row was refused: %v", err)
+	}
 	unsupported := unverifiedRow()
 	unsupported.Reason = "unsupported"
 	if got := permconfirm.MarkOwnerConfirmed([]assistantwire.TaskPermissionPreview{unsupported}, []int{0}); got[0].Source == permconfirm.OwnerConfirmedSource {

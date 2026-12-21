@@ -483,6 +483,9 @@ func samePreviewSlice(a, b []assistantwire.TaskPermissionPreview) bool {
 	}
 	for i := range a {
 		pa, pb := a[i], b[i]
+		// owner_confirmable is the server's own note on the row, derived from the rest of it: a client from before the
+		// field drops it when it sends the preview back, and ownerConfirms reads it from the fresh row only.
+		pa.OwnerConfirmable, pb.OwnerConfirmable = false, false
 		if len(pa.AllowedModes) == 0 && len(pb.AllowedModes) == 0 {
 			pa.AllowedModes, pb.AllowedModes = nil, nil
 		}
