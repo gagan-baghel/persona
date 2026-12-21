@@ -14,8 +14,8 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// A task that names no computer is placed by its Start card only on a computer whose launcher can start it in the
-// mode asked. healthy-disk, which placement prefers, lists a Codex launcher without Full access; the card offers the
+// A task that names no computer but names a capability is placed by its Start card only on a computer whose launcher
+// can start it. healthy-disk, which placement prefers, lists a Codex launcher without Full access; the card offers the
 // task on low-disk in Full access rather than a task nobody can start, and does not lower the mode to fit.
 func TestStartCardPlacesTaskOnlyWhereItsModeStarts(t *testing.T) {
 	svc, hub, _, st := newIntegrationService(t, map[string]any{"enabled": true})
@@ -27,7 +27,7 @@ func TestStartCardPlacesTaskOnlyWhereItsModeStarts(t *testing.T) {
 	hub.mu.Unlock()
 	raw, err := json.Marshal([]map[string]any{{
 		"title": "Journal", "prompt": "Write a journal", "cwd": "/work/repo", "role": "worker",
-		"launcher": "codex", "permission": proto.ModeBypass,
+		"launcher": "codex", "capability": "full", "permission": proto.ModeBypass,
 	}})
 	if err != nil {
 		t.Fatal(err)

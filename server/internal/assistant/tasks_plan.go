@@ -733,7 +733,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 			}
 		}
 	}
-	if err := permconfirm.RefuseUnstartablePlan(scope == nil && !automatic, func() (assistantwire.PlanPermissionReview, error) {
+	if err := permconfirm.RefuseUnstartablePlan(scope == nil && !automatic, len(p.Tasks), func(i int) string { return p.Tasks[i].Capability }, func() (assistantwire.PlanPermissionReview, error) {
 		rev, err := s.reviewPlanPermissions(ctx, p, nil, planStartOptions{}) // the review the owner's Start card shows
 		return rev.Review(), err
 	}); err != nil {
@@ -1352,7 +1352,7 @@ func (s *Service) reviewPlanPermissions(ctx context.Context, p *TaskPlan, edits 
 			}
 			if cand.Machine == "" && cand.Pool == "" && !cand.backendWorkspace() && !cand.containerWorkspace() {
 				if err := s.normalizePlacementConstraints(ctx, &cand); err == nil {
-					cand.PlacementConstraints = permconfirm.StartableCandidates(cand.PlacementConstraints, s.devices(ctx), func(id string) assistantwire.TaskPermissionPreview {
+					cand.PlacementConstraints = permconfirm.StartableCandidates(cand.Capability, cand.PlacementConstraints, s.devices(ctx), func(id string) assistantwire.TaskPermissionPreview {
 						placed := cand
 						placed.Machine = id
 						return s.previewTaskPermission(ctx, placed, requested)

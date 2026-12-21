@@ -378,18 +378,26 @@ func RefuseUnstartable(p assistantwire.TaskPermissionPreview) error {
 		return nil
 	}
 	if len(p.AllowedModes) == 0 {
-		return fmt.Errorf("%s on %s runs %s, and Persona cannot confirm a start there in any permission mode, so the plan was not saved and no Start card was made; choose another machine or launcher",
-			p.Launcher, p.Machine, models.KindName(p.Agent))
+		return fmt.Errorf("%s on %s runs %s, and Persona cannot confirm a start there in %s or any other mode capability=%s allows, so the plan was not saved and no Start card was made; ask for another capability, or choose another machine or launcher",
+			p.Launcher, p.Machine, models.KindName(p.Agent), p.Requested, modeCapability(p.Requested))
 	}
 	return fmt.Errorf("%s on %s runs %s, which cannot start this task in %s (capability=%s), so the plan was not saved and no Start card was made; that launcher takes %s: ask for one of those capabilities, or choose another machine or launcher",
 		p.Launcher, p.Machine, models.KindName(p.Agent), p.Requested, modeCapability(p.Requested), acceptedCapabilities(p.AllowedModes))
 }
 
-// RefuseUnstartablePlan refuses a plan the owner's Start card is what would start (card) when review, the card's own
-// permission review, finds a task in it that cannot start (RefuseUnstartable). A review that fails refuses nothing:
-// the card then says what it can.
-func RefuseUnstartablePlan(card bool, review func() (assistantwire.PlanPermissionReview, error)) error {
-	if !card {
+// RefuseUnstartablePlan refuses a plan the owner's Start card is what would start (card) when a task in it names a
+// capability (capability(i) of its n tasks) that the card's own permission review finds it cannot start in
+// (RefuseUnstartable). Only a capability the caller named is judged: a mode the hub settled for a task that named
+// none, or a permission mode named on its own, keeps its existing paths (a runtime that starts it, the owner's
+// one-time choice on the card). The review runs only when some task names one; a review that fails refuses nothing.
+func RefuseUnstartablePlan(card bool, n int, capability func(int) string, review func() (assistantwire.PlanPermissionReview, error)) error {
+	named := make([]bool, n)
+	asked := false
+	for i := range named {
+		named[i] = dispatchcap.NamedWriteCapability(capability(i))
+		asked = asked || named[i]
+	}
+	if !card || !asked {
 		return nil
 	}
 	rev, err := review()
@@ -397,6 +405,9 @@ func RefuseUnstartablePlan(card bool, review func() (assistantwire.PlanPermissio
 		return nil
 	}
 	for i, p := range rev.Permissions {
+		if i >= n || !named[i] {
+			continue
+		}
 		if err := RefuseUnstartable(p); err != nil {
 			return fmt.Errorf("task %d: %w", i+1, err)
 		}
@@ -404,12 +415,16 @@ func RefuseUnstartablePlan(card bool, review func() (assistantwire.PlanPermissio
 	return nil
 }
 
-// StartableCandidates narrows the placement of a task the owner's Start card will place (no machine named) to the
-// computers where its card preview, preview(id) with the task placed on id, can start it: one whose launcher cannot
-// run the mode asked (unsupported) is dropped, so the card never offers a task nobody can start and nothing is
-// downgraded to fit. The candidates are the task's own candidate_machines, else every device. pc comes back as it is
-// when none is dropped, or when every one would be (the card then says why).
-func StartableCandidates(pc *assistantwire.PlacementConstraints, devices []assistantwire.Device, preview func(string) assistantwire.TaskPermissionPreview) *assistantwire.PlacementConstraints {
+// StartableCandidates narrows the placement of a task the owner's Start card will place (no machine named) that names
+// a capability to the computers where its card preview, preview(id) with the task placed on id, can start it: one
+// whose launcher cannot run the capability asked (unsupported) is dropped, so the card never offers it where nobody
+// can start it, and nothing is downgraded to fit. The candidates are the task's own candidate_machines, else every
+// device. pc comes back as it is for a task that names no capability, when none is dropped, or when every one would be
+// (the card then says why).
+func StartableCandidates(capability string, pc *assistantwire.PlacementConstraints, devices []assistantwire.Device, preview func(string) assistantwire.TaskPermissionPreview) *assistantwire.PlacementConstraints {
+	if !dispatchcap.NamedWriteCapability(capability) {
+		return pc
+	}
 	var ids, keep []string
 	if pc != nil {
 		ids = pc.CandidateMachines

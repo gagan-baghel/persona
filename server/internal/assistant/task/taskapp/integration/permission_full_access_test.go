@@ -41,15 +41,15 @@ func TestHerdrClaudeWithListedModesStartsInFullAccess(t *testing.T) {
 	}
 }
 
-// A task whose fixed computer cannot start it as asked is refused by task_plan itself, with the capabilities that
-// computer's launcher takes, so no Start card reaches the owner with a task nobody can start or clear. Nothing is
-// downgraded to make it fit.
+// A task that names a capability its fixed computer cannot start is refused by task_plan itself, with the capabilities
+// that computer's launcher takes, so no Start card reaches the owner with a task nobody can start in what was asked.
+// Nothing is downgraded to make it fit.
 func TestTaskPlanRefusesTaskItsComputerCannotStart(t *testing.T) {
 	hub := newPermTestHub(proto.Launcher{Name: "claude", Agent: "claude"}, proto.Launcher{Name: "codex", Agent: "codex"})
 	svc, _ := setupPermService(t, hub)
 	tasks := []map[string]any{
 		{"title": "Trip", "prompt": "Plan a trip", "machine": "box", "launcher": "claude", "permission": proto.ModeBypass, "workspace": "scratch"},
-		{"title": "Journal", "prompt": "Write a journal", "machine": "box", "cwd": "/code/app", "launcher": "codex", "permission": proto.ModeDefault},
+		{"title": "Journal", "prompt": "Write a journal", "machine": "box", "cwd": "/code/app", "launcher": "codex", "capability": "workspace"},
 	}
 	for _, task := range tasks {
 		task["role"], task["done_when"] = "worker", []string{"Changes verified"}
@@ -58,7 +58,7 @@ func TestTaskPlanRefusesTaskItsComputerCannotStart(t *testing.T) {
 	if err == nil {
 		t.Fatalf("task_plan accepted a task its computer cannot start: %s", out)
 	}
-	for _, want := range []string{"task 2: ", "codex on box", "default (capability=workspace)", "full (bypassPermissions)"} {
+	for _, want := range []string{"task 2: ", "codex on box", "capability=workspace"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("refusal %q lacks %q", err, want)
 		}
