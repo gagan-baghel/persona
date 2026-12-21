@@ -327,6 +327,7 @@ func (n *Node) carryOutEngine(ctx context.Context, c *engineCarry) (string, erro
 		}
 	}
 	c.legs = append(slices.Clone(p.legs), proto.EngineLeg{SessionID: legID, Agent: p.from, Until: time.Now().UTC()})
+	n.switches().carrying(c.id, legID)
 	n.logf("session %s: switching from %s (launcher %s) to %s (launcher %s, model %q) in %s", c.id, engineName(p.from), p.own,
 		engineName(p.to), c.ps.Launcher, p.model, a.PaneID)
 	if quit, err := n.quitAgent(ctx, c.id, a.PaneID); err != nil || !quit {

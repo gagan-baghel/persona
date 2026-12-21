@@ -559,29 +559,34 @@ func TestSwitchShareKeepsTheRecordOfTheSessionAnEngineSwitchStarts(t *testing.T)
 // A switch under way is listed as one until it ends, however long before its message it was picked: its row and the
 // session's own still show it once switchMaxAge passes while the other engine starts, or while the thread of a Codex it
 // started is looked for late (watchLateCodex), its own row then when nothing else lists the session (its pane is no
-// longer the session's). The thread's record, naming the session's stretch (an Antigravity pane's by its
-// conversation), is a switch's, kept for the next connection's Node (#33523).
+// longer the session's), and a launcher of the same engine picked for the session meanwhile, or a look of it that ended
+// since, does not hide it. The thread's record and the stretch's own, naming it as an Antigravity pane's conversation,
+// are a switch's, kept for the next connection's Node (#33523).
 func TestASwitchUnderWayIsListedPastItsAge(t *testing.T) {
 	ps := proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now().Add(-switchMaxAge - time.Second)}
 	for _, late := range []bool{false, true} {
 		n, _ := testNode(t)
-		row, leg := proto.Session{SessionID: sidA, Starting: !late, SessionPending: &proto.SessionPending{PendingSwitch: &ps}}, sidA
+		row, leg := proto.Session{SessionID: sidA, Starting: !late, SessionPending: &proto.SessionPending{PendingSwitch: &ps}}, "agy-c1"
 		if late {
-			leg = "agy-c1"
 			defer n.switches().looking(row, leg)()
+			n.switches().looking(row, sidA)()
+			n.state.put(sidA, sessionState{Launcher: "claude", PendingSwitch: &proto.PendingSwitch{Launcher: "claude-b", At: time.Now()}})
 		} else {
 			n.putPendingSwitch(sidA, &ps)
 			n.switches().begin(sidA, row)
+			n.switches().carrying(sidA, leg) // as carryOutEngine does, before the new session's record is written
 			defer n.switches().end(sidA)
 		}
 		listed := slices.DeleteFunc(n.sessionList(t.Context(), false), func(s proto.Session) bool { return s.SessionID != sidA })
 		for _, s := range append(listed, proto.Session{SessionID: sidA}) {
-			if n.decorate(&s); len(listed) != 1 || s.PendingSwitchValue() == nil {
-				t.Errorf("a switch under way (late %v) past switchMaxAge is not listed (%d rows): %+v", late, len(listed), s)
+			if n.decorate(&s); len(listed) != 1 || s.PendingSwitchValue() == nil || s.PendingSwitchValue().Agent != "codex" {
+				t.Errorf("a switch under way (late %v) past switchMaxAge is not listed (%d rows): %+v", late, len(listed), s.SessionPending)
 			}
 		}
-		if !n.switches().keep(n, switchedThread, sessionState{EngineHistory: []proto.EngineLeg{{SessionID: leg, Agent: "claude"}}}) {
-			t.Errorf("the record of the thread a switch (late %v) made is not kept", late)
+		for id, v := range map[string]sessionState{switchedThread: {EngineHistory: []proto.EngineLeg{{SessionID: leg, Agent: "agy"}}}, leg: {}} {
+			if !n.switches().keep(n, id, v) {
+				t.Errorf("the record of %s, of a switch (late %v), is not kept", id, late)
+			}
 		}
 	}
 }

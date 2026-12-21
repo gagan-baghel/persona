@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -291,26 +292,118 @@ func nodeIDMakers(t *testing.T, dir string) []string {
 	return out
 }
 
+// switchClocks are the clocks on the way of an owner's message carrying out a switch to the other engine, from the hub's
+// send (sendMessageOnce, which notes the owner's start) to the end of the node's look for a late Codex thread, that start
+// afresh rather than within the one before: a context.WithTimeout or WithDeadline of context.WithoutCancel, Background
+// or TODO, a time.After, a time.NewTimer or a time.Now().Add, in sendMessageOnce and node/engine_switch.go. Each by its
+// package, function and wait as spelled there, and the duration it adds after the one before (dir:expr; none: it runs
+// within another, or once the node has answered).
+var switchClocks = []struct{ dir, fn, wait, adds string }{
+	{"hub", "sendMessageOnce", "clientop.SendWait(p, row)", "hub/clientop:switchSendWait"}, // the hub's wait for the node's answer
+	{"hub", "sendMessageOnce", "5*time.Second", ""},                                        // a share's turn revoked after the call
+	{"node", "applyEngineSwitch", "engineSwitchBudget", "node:engineSwitchBudget"},         // from the first Ctrl+C, however late
+	{"node", "codexMessageMayHaveGone", "5*time.Second", "node:5*time.Second"},             // once a start's wait has run out
+	{"node", "codexMessageMayHaveGone", "codexFailWait", "node:codexFailWait"},
+	{"node", "watchLateCodex", "lateCodexWait", "node:lateCodexWait"},
+	{"node", "watchLateCodex", "time.Second", ""}, // within the look
+}
+
 // An owner's start whose answer names no session (the message carrying out a switch to the other engine) is under way
-// for ownerStartingFor (larkxdm/visitor_starts.go), longer than such a message's session may take to show: the hub's
-// wait for it (switchSendWait, hub/clientop/send.go) or the node's checks and carry (switchProbeWait,
-// engineSwitchBudget), whichever is longer, then the node's look for a late Codex thread (lateCodexWait), with two
-// minutes for the list to catch up. A node lists the switch all that while, but an older one does not (#33523).
+// for ownerStartingFor (larkxdm/visitor_starts.go), longer than such a message's session may take to show: the
+// switchClocks one after another, with two minutes for the list to catch up. A node lists the switch all that while, but
+// an older one not while it looks for a late thread (#33523). The node's own waits before the switch's checks (its turn,
+// a checkpoint, a switch under way) run on the call's context, which has no clock (the hub does not cancel a
+// session.send): the hub's wait covers them as long as the node takes the message up within it, and a node lists the
+// switch as picked meanwhile however long. A clock added to those functions, or changed, fails here until named.
 func TestAnOwnersSwitchIsUnderWayWhileItsSessionMayCome(t *testing.T) {
-	longest := max(duration(t, "hub/clientop", "switchSendWait"), duration(t, "node", "switchProbeWait")+duration(t, "node", "engineSwitchBudget")) +
-		duration(t, "node", "lateCodexWait")
-	if under := duration(t, "assistant/larkxdm", "ownerStartingFor"); under < longest+2*time.Minute {
+	found := append(freshClocks(t, "hub", "send.go", func(fn string) bool { return fn == "sendMessageOnce" }),
+		freshClocks(t, "node", "engine_switch.go", func(string) bool { return true })...)
+	var named []string
+	var longest time.Duration
+	for _, c := range switchClocks {
+		named = append(named, c.dir+" "+c.fn+" "+c.wait)
+		if dir, expr, ok := strings.Cut(c.adds, ":"); ok {
+			longest += duration(t, dir, expr)
+		}
+	}
+	if slices.Sort(found); !slices.Equal(found, slices.Sorted(slices.Values(named))) {
+		t.Errorf("the clocks on a switch's way are %q, switchClocks names %q", found, named)
+	}
+	under := duration(t, "assistant/larkxdm", "ownerStartingFor")
+	if t.Logf("ownerStartingFor %v; a switch's session may show up to %v after its message is sent", under, longest); under < longest+2*time.Minute {
 		t.Errorf("ownerStartingFor is %v, but a switch's session may show up to %v after its message is sent", under, longest)
 	}
 }
 
-// duration is the time.Duration constant or variable name of the package in dir (under server/internal), as its
-// declaration spells it: numbers, time's units and the package's others, added, subtracted and multiplied.
-func duration(t *testing.T, dir, name string) time.Duration {
+// freshClocks are the clocks that start afresh (switchClocks) in the functions of the file of the package in dir that in
+// says, as "dir function wait".
+func freshClocks(t *testing.T, dir, name string, in func(fn string) bool) []string {
+	t.Helper()
+	var out []string
+	for _, path := range []string{filepath.Join("..", dir, name)} {
+		src, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, path, src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		call := func(e ast.Expr, pkg string, names ...string) (*ast.CallExpr, bool) { // pkg.name(...), one of names
+			c, _ := e.(*ast.CallExpr)
+			if c == nil {
+				return nil, false
+			}
+			sel, _ := c.Fun.(*ast.SelectorExpr)
+			if sel == nil {
+				return c, false
+			}
+			id, _ := sel.X.(*ast.Ident)
+			return c, id != nil && id.Name == pkg && slices.Contains(names, sel.Sel.Name)
+		}
+		for _, d := range file.Decls {
+			fd, ok := d.(*ast.FuncDecl)
+			if !ok || fd.Body == nil || !in(fd.Name.Name) {
+				continue
+			}
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				var wait ast.Expr
+				if c, ok := call(asExpr(n), "context", "WithTimeout", "WithDeadline"); ok && len(c.Args) == 2 {
+					if _, detached := call(c.Args[0], "context", "WithoutCancel", "Background", "TODO"); detached {
+						wait = c.Args[1]
+					}
+				} else if c, ok := call(asExpr(n), "time", "After", "NewTimer"); ok && len(c.Args) == 1 {
+					wait = c.Args[0]
+				} else if c, ok := n.(*ast.CallExpr); ok && len(c.Args) == 1 {
+					if sel, ok := c.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Add" {
+						if _, now := call(sel.X, "time", "Now"); now {
+							wait = c.Args[0]
+						}
+					}
+				}
+				if wait != nil {
+					out = append(out, dir+" "+fd.Name.Name+" "+string(src[fset.Position(wait.Pos()).Offset:fset.Position(wait.End()).Offset]))
+				}
+				return true
+			})
+		}
+	}
+	return out
+}
+
+func asExpr(n ast.Node) ast.Expr {
+	e, _ := n.(ast.Expr)
+	return e
+}
+
+// duration is expr, a time.Duration of the package in dir (under server/internal), as its declarations spell it:
+// numbers, time's units and the package's constants and variables, added, subtracted and multiplied.
+func duration(t *testing.T, dir, expr string) time.Duration {
 	t.Helper()
 	decls := map[string]ast.Expr{}
 	for _, path := range nonTestGoFiles(t, filepath.Join("..", dir)) {
-		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -353,9 +446,10 @@ func duration(t *testing.T, dir, name string) time.Duration {
 		}
 		return 0, false
 	}
-	d, ok := eval(&ast.Ident{Name: name})
-	if !ok {
-		t.Fatalf("internal/%s declares no duration %s that reads plainly", dir, name)
+	e, err := parser.ParseExpr(expr)
+	d, ok := eval(e)
+	if err != nil || !ok {
+		t.Fatalf("internal/%s declares no duration %s that reads plainly", dir, expr)
 	}
 	return d
 }

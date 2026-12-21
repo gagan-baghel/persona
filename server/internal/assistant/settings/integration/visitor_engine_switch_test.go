@@ -142,14 +142,17 @@ func TestVisitorStartsWhileAComputersListIsNotWhole(t *testing.T) {
 	}
 }
 
-// The message carrying out the owner's switch to the other engine may make its session up to thirteen minutes after it
-// is sent: the hub waits up to eight for it, then the node looks five more for a Codex thread that did not show in time.
-// Its start stays under way for fifteen, though an older node lists no switch meanwhile; past that, a node lists the
-// switch while it looks, however long ago it was picked. A visitor's start answered under that thread's id is stopped
-// and refused either way; nothing of it is theirs, and the owner's keeps mail_list, also after a restart.
+// The message carrying out the owner's switch to the other engine may make its session up to eighteen and a half
+// minutes after it is sent: the hub waits up to eight for it, the switch has five and a half from its first Ctrl+C
+// however late that came, and the node then looks five more for a Codex thread that did not show in time. Its start
+// stays under way for twenty-one, though an older node lists no switch meanwhile, or lists in its place a launcher of
+// the same engine picked for the session since; past that, a node lists the switch while it looks, however long ago it
+// was picked (and a launcher picked since does not hide it, node/sessions.go). A visitor's start answered under that thread's id is stopped and refused
+// every way; nothing of it is theirs, and the owner's keeps mail_list, also after a restart.
 func TestVisitorStartsAnsweredWhileAnOwnersSwitchIsLookedForLate(t *testing.T) {
-	for _, listed := range []bool{false, true} {
-		t.Run(map[bool]string{false: "an older node", true: "a node listing its look"}[listed], func(t *testing.T) {
+	for name, listed := range map[string]*proto.PendingSwitch{"an older node": nil, "a node listing a launcher picked since": {Launcher: "claude-b"},
+		"a node listing its look": {Launcher: "codex", Agent: "codex"}} {
+		t.Run(name, func(t *testing.T) {
 			w := newVisitorWorld(t)
 			var forks assistantwire.AgentForksResult
 			must(t, w.overBus().Call(t.Context(), assistantwire.MethodAgentForks, map[string]any{"machine_id": "server", "session_id": w.ownAgent,
@@ -157,9 +160,13 @@ func TestVisitorStartsAnsweredWhileAnOwnersSwitchIsLookedForLate(t *testing.T) {
 			if !forks.Forks {
 				t.Fatalf("the owner's %q may not be switched", w.ownAgent)
 			}
-			w.aged(map[bool]time.Duration{false: 10*time.Minute + 10*time.Second, true: 16 * time.Minute}[listed])
-			if listed {
-				w.relist(w.ownAgent, &proto.PendingSwitch{Launcher: "codex", Agent: "codex", At: w.at.Add(-25 * time.Hour)})
+			ago := 20*time.Minute + 30*time.Second // just under ownerStartingFor, past the chain
+			if listed != nil && listed.Agent != "" {
+				ago = 22 * time.Minute // past it
+			}
+			w.aged(ago)
+			if listed != nil {
+				w.relist(w.ownAgent, &proto.PendingSwitch{Launcher: listed.Launcher, Agent: listed.Agent, At: w.at.Add(-25 * time.Hour)})
 			}
 			const id = "owner-late-codex"
 			sentBefore := w.sentNow()
