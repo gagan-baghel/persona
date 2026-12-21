@@ -278,7 +278,7 @@ func ValidateTaskPermissionStart(p *assistantwire.TaskPermissionPreview, readonl
 	}
 	if readonly || r.Capability == "readonly" || r.LegacyMode != permission ||
 		!SupportsConfirmedMode(machineEngine, r, fit, permission) && !(ownerConfirmed(*p) && fit.SupportsPermissionMode(permission)) ||
-		ownerConfirmed(*p) && r.Capability == "workspace" && dispatchcap.ModeRequiredCeiling(permission) == "full" {
+		ownerConfirmed(*p) && (capability == "workspace" || r.Capability == "workspace") && dispatchcap.ModeRequiredCeiling(permission) == "full" {
 		return ErrExecutionPermissionChanged
 	}
 	return nil
