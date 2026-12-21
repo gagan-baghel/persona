@@ -390,15 +390,26 @@ func (d *Driver) nodeUserInput(ctx context.Context, threadID string, req *appser
 	if len(questions) == 0 {
 		return appserver.NewUserInputAnswer(nil)
 	}
-	nodeSID := d.identity.ResolveNodeID(threadID)
-	_ = d.PushSnapshot(ctx)
 
 	wireQs := make([]wireQuestion, 0, len(questions))
+	seenIDs := make(map[string]struct{}, len(questions))
+	seenQuestions := make(map[string]struct{}, len(questions))
 	for _, q := range questions {
-		if q.IsSecret || strings.TrimSpace(q.ID) == "" || strings.TrimSpace(q.Question) == "" {
-			// Secret prompts must never be downgraded to plaintext question cards.
+		id := strings.TrimSpace(q.ID)
+		text := strings.TrimSpace(q.Question)
+		if q.IsSecret || id == "" || text == "" {
+			// Secret or malformed prompts must never be downgraded to plaintext question cards.
 			return appserver.NewUserInputAnswer(nil)
 		}
+		if _, dup := seenIDs[id]; dup {
+			return appserver.NewUserInputAnswer(nil)
+		}
+		if _, dup := seenQuestions[text]; dup {
+			// Hub question cards key answers by trimmed question text and reject duplicate wording.
+			return appserver.NewUserInputAnswer(nil)
+		}
+		seenIDs[id] = struct{}{}
+		seenQuestions[text] = struct{}{}
 		opts := make([]wireQuestionOption, 0, len(q.Options))
 		for _, o := range q.Options {
 			opts = append(opts, wireQuestionOption{
@@ -413,6 +424,9 @@ func (d *Driver) nodeUserInput(ctx context.Context, threadID string, req *appser
 			Options:     opts,
 		})
 	}
+
+	nodeSID := d.identity.ResolveNodeID(threadID)
+	_ = d.PushSnapshot(ctx)
 
 	ix := wireInteraction{
 		ID:        approvalInteractionID(req),

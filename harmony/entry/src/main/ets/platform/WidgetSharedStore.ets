@@ -16,12 +16,20 @@ export const WIDGET_SHARED_DB_NAME: string = 'persona_widget_shared.db';
  */
 class WidgetSharedStoreController {
   private stores: Map<string, relationalStore.RdbStore> = new Map();
+  private opening: Map<string, Promise<relationalStore.RdbStore | undefined>> = new Map();
   private queues: Map<string, Promise<void>> = new Map();
+  private resetEpoch: number = 0;
 
   private queue<T>(dbName: string, work: () => Promise<T>): Promise<T> {
     const prev = this.queues.get(dbName) || Promise.resolve();
     const next = prev.then(work, work);
-    this.queues.set(dbName, next.then(() => {}, () => {}));
+    const tail = next.then(() => {}, () => {});
+    this.queues.set(dbName, tail);
+    tail.then((): void => {
+      if (this.queues.get(dbName) === tail) {
+        this.queues.delete(dbName);
+      }
+    });
     return next;
   }
 
@@ -37,17 +45,29 @@ class WidgetSharedStoreController {
     if (!this.hasRelationalStore()) return undefined;
     const existing = this.stores.get(dbName);
     if (existing) return existing;
-    try {
-      const store = await relationalStore.getRdbStore(context, {
-        name: dbName,
-        securityLevel: relationalStore.SecurityLevel.S2
-      });
-      await store.executeSql('CREATE TABLE IF NOT EXISTS widget_kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)');
-      this.stores.set(dbName, store);
-      return store;
-    } catch (_) {
-      return undefined;
-    }
+    const inFlight = this.opening.get(dbName);
+    if (inFlight) return inFlight;
+    const epoch = this.resetEpoch;
+    const openPromise = (async (): Promise<relationalStore.RdbStore | undefined> => {
+      try {
+        const store = await relationalStore.getRdbStore(context, {
+          name: dbName,
+          securityLevel: relationalStore.SecurityLevel.S2
+        });
+        await store.executeSql('CREATE TABLE IF NOT EXISTS widget_kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)');
+        if (epoch !== this.resetEpoch) return undefined;
+        this.stores.set(dbName, store);
+        return store;
+      } catch (_) {
+        return undefined;
+      } finally {
+        if (this.opening.get(dbName) === openPromise) {
+          this.opening.delete(dbName);
+        }
+      }
+    })();
+    this.opening.set(dbName, openPromise);
+    return openPromise;
   }
 
   private invalidatePrefsCacheSync(context: common.Context, prefsName: string): void {
@@ -171,21 +191,19 @@ class WidgetSharedStoreController {
     await this.queue(dbName, async (): Promise<void> => {
       const db = await this.openDb(context, dbName);
       if (db) {
+        db.beginTransaction();
         try {
-          db.beginTransaction();
-          try {
-            for (let i = 0; i < keys.length; i++) {
-              const k = keys[i];
-              await db.executeSql('INSERT OR REPLACE INTO widget_kv(k, v) VALUES (?, ?)', [k, entries[k]]);
-            }
-            db.commit();
-          } catch (err) {
-            try { db.rollBack(); } catch (_) {}
-            throw err as Error;
+          for (let i = 0; i < keys.length; i++) {
+            const k = keys[i];
+            await db.executeSql('INSERT OR REPLACE INTO widget_kv(k, v) VALUES (?, ?)', [k, entries[k]]);
           }
-          await this.mirrorToPreferences(context, prefsMirrorName, entries);
-          return;
-        } catch (_) {}
+          db.commit();
+        } catch (err) {
+          try { db.rollBack(); } catch (_) {}
+          throw err as Error;
+        }
+        await this.mirrorToPreferences(context, prefsMirrorName, entries);
+        return;
       }
       await this.mirrorToPreferences(context, prefsMirrorName, entries);
     });
@@ -206,6 +224,8 @@ class WidgetSharedStoreController {
     return this.queue(dbName, async (): Promise<T> => {
       const db = await this.openDb(context, dbName);
       if (db) {
+        let mutation: WidgetStoreMutation<T>;
+        let writeKeys: string[] = [];
         db.beginTransaction();
         try {
           const current: Record<string, string> = {};
@@ -221,21 +241,21 @@ class WidgetSharedStoreController {
               rs.close();
             }
           }
-          const mutation = mutator(current);
-          const writeKeys = Object.keys(mutation.writes);
+          mutation = mutator(current);
+          writeKeys = Object.keys(mutation.writes);
           for (let i = 0; i < writeKeys.length; i++) {
             const wk = writeKeys[i];
             await db.executeSql('INSERT OR REPLACE INTO widget_kv(k, v) VALUES (?, ?)', [wk, mutation.writes[wk]]);
           }
           db.commit();
-          if (writeKeys.length > 0) {
-            await this.mirrorToPreferences(context, prefsMirrorName, mutation.writes);
-          }
-          return mutation.result;
         } catch (err) {
           try { db.rollBack(); } catch (_) {}
           throw err as Error;
         }
+        if (writeKeys.length > 0) {
+          await this.mirrorToPreferences(context, prefsMirrorName, mutation.writes);
+        }
+        return mutation.result;
       }
 
       // Fallback for host unit tests without relationalStore stub
@@ -275,6 +295,8 @@ class WidgetSharedStoreController {
   }
 
   resetForTests(): void {
+    this.resetEpoch++;
+    this.opening.clear();
     this.stores.clear();
     this.queues.clear();
   }

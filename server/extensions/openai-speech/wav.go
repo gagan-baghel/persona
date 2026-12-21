@@ -8,10 +8,8 @@ const (
 	maxWAVHeaderBytes = 64 << 10       // cap buffered RIFF/WAVE header bytes while streaming
 )
 
-type wavHeaderStatus int
-
 const (
-	wavHeaderNotWAV wavHeaderStatus = iota
+	wavHeaderNotWAV = iota
 	wavHeaderNeedMore
 	wavHeaderReady
 )
@@ -43,7 +41,7 @@ func encodeWAV(pcm []byte) []byte {
 
 // inspectWAVHeader examines the prefix of a stream to determine whether it is a
 // RIFF/WAVE header, still needs more bytes to reach the "data" chunk, or is not WAV.
-func inspectWAVHeader(buf []byte) (dataOffset int, rate int, status wavHeaderStatus) {
+func inspectWAVHeader(buf []byte) (dataOffset int, rate int, status int) {
 	if len(buf) < 4 {
 		if string(buf) != "RIFF"[:len(buf)] {
 			return 0, 0, wavHeaderNotWAV

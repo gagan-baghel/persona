@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 
@@ -21,7 +20,7 @@ import (
 var ErrDirectionDenied = errors.New("direction unavailable or private")
 
 // DirectionGetID checks the caller before looking up any user-supplied ID.
-func DirectionGetID(args json.RawMessage, self, main string, leaders []string) (string, error) {
+func DirectionGetID(args json.RawMessage, self, main string, isLeader func(string) bool) (string, error) {
 	var in struct {
 		ID string `json:"id"`
 	}
@@ -36,7 +35,7 @@ func DirectionGetID(args json.RawMessage, self, main string, leaders []string) (
 		if id != main {
 			return id, nil
 		}
-	} else if self != "" && slices.Contains(leaders, self) && (id == "" || id == self) {
+	} else if self != "" && isLeader(self) && (id == "" || id == self) {
 		return self, nil
 	}
 	return "", errors.New("only main or the direction itself can read a direction")

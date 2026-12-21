@@ -559,18 +559,22 @@ const (
 // own sends (GET /api/v1/ops/{id}).
 func (h *Hub) extensionAPIs(next http.Handler, mux *http.ServeMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, "/api/v1/") {
+		path := r.URL.EscapedPath()
+		if !strings.HasPrefix(path, "/api/v1/") || assistantwire.CoreReservedRecordingRoute(r.Method, path) {
 			next.ServeHTTP(w, r)
 			return
 		}
-		seg, under, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/v1/"), "/")
+		seg, under, _ := strings.Cut(strings.TrimPrefix(path, "/api/v1/"), "/")
+		named, namedErr := impliedManager(r)
+		var ownerID string
 		var api *extwire.APIPrefix
-		rep := h.extReport()
-		for i := range rep.APIs {
-			if rep.APIs[i].Prefix == seg {
-				api = &rep.APIs[i]
-				break
+		// Avoid the default-owner lookup for the many Hub routes no extension reports.
+		if named != "" || h.extPrefixOwner(seg, named, "") != "" {
+			def := ""
+			if named == "" {
+				def = h.defaultOwner(r.Context())
 			}
+			ownerID, api = h.extAPIOwner(seg, r.Method, path, named, def)
 		}
 		if api == nil {
 			if id := h.componentOwner(seg); id != "" && !hubOwns(mux, seg) {
@@ -582,21 +586,19 @@ func (h *Hub) extensionAPIs(next http.Handler, mux *http.ServeMux) http.Handler 
 			next.ServeHTTP(w, r)
 			return
 		}
-		if !slices.Contains(migratablePrefixes, seg) && hubOwns(mux, seg) {
+		if !slices.Contains(migratablePrefixes, seg) && !assistantwire.MigratableRecordingRoute(r.Method, path) && hubOwns(mux, seg) {
 			next.ServeHTTP(w, r)
 			return
 		}
-		// The manager whose extension serves the prefix answers, unless the request names another (or is an extension's:
-		// its own manager's, impliedManager). Served by several: the named one, the default, the built-in, the others
-		// by id (extPrefixOwner).
+		// The selected declaration's manager answers. A request naming another manager never crosses to the default
+		// or a manager that merely reports the same prefix.
 		relay := func(w http.ResponseWriter, r *http.Request) {
-			named, err := impliedManager(r)
-			if err != nil {
-				writeErrCode(w, http.StatusForbidden, codeOtherManager, err)
+			if namedErr != nil {
+				writeErrCode(w, http.StatusForbidden, codeOtherManager, namedErr)
 				return
 			}
-			if id := h.extPrefixOwner(seg, named, h.defaultOwner(r.Context())); id != "" && (named == "" || id == named) {
-				h.relayTo(w, r, false, id)
+			if ownerID != "" && (named == "" || ownerID == named) {
+				h.relayTo(w, r, false, ownerID)
 				return
 			}
 			h.relayToManager(w, r, false)
