@@ -15,12 +15,17 @@ type config struct {
 	titles           Titles
 	agents           AgentPort
 	settings         Settings
+	followupFinder   FollowupFinder
 	notifier         Notifier
 	clock            Clock
 	events           EventSink
 	sameMachine      machineComparer
 	classifyDelivery func(error) bool
 }
+
+// Config is the exported alias of the option configuration record. Hosts
+// normally use the With… constructors rather than constructing one.
+type Config = config
 
 // WithSessions injects the session book (sessionport.Port).
 func WithSessions(p Sessions) Option {
@@ -50,6 +55,16 @@ func WithAgents(a AgentPort) Option {
 // WithSettings injects host settings.
 func WithSettings(s Settings) Option {
 	return func(c *config) { c.settings = s }
+}
+
+// WithFollowupFinder injects the narrow pending-follow-up existence lookup.
+func WithFollowupFinder(f FollowupFinder) Option {
+	return func(c *config) { c.followupFinder = f }
+}
+
+// WithFollowupLookup is an alias of WithFollowupFinder.
+func WithFollowupLookup(f FollowupFinder) Option {
+	return WithFollowupFinder(f)
 }
 
 // WithNotifier injects push/event delivery.
@@ -88,6 +103,7 @@ type Service struct {
 	titles           Titles
 	agents           AgentPort
 	settings         Settings
+	followupFinder   FollowupFinder
 	notifier         Notifier
 	clock            Clock
 	events           EventSink
@@ -115,6 +131,7 @@ func New(opts ...Option) *Service {
 		titles:           cfg.titles,
 		agents:           cfg.agents,
 		settings:         cfg.settings,
+		followupFinder:   cfg.followupFinder,
 		notifier:         cfg.notifier,
 		clock:            cfg.clock,
 		events:           cfg.events,

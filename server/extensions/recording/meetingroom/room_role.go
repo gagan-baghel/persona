@@ -83,7 +83,7 @@ func CaptionAskID(recordingID, key string) string {
 // record was created (false for an idempotent replay or cooldown reuse).
 func (s *Service) AddCaptionAsk(recordingID, key string, at float64, now time.Time) (*liveAsk, bool, error) {
 	id := CaptionAskID(recordingID, key)
-	a, err := ParseAsk(AskRequest{ID: id, At: &at, Captions: true})
+	a, err := ParseAsk(AskRequest{ID: id, RecordingID: recordingID, At: &at, Captions: true})
 	if err != nil {
 		return nil, false, err
 	}

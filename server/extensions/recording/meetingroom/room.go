@@ -63,18 +63,74 @@ type roomBindings struct {
 
 func newRoomBindings() *roomBindings { return &roomBindings{byID: map[string]*roomBinding{}} }
 
-// Get returns the binding for id.
+// cloneBinding keeps callers from mutating a stored record after the lock is
+// released. roomLean contains only value fields, so a shallow copy is complete.
+func cloneBinding(r *roomBinding) *roomBinding {
+	if r == nil {
+		return nil
+	}
+	cp := *r
+	return &cp
+}
+
+// Get returns a copy of the binding for id. Mutating it does not change the
+// registry; use Update for read-modify-write transitions.
 func (b *roomBindings) Get(id string) *roomBinding {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	return b.byID[id]
+	return cloneBinding(b.byID[id])
 }
 
-// Put stores a binding.
+// Put stores a copy of r.
 func (b *roomBindings) Put(r *roomBinding) {
+	if r == nil {
+		return
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.byID[r.ID] = r
+	b.byID[r.ID] = cloneBinding(r)
+}
+
+// Update applies fn to the stored binding under the write lock, creating it
+// when absent, and returns a copy of the result.
+func (b *roomBindings) Update(id string, fn func(*roomBinding)) *roomBinding {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	r := b.byID[id]
+	if r == nil {
+		r = &roomBinding{ID: id}
+		b.byID[id] = r
+	}
+	if fn != nil {
+		fn(r)
+	}
+	return cloneBinding(r)
+}
+
+// BeginEnding atomically marks id as stopping. It reports whether an earlier
+// call already marked it.
+func (b *roomBindings) BeginEnding(id string, at time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	r := b.byID[id]
+	if r == nil {
+		r = &roomBinding{ID: id}
+		b.byID[id] = r
+	}
+	if !r.EndingAt.IsZero() {
+		return true
+	}
+	r.EndingAt = at
+	return false
+}
+
+// ClearEnding removes a stop marker after the stop frame could not be sent.
+func (b *roomBindings) ClearEnding(id string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if r := b.byID[id]; r != nil {
+		r.EndingAt = time.Time{}
+	}
 }
 
 // Delete removes a binding.
@@ -82,6 +138,36 @@ func (b *roomBindings) Delete(id string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	delete(b.byID, id)
+}
+
+// DeleteSession removes any binding whose room conversation is session.
+func (b *roomBindings) DeleteSession(session string) {
+	if session == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for id, r := range b.byID {
+		if r.Session == session {
+			delete(b.byID, id)
+		}
+	}
+}
+
+// GetBySession returns a copy of the binding whose real room conversation is
+// session.
+func (b *roomBindings) GetBySession(session string) *roomBinding {
+	if session == "" {
+		return nil
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	for _, r := range b.byID {
+		if r.Session == session {
+			return cloneBinding(r)
+		}
+	}
+	return nil
 }
 
 // RoomOf asks the session book which recording owns machine's session.
@@ -108,38 +194,77 @@ func (s *Service) IsRoom(session string) bool {
 	return s.sessions.IsRoom(session)
 }
 
-// BindRoom registers machine's session as the room for recording domain with
-// the given tools. No tools means the host default list (the port adapter
-// applies its default). It also keeps the local projection in sync.
-func (s *Service) BindRoom(ctx context.Context, machine, id, domain string, tools ...string) error {
+// BindRoom registers the room conversation for recording. roomSession is the
+// real conversation id; when it is empty, or when the caller passes the
+// recording id in both positions, the deterministic room session is used. An
+// already stored session takes precedence over deriving a new one. The second
+// id passed to the session book is the recording/domain id, never the room
+// conversation id. The local projection is keyed by recording id and retains
+// the real session id for cleanup.
+func (s *Service) BindRoom(ctx context.Context, machine, roomSession, recording string, tools ...string) error {
 	if s.sessions == nil {
 		return ErrPortMissing
 	}
-	if err := s.sessions.GuestSetRoom(ctx, machine, id, domain, tools...); err != nil {
+	recordingID := recording
+	if recordingID == "" {
+		recordingID = roomSession
+	}
+	sessionID := roomSession
+	if sessionID == "" || sessionID == recordingID {
+		if r := s.rooms.bindings.Get(recordingID); r != nil && r.Session != "" && r.Session != recordingID {
+			sessionID = r.Session
+		} else {
+			sessionID = roomSessionID(recordingID)
+		}
+	}
+	domain := recording
+	if domain == "" {
+		domain = recordingID
+	}
+	if err := s.sessions.GuestSetRoom(ctx, machine, sessionID, domain, tools...); err != nil {
 		return err
 	}
-	r := s.rooms.bindings.Get(id)
-	if r == nil {
-		r = &roomBinding{ID: id}
-		s.rooms.bindings.Put(r)
-	}
-	r.Machine = machine
-	r.Session = roomSessionID(id)
-	if len(tools) > 0 {
-		r.State = RoomReady
-	}
+	s.rooms.bindings.Update(recordingID, func(r *roomBinding) {
+		r.Machine = machine
+		r.Session = sessionID
+		if len(tools) > 0 {
+			r.State = RoomReady
+		}
+	})
 	return nil
 }
 
+// roomSessionFor resolves the real guest/room conversation id for a recording
+// key (or for a session id itself when that is what the caller passes).
+func (s *Service) roomSessionFor(id string) string {
+	if r := s.rooms.bindings.Get(id); r != nil && r.Session != "" {
+		return r.Session
+	}
+	if r := s.rooms.bindings.GetBySession(id); r != nil {
+		return id
+	}
+	if s.sessions != nil && s.sessions.IsRoom(id) {
+		return id
+	}
+	return roomSessionID(id)
+}
+
+func (s *Service) forgetRoom(id, session string) {
+	s.rooms.bindings.Delete(id)
+	s.rooms.bindings.DeleteSession(session)
+}
+
 // DropRoom forgets a guest/room conversation in the session book and the local
-// projection. It is idempotent.
+// projection. It is idempotent. The session book receives the stored room
+// conversation id, not the recording id.
 func (s *Service) DropRoom(ctx context.Context, id string) error {
+	session := s.roomSessionFor(id)
 	if s.sessions != nil {
-		if err := s.sessions.GuestDrop(ctx, id); err != nil {
+		if err := s.sessions.GuestDrop(ctx, session); err != nil {
 			return err
 		}
 	}
-	s.rooms.bindings.Delete(id)
+	s.forgetRoom(id, session)
 	return nil
 }
 
@@ -148,17 +273,11 @@ func roomSessionID(recordingID string) string {
 	return livealgo.MeetingSessionID(recordingID, "room")
 }
 
-// SetAttendance updates the room role and returns the desired told marker via
-// RoomTold. The route accepts only participant/listener here; notes/off are set
-// by other surfaces.
+// SetAttendance updates the room role and returns a copy of the binding. The
+// route accepts only participant/listener here; notes/off are set by other
+// surfaces.
 func (s *Service) SetAttendance(id string, role AttendanceRole) *roomBinding {
-	r := s.rooms.bindings.Get(id)
-	if r == nil {
-		r = &roomBinding{ID: id}
-		s.rooms.bindings.Put(r)
-	}
-	r.Attendance = role
-	return r
+	return s.rooms.bindings.Update(id, func(r *roomBinding) { r.Attendance = role })
 }
 
 // RoomTold computes the marker the room should be told for its role, porting
@@ -229,11 +348,17 @@ type roomLookInput struct {
 	Now        time.Time
 }
 
+// RoomLookInput is the exported alias of the look-transition input.
+type RoomLookInput = roomLookInput
+
 type roomLookDecision struct {
 	NextState RoomState
 	Delay     time.Duration
 	Start     bool
 }
+
+// RoomLookDecision is the exported alias of the look-transition result.
+type RoomLookDecision = roomLookDecision
 
 // DecideRoomLook ports the state transitions that need no IO:
 //   - none/"" : start when attending and not ended;

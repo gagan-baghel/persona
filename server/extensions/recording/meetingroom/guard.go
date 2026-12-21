@@ -93,11 +93,17 @@ type guardInput struct {
 	Bot         bool
 }
 
+// GuardInput is the exported alias of a reminder-check input.
+type GuardInput = guardInput
+
 // GuardResult is what one guard check decided.
 type guardResult struct {
 	Due     []reminder
 	AutoEnd bool
 }
+
+// GuardResult is the exported alias of a reminder-check result.
+type GuardResult = guardResult
 
 // Check evaluates the reminders at now under policy. It performs no IO and does
 // not mutate the run's stopped state; the caller sends frames/pushes and runs

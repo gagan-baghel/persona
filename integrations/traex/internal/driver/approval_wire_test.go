@@ -750,3 +750,135 @@ func TestHandleApprovalFileChangeUsesItemStartedPaths(t *testing.T) {
 		t.Fatalf("second summary leaked stale path: %q", sum)
 	}
 }
+
+func TestNodeUserInputRejectsDuplicateWordingAndIDsBeforeCreate(t *testing.T) {
+	home := t.TempDir()
+	sockDir, err := os.MkdirTemp("/tmp", "traex-user-input-dup-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+
+	createCalls := 0
+	node := fakenode.Start(t, fakenode.Options{
+		Dir: sockDir,
+		OnRequest: func(method string, params json.RawMessage) (any, error) {
+			if method != interactionCreateMethod {
+				return nil, fmt.Errorf("unexpected method %s", method)
+			}
+			createCalls++
+			return map[string]any{"answers": map[string]string{
+				"Pick target?": "staging",
+				"Pick region?": "us-west",
+			}}, nil
+		},
+	})
+
+	d, err := New(Config{
+		Home:         home,
+		SocketPath:   node.SocketPath,
+		PollInterval: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	d.UseNodeApproval()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		_ = d.Close()
+	})
+	if err := d.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	readyCtx, readyCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer readyCancel()
+	if _, err := d.WaitReady(readyCtx); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+
+	const (
+		nodeSID  = "node-dup-user-input"
+		threadID = "thread-dup-user-input"
+	)
+	d.identity.Bind(nodeSID, threadID, true, ownedStarted)
+	st := d.stateFor(nodeSID)
+	d.mu.Lock()
+	st.AppThread = threadID
+	st.CWD = "/work/repo"
+	st.owned = true
+	d.mu.Unlock()
+
+	runCase := func(rawJSON string) string {
+		t.Helper()
+		raw := json.RawMessage(rawJSON)
+		var parsed appserver.ApprovalRequest
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		parsed.Raw = raw
+		callCtx, callCancel := context.WithTimeout(ctx, 5*time.Second)
+		defer callCancel()
+		got, err := d.handleApproval(callCtx, &appserver.ServerRequest{
+			Method: appserver.RequestUserInput,
+			Params: raw,
+		}, &parsed)
+		if err != nil {
+			t.Fatalf("handleApproval: %v", err)
+		}
+		return marshalJSONString(t, got)
+	}
+
+	// 1. Duplicate trimmed question wording must be rejected locally without calling interaction.create.
+	gotDupText := runCase(`{
+		"threadId":"thread-dup-user-input",
+		"turnId":"turn-1",
+		"itemId":"ask-dup-text",
+		"questions":[
+			{"id":"q1","question":"Pick target?","options":[{"label":"staging"}]},
+			{"id":"q2","question":"  Pick target?  ","options":[{"label":"prod"}]}
+		]
+	}`)
+	if gotDupText != `{"answers":{}}` {
+		t.Fatalf("duplicate wording reply = %s, want empty answers", gotDupText)
+	}
+	if createCalls != 0 {
+		t.Fatalf("duplicate wording invoked interaction.create %d times, want 0", createCalls)
+	}
+
+	// 2. Duplicate question IDs must also be rejected locally without calling interaction.create.
+	gotDupID := runCase(`{
+		"threadId":"thread-dup-user-input",
+		"turnId":"turn-1",
+		"itemId":"ask-dup-id",
+		"questions":[
+			{"id":"q1","question":"Pick target?","options":[{"label":"staging"}]},
+			{"id":" q1 ","question":"Pick region?","options":[{"label":"us-west"}]}
+		]
+	}`)
+	if gotDupID != `{"answers":{}}` {
+		t.Fatalf("duplicate id reply = %s, want empty answers", gotDupID)
+	}
+	if createCalls != 0 {
+		t.Fatalf("duplicate id invoked interaction.create %d times, want 0", createCalls)
+	}
+
+	// 3. Distinct wording and IDs still create a card and map answers.
+	gotValid := runCase(`{
+		"threadId":"thread-dup-user-input",
+		"turnId":"turn-1",
+		"itemId":"ask-valid",
+		"questions":[
+			{"id":"q1","question":"Pick target?","options":[{"label":"staging"}]},
+			{"id":"q2","question":"Pick region?","options":[{"label":"us-west"}]}
+		]
+	}`)
+	if createCalls != 1 {
+		t.Fatalf("valid questions invoked interaction.create %d times, want 1", createCalls)
+	}
+	wantValid := `{"answers":{"q1":{"answers":["staging"]},"q2":{"answers":["us-west"]}}}`
+	if gotValid != wantValid {
+		t.Fatalf("valid reply = %s, want %s", gotValid, wantValid)
+	}
+}

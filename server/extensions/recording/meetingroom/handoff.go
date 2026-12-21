@@ -76,13 +76,17 @@ type handoffInput struct {
 type HandoffInput = handoffInput
 
 // ParseHandoff validates and normalizes the handoff command. Title is one-line
-// and capped at 120 runes; text at maxMeetingTextRunes.
+// and capped at 120 runes; text is trimmed but never silently shortened: over
+// 8000 runes is the same 400 text_too_long rejection as Core.
 func ParseHandoff(in handoffInput) (handoffInput, error) {
 	if strings.TrimSpace(in.Machine) == "" || strings.TrimSpace(in.Session) == "" {
 		return handoffInput{}, ErrInvalidRequest
 	}
+	in.Text = strings.TrimSpace(in.Text)
+	if runeCount(in.Text) > maxHandoffTextRunes {
+		return handoffInput{}, ErrInvalidRequest
+	}
 	in.Title = cutRunes(oneLine(in.Title), maxHandoffTitleRunes)
-	in.Text = trimRunes(in.Text, maxHandoffTextRunes)
 	return in, nil
 }
 

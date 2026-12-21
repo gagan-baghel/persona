@@ -3,6 +3,7 @@ package meetingroom
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -232,8 +233,12 @@ func TestBindAndDropRoom(t *testing.T) {
 	if err := s.DropRoom(ctx, "rec1"); err != nil {
 		t.Fatal(err)
 	}
-	if len(sessions.dropped) != 1 || sessions.dropped[0] != "rec1" {
-		t.Fatalf("dropped = %v", sessions.dropped)
+	wantSession := roomSessionID("rec1")
+	if len(sessions.dropped) != 1 || sessions.dropped[0] != wantSession {
+		t.Fatalf("dropped = %v, want %q", sessions.dropped, wantSession)
+	}
+	if r := s.rooms.bindings.Get("rec1"); r != nil {
+		t.Fatalf("binding remained: %+v", r)
 	}
 }
 
@@ -251,4 +256,93 @@ func TestFeedMeetingNamePrecedenceAndCap(t *testing.T) {
 	if got := FeedMeetingName(long, "", ""); runeCount(got) != 100 {
 		t.Fatalf("cap = %d", runeCount(got))
 	}
+}
+
+func TestBindAndDropUsesRealRoomSession(t *testing.T) {
+	sessions := newFakeSessions()
+	docs := &fakeDocs{}
+	s := New(WithSessions(sessions), WithDocs(docs))
+	ctx := context.Background()
+
+	if err := s.BindRoom(ctx, "m", "room-actual", "rec-1"); err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok, err := s.RoomOf(ctx, "m", "room-actual"); err != nil || !ok || rec != "rec-1" {
+		t.Fatalf("RoomOf(actual) = %q %v %v", rec, ok, err)
+	}
+	if sessions.IsRoom(roomSessionID("rec-1")) {
+		t.Fatal("must not register the derived id when a real room session was supplied")
+	}
+	if r := s.rooms.bindings.Get("rec-1"); r == nil || r.Session != "room-actual" || r.ID != "rec-1" {
+		t.Fatalf("binding = %+v", r)
+	}
+
+	out, err := s.StopMeeting(ctx, "rec-1", StopOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.State != StopEnded {
+		t.Fatalf("stop = %+v", out)
+	}
+	if len(sessions.dropped) != 1 || sessions.dropped[0] != "room-actual" {
+		t.Fatalf("dropped = %v, want room-actual", sessions.dropped)
+	}
+	if r := s.rooms.bindings.Get("rec-1"); r != nil {
+		t.Fatalf("binding remained after stop: %+v", r)
+	}
+}
+
+func TestRoomBindingGetReturnsIndependentCopy(t *testing.T) {
+	b := newRoomBindings()
+	b.Put(&roomBinding{ID: "rec", Attendance: RoleParticipant, Session: "room-1"})
+
+	got := b.Get("rec")
+	got.Attendance = RoleOff
+	got.Session = "mutated"
+	again := b.Get("rec")
+	if again.Attendance != RoleParticipant || again.Session != "room-1" {
+		t.Fatalf("stored binding changed through Get: %+v", again)
+	}
+
+	updated := b.Update("rec", func(r *roomBinding) { r.Attendance = RoleListener })
+	updated.Attendance = RoleOff
+	if stored := b.Get("rec"); stored.Attendance != RoleListener {
+		t.Fatalf("Update result aliases stored record: %+v", stored)
+	}
+}
+
+func TestRoomBindingConcurrentReadWrite(t *testing.T) {
+	b := newRoomBindings()
+	b.Put(&roomBinding{ID: "rec", Session: "room-1"})
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(g int) {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				if r := b.Get("rec"); r != nil {
+					// Mutating a returned copy must never touch registry state.
+					r.Session = "reader-local"
+					r.Attendance = RoleOff
+				}
+				b.Update("rec", func(r *roomBinding) {
+					if i%2 == 0 {
+						r.Attendance = RoleParticipant
+					} else {
+						r.Attendance = RoleListener
+					}
+					if i%10 == 0 {
+						r.EndingAt = time.Unix(int64(i), 0)
+					}
+				})
+				if i%50 == 0 {
+					b.Put(&roomBinding{ID: "other", Session: "room-2"})
+				}
+				if i%97 == 0 {
+					b.Delete("other")
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
 }

@@ -54,7 +54,7 @@ export AGY_ACCOUNT=c; exec agy "$@"
 		t.Fatalf("PATH launchers = %v", got)
 	}
 	for _, l := range scan.list {
-		if l.Agent != agyAgent || l.RuntimeFallback || l.BaseURL != "" || l.ConfigDir != "" {
+		if l.Agent != agyAgent || !l.RunHere || l.RuntimeFallback || l.BaseURL != "" || l.ConfigDir != "" {
 			t.Errorf("Antigravity launcher = %+v", l)
 		}
 	}

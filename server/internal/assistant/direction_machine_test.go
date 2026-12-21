@@ -174,8 +174,8 @@ func TestAssistantViewAndConversationsListIncludeNonHubLeader(t *testing.T) {
 	if err != nil || !strings.Contains(readOut, "Status from box") || strings.Contains(readOut, `"segments"`) {
 		t.Fatalf("conversation_read = %q, %v", readOut, err)
 	}
-	if got, err := e.s.toolConversationRead(ctx, "conv1", json.RawMessage(`{"id":"lead-box-12345","include_segments":false}`)); err != nil || got != readOut {
-		t.Fatalf("explicit false changed the read: %q, %v", got, err)
+	if got, err := e.s.toolConversationRead(ctx, "conv1", json.RawMessage(`{"id":"lead-box-12345","include_segments":false,"segment":"","query":""}`)); err != nil || got != readOut {
+		t.Fatalf("explicit defaults changed the read: %q, %v", got, err)
 	}
 
 	sendOut, err := e.s.toolConversationSend(ctx, "conv1", json.RawMessage(`{"id":"lead-box-12345","text":"Check the release status"}`))

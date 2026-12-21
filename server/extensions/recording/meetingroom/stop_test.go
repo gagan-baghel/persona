@@ -24,11 +24,24 @@ func TestStopFrameDeliveredThenEndMeeting(t *testing.T) {
 	if out.State != StopStopping || out.Changed != true {
 		t.Fatalf("stop out = %+v", out)
 	}
-	if docs.stopCount() != 1 {
-		t.Fatalf("docs stops = %d", docs.stops)
+	if docs.stopCount() != 0 {
+		t.Fatalf("docs closed before grace: stops = %d", docs.stopCount())
 	}
 	if summaries.calls != 0 || titles.calls != 0 {
 		t.Fatal("triggers must wait for the grace EndMeeting")
+	}
+
+	// A repeated stop inside the grace window is still stopping and must not
+	// close the document or send another frame.
+	again, err := s.StopMeeting(ctx, "rec1", StopOptions{Machine: "m", Session: "room-s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.State != StopStopping || again.Changed {
+		t.Fatalf("repeated stop = %+v", again)
+	}
+	if docs.stopCount() != 0 || len(agents.stopFrames) != 1 {
+		t.Fatalf("repeated stop closed doc or resent frame: docs=%d frames=%v", docs.stopCount(), agents.stopFrames)
 	}
 
 	out2, err := s.EndMeeting(ctx, "rec1", StopOptions{TriggerMinutes: true, TriggerTitles: true})
@@ -38,11 +51,14 @@ func TestStopFrameDeliveredThenEndMeeting(t *testing.T) {
 	if out2.State != StopEnded || !out2.Minutes || !out2.Titles {
 		t.Fatalf("end outcome = %+v", out2)
 	}
+	if docs.stopCount() != 1 {
+		t.Fatalf("hubEnd stops = %d", docs.stopCount())
+	}
 	if summaries.calls != 1 || titles.calls != 1 {
 		t.Fatalf("triggers minutes=%d titles=%d", summaries.calls, titles.calls)
 	}
-	if len(sessions.dropped) != 1 || sessions.dropped[0] != "rec1" {
-		t.Fatalf("guest drops = %v", sessions.dropped)
+	if len(sessions.dropped) != 1 || sessions.dropped[0] != "room-s" {
+		t.Fatalf("guest drops = %v, want the real room session room-s", sessions.dropped)
 	}
 }
 

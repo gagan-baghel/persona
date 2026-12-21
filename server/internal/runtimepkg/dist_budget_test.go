@@ -806,10 +806,21 @@ func TestDistBudget(t *testing.T) {
 	// Hardening OpenCode companion permission shell gates, abort checks, and the gate epoch
 	// (`integrations/opencode/lib/companion.js`, #37178) adds 224 B packed (555,386 B -> 555,610 B, exact measured
 	// size with Go 1.27.1); it is the only packed-package change after de45022edf.
-	// Short-circuiting Antigravity silent supervision_finish turns and folding trailing empty-reply/generation-error
-	// noise in `integrations/antigravity/lib/{map,runtime}.js` brings the merged packed size to 559,356 B
-	// on latest origin/main (exact measured size).
-	const budget = 559_356
+	// That ceiling was already overtaken at its squash merge b570cc1c81 (555,663 B): paseo's WebSocket reconnect
+	// recovery (#36995) merged between the #37346 branch base 433ac68a15 and the squash merge (+53 B). Main then
+	// measured 559,466 B packed with Go 1.27.1 at 129f7ef47c (+3,803 B over b570cc1c81), from merged runtime fixes:
+	// pi +1,093 B (#37056/#37094/#37167/#37460/#37585/#37623/#37680/#37736), runtime-sdk +737 B
+	// (#37098/#37505/#37584/#37694, one shared part embedded by all six runtime packages), kiro +548 B
+	// (#37427/#37541/#37629/#37672/#37797/#37828/#37920), opencode +482 B
+	// (#37266/#37818/#37853/#37863/#37872/#37892/#37898/#37901), paseo +297 B
+	// (#37077/#37482/#37730/#37810/#37844/#37867/#37910/#37927), dsh +256 B
+	// (#37245/#37367/#37443/#37528/#37624/#37756/#37774), antigravity +215 B (#37353), and
+	// claude-code-plugin +175 B (#37425/#37549/#37696). After that, short-circuiting Antigravity silent
+	// supervision_finish turns and folding trailing empty-reply/generation-error noise in
+	// `integrations/antigravity/lib/{map,runtime}.js` (#37345) added 1,489 B packed and #37937
+	// (`integrations/opencode/lib/models.js`) added 107 B; main measures 561,062 B at 95fb910e9a.
+	// Raise the ceiling to the exact measured size (#37912).
+	const budget = 561_062
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

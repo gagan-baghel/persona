@@ -112,11 +112,42 @@ type AgentPort interface {
 	SendStopFrame(machine, session string) bool
 }
 
+// FollowupLocation identifies an existing follow-up conversation found after
+// an unsettled creation. Machine/Session may be empty when the lookup only
+// knows that the pending conversation is absent; found carries existence.
+type followupLocation struct {
+	Machine string
+	Session string
+}
+
+// FollowupLocation is the exported alias of the found conversation.
+type FollowupLocation = followupLocation
+
+// FollowupFinder is the narrow restart-recovery lookup Core performs with
+// Session + origin search: the conversation under the pending id, else the
+// conversation whose origin is this recording's follow-up. An error means the
+// host could not tell, and SendFollowup leaves the pending record untouched.
+type FollowupFinder interface {
+	FindFollowup(ctx context.Context, recordingID, machine, session string) (FollowupLocation, bool, error)
+}
+
+// FollowupFinderFunc adapts a function to FollowupFinder.
+type FollowupFinderFunc func(ctx context.Context, recordingID, machine, session string) (FollowupLocation, bool, error)
+
+// FindFollowup calls f.
+func (f FollowupFinderFunc) FindFollowup(ctx context.Context, recordingID, machine, session string) (FollowupLocation, bool, error) {
+	return f(ctx, recordingID, machine, session)
+}
+
 // MainChat is the owner's configured main chat.
 type mainChat struct {
 	Machine string
 	Session string
 }
+
+// MainChat is the exported alias required to implement Settings outside this
+// package.
+type MainChat = mainChat
 
 // Settings supplies host configuration the room rules read.
 type Settings interface {
@@ -134,6 +165,10 @@ type guardPolicy struct {
 	Keep        time.Duration
 	AutoEndWait time.Duration
 }
+
+// GuardPolicy is the exported alias required to implement Settings outside
+// this package.
+type GuardPolicy = guardPolicy
 
 // Notifier delivers reminder pushes and structured meeting events. Every
 // callback is optional on the service; the host adapter maps them to its

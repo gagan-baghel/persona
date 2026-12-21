@@ -42,6 +42,9 @@ type fakeSessions struct {
 	rooms  map[string]string
 	isRoom map[string]bool
 
+	guestErr error
+	roomErr  error
+
 	dropped []string
 }
 
@@ -117,20 +120,29 @@ func (f *fakeSessions) SessionJustMeMarkLease(machine, session string) (rollback
 func (f *fakeSessions) GuestOf(ctx context.Context, machine, session string) ([]string, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.guestErr != nil {
+		return nil, false, f.guestErr
+	}
 	tools, ok := f.guests[machine+"\x00"+session]
 	return tools, ok, nil
 }
 func (f *fakeSessions) RoomOf(ctx context.Context, machine, session string) (string, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.roomErr != nil {
+		return "", false, f.roomErr
+	}
 	room, ok := f.rooms[machine+"\x00"+session]
 	return room, ok, nil
 }
 func (f *fakeSessions) GuestSetRoom(ctx context.Context, machine, id, domain string, tools ...string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.guests[machine+"\x00"+roomSessionID(id)] = tools
-	f.rooms[machine+"\x00"+roomSessionID(id)] = id
+	// Faithfully record the real conversation id and the recording/domain id;
+	// the production adapter does not derive either one.
+	f.guests[machine+"\x00"+id] = tools
+	f.rooms[machine+"\x00"+id] = domain
+	f.isRoom[id] = true
 	return nil
 }
 func (f *fakeSessions) GuestDrop(ctx context.Context, id string) error {
@@ -174,6 +186,7 @@ type fakeAgents struct {
 	startCalls []startCall
 	spoke      []string
 	stopFrames []string
+	order      []string
 	stopAnswer bool
 }
 
@@ -189,12 +202,14 @@ func (a *fakeAgents) StartAgent(ctx context.Context, req startRequest) (startRes
 func (a *fakeAgents) SendTurn(ctx context.Context, req sendRequest) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.order = append(a.order, "send")
 	a.sendCalls = append(a.sendCalls, sentCall{req: req})
 	return a.sendErr
 }
 func (a *fakeAgents) UserSpoke(machine, session string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.order = append(a.order, "spoke")
 	a.spoke = append(a.spoke, machine+"/"+session)
 }
 func (a *fakeAgents) SendStopFrame(machine, session string) bool {

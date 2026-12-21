@@ -293,6 +293,19 @@ func TestDeclineAndExpiryFailClosed(t *testing.T) {
 	})
 }
 
+func TestBorrowRejectsHistoryBeforeApproval(t *testing.T) {
+	h, b := newHost(t, "main-history")
+	for _, key := range []string{"segment", "query"} {
+		text, handled, err := b.Read(t.Context(), "main-history", args(t, map[string]any{Arg: "health", key: "1"}))
+		if !handled || err == nil || !strings.Contains(err.Error(), key) || text != "" {
+			t.Fatalf("%s: handled=%v err=%v text=%q", key, handled, err, text)
+		}
+	}
+	if len(h.cards) != 0 || len(h.reads) != 0 || h.listCalls != 0 {
+		t.Fatal("a historical borrow reached approval or the private source")
+	}
+}
+
 func TestApprovedBorrowIsCappedMarkedAndAsksEveryTime(t *testing.T) {
 	t.Parallel()
 	h, b := newHost(t, "main-ok")

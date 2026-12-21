@@ -300,7 +300,9 @@ func (d ExecDecl) chatResolve(machine string, base, patch proto.ExecutionSpec) E
 		s.Effort = SanitizeSwitchEffort(s.Runtime, s.Effort)
 	}
 	v := d.Resolve(s, machine)
-	if patch.Model == "" || patch.Channel != "" || patch.Runtime != "" {
+	// A shortcut names its runtime but leaves the connection open. Let a model offered by another
+	// connection of that same runtime use the fallback below instead of staying refused on the current one.
+	if patch.Model == "" || patch.Channel != "" || (patch.Runtime != "" && patch.Runtime != base.Runtime) {
 		return v
 	}
 	m, _, listed := FindModel(d.channelOn(base.Channel, machine), patch.Model)
