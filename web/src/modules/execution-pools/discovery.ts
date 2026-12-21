@@ -485,6 +485,7 @@ export async function discoverNativeModels(
     signal?: AbortSignal;
   } = {},
 ): Promise<NativeModelsDiscoverResult> {
+  opts.signal?.throwIfAborted();
   const targets = (opts.machines ?? []).filter((m) => m.id.trim() !== "");
   if (targets.length === 0) {
     throw new ApiError(503, "no online computer available", { code: "node_offline" });
@@ -499,12 +500,14 @@ export async function discoverNativeModels(
   let succeeded = 0;
 
   for (const target of targets) {
+    opts.signal?.throwIfAborted();
     try {
       const res = await launcherModels(target.id, runtime, {
         refresh: opts.refresh ?? true,
         signal: opts.signal,
         dedupe: false,
       });
+      opts.signal?.throwIfAborted();
       if (!res) {
         if (firstErr === null) {
           firstErr = new ApiError(401, "local sign-in returned no model list", { code: "models_empty" });
@@ -533,6 +536,7 @@ export async function discoverNativeModels(
       mergedNative = mergeChannelModelLists(mergedNative, split.native);
       mergedGateway = mergeChannelModelLists(mergedGateway, split.gateway);
     } catch (err) {
+      if (opts.signal?.aborted) throw err;
       if (firstErr === null) firstErr = err;
     }
   }
