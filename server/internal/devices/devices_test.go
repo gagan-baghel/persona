@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 // testNode is a node in this process: it answers what the manager asks, records it, and can send events and
@@ -395,6 +396,31 @@ func TestASlowNodeHoldsUpOnlyItsOwnEvents(t *testing.T) {
 	note("fast", "hi")
 	eventually(t, 2*time.Second, "the other machine's event", func() bool { return len(fast.eventsSeen()) == 1 })
 	eventually(t, 5*time.Second, "the stalled machine connected again", func() bool { return len(slow.seen("node.info")) >= 2 })
+}
+
+// The hub's report of a send the node answered queued (session.input_queued, as the hub's test pins its frame,
+// testkit.HubQueuedInputFrame) is the assistant's: the manager's device layer leaves it to it (assistant.BusHub hands
+// every event of the hub's to Devices.Event first) and sends the node nothing of it, before or after what comes next.
+func TestTheHubsQueuedReportIsNotTheNodes(t *testing.T) {
+	d := newTestDevices(t)
+	n := &testNode{}
+	connectedMachine(t, d, "server", n)
+	var frame struct {
+		Event  string          `json:"event"`
+		Params json.RawMessage `json:"params"`
+	}
+	if err := json.Unmarshal([]byte(testkit.HubQueuedInputFrame), &frame); err != nil {
+		t.Fatal(err)
+	}
+	if d.Event(frame.Event, frame.Params) {
+		t.Fatalf("the device layer took %s", frame.Event)
+	}
+	after, _ := json.Marshal(devicewire.NodeEvent{MachineID: "server", Event: "test.after", Params: json.RawMessage(`{}`)})
+	d.Event(devicewire.EventNotify, after)
+	eventually(t, 3*time.Second, "the node hears test.after", func() bool { return len(n.eventsSeen()) > 0 })
+	if got := n.eventsSeen(); !slices.Equal(got, []string{"test.after {}"}) {
+		t.Fatalf("the node heard %q, want only test.after", got)
+	}
 }
 
 // What the hub opened on a node through the last bus connection ends on the node when a new one says hello (the hub
