@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/linkroles"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/closeout"
@@ -367,6 +368,7 @@ type reportItem struct {
 	tries   int  // sends already attempted for this change (0: the first send is pending)
 	cuts    int  // interrupted turns in a row so far, this one included (interrupted only)
 	cutOff  bool // these cuts make the task stuck: the one reaching reportStuckAfter, or a later one replacing it unsent
+	askOnly bool // report card already went out; retry only its unattempted decision card
 }
 
 type reportBook struct {
@@ -854,17 +856,11 @@ func (s *Service) sendReports() {
 		if t.Quiet && f.Sync && it.state != reportClosed {
 			continue // told in the main conversation, whose turns the chat mirrors (sync); closing is not told there
 		}
-		if quiet {
-			// Low-distraction mode (push_quiet.go): no progress, stuck or conclusion lines in the chat; the briefing and the
-			// board have them. A decision still gets its own answerable card.
+		// Low-distraction mode (push_quiet.go), only_conclusions, and ask-only retries skip the report card; a decision
+		// still gets its own answerable card.
+		if it.askOnly || quiet || f.OnlyConclusions && !reportConclusion(it.state) {
 			if it.state == reportNeeds && it.ix != nil {
 				asks = append(asks, it)
-			}
-			continue
-		}
-		if f.OnlyConclusions && !reportConclusion(it.state) {
-			if it.state == reportNeeds && it.ix != nil {
-				asks = append(asks, it) // the decision itself still reaches the owner
 			}
 			continue
 		}
@@ -909,11 +905,11 @@ func (s *Service) sendReports() {
 	for i, c := range cards {
 		if _, err := s.chat().Post(ctx, larkhost.Target{}, "", c, fallbacks[i], ""); err != nil {
 			if !s.tasks.turns.judging.StoppedErr(err) {
-				lapsed := errors.Is(err, db.ErrWriterLeaseLost)
-				if !lapsed {
+				notSent := errors.Is(err, roundbind.ErrSendNotStarted)
+				if !errors.Is(err, db.ErrWriterLeaseLost) {
 					s.logf("bots: report: %v", err)
 				}
-				s.requeueReports(append(keep, asks...), !lapsed)
+				s.requeueReports(append(keep, asks...), !notSent)
 			}
 			return
 		}
@@ -922,6 +918,8 @@ func (s *Service) sendReports() {
 }
 
 // postReportAsks: a decision to make gets its own card with the choices, answerable there, unless one is already in the chat.
+// Only decisions never attempted before a fence lapse are returned (marked askOnly so the report card is not reposted);
+// an AskPost interrupted mid-flight may already have landed and is never reposted.
 func (s *Service) postReportAsks(ctx context.Context, items []*reportItem) (left []*reportItem) {
 	for i, it := range items {
 		if ctx.Err() != nil {
@@ -931,16 +929,20 @@ func (s *Service) postReportAsks(ctx context.Context, items []*reportItem) (left
 			continue
 		}
 		if s.writerLease.Held().Err() != nil {
-			return append(left, slices.DeleteFunc(slices.Clone(items[i:]), func(r *reportItem) bool { return r.state != reportNeeds || r.ix == nil || s.botCardOut(r.ix.ID) })...)
+			for _, r := range items[i:] {
+				if r.state == reportNeeds && r.ix != nil && !s.botCardOut(r.ix.ID) {
+					cp := *r
+					cp.askOnly = true
+					left = append(left, &cp)
+				}
+			}
+			return left
 		}
 		actx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		s.larkModule().AskPost(actx, *it.ix)
 		cancel()
-		if ctx.Err() == nil && !s.botCardOut(it.ix.ID) && s.writerLease.Held().Err() != nil {
-			left = append(left, it)
-		}
 	}
-	return left
+	return nil
 }
 
 // stuck: the change says the task's goal is stuck — it did not start, or its turns were cut off reportStuckAfter times in
@@ -1038,11 +1040,11 @@ func (s *Service) requeueReports(items []*reportItem, countTry bool) {
 			}
 			continue // a newer change of this todo arrived meanwhile
 		}
+		if countTry && it.tries >= reportMaxRetries {
+			gaveUp = append(gaveUp, it.todo)
+			continue
+		}
 		if countTry {
-			if it.tries >= reportMaxRetries {
-				gaveUp = append(gaveUp, it.todo)
-				continue
-			}
 			it.tries++
 		}
 		b.pending[it.todo] = it

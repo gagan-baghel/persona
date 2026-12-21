@@ -734,11 +734,11 @@ func TestCloseStopsTheJudgmentBeingMade(t *testing.T) {
 	release()
 	<-closed
 	st.trackPostClose.Store(true)
-	if calls := hub.judgeCalls.Load() - callsAtClose; calls != 0 {
-		t.Fatalf("the closed service asked the model %d time(s) for a judgment it applies nothing of", calls)
-	}
-	if n := st.postCloseWrites.Load(); n != 0 {
-		t.Fatalf("the closed service performed %d store write(s) after Close returned", n)
+	if pollUntil(300*time.Millisecond, func() bool {
+		return hub.judgeCalls.Load()-callsAtClose != 0 || st.postCloseWrites.Load() != 0
+	}) {
+		t.Fatalf("the closed service remained active after Close returned: model_calls=%d store_writes=%d",
+			hub.judgeCalls.Load()-callsAtClose, st.postCloseWrites.Load())
 	}
 	st.trackPostClose.Store(false)
 	s = restartOnStore(t, hub, st)

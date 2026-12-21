@@ -56,3 +56,31 @@ func (g ReceiptGate) Release(ctx context.Context, w DelayedWait, token string, n
 func (g ReceiptGate) Complete(ctx context.Context, id, token string) error {
 	return g.gate(ctx, func(ctx context.Context) error { return g.c.CompleteDelayedWait(ctx, id, token) })
 }
+
+// PersistOrFallback persists w on a detached context bounded by timeout, refusing to arm when stopped or when err
+// reports shutdown (isStoppedErr), and falling back to an unpersisted in-memory recheck on transient store errors.
+func (g ReceiptGate) PersistOrFallback(
+	ctx context.Context,
+	w DelayedWait,
+	hasStore bool,
+	stopped func() bool,
+	detach func(context.Context, time.Duration) (context.Context, func()),
+	isStoppedErr func(error) bool,
+	logf func(string, ...any),
+	label string,
+) (DelayedWait, bool, bool) {
+	if w.Receipt == nil || w.Receipt.TodoID == "" || !hasStore {
+		return w, false, !stopped()
+	}
+	pctx, cancel := detach(ctx, 5*time.Second)
+	defer cancel()
+	selected, arm, err := g.Persist(pctx, w)
+	if isStoppedErr(err) {
+		return DelayedWait{}, false, false
+	}
+	if err != nil {
+		logf("%s %s/%s: %v", label, w.Receipt.MachineID, w.Receipt.SessionID, err)
+		return w, false, true
+	}
+	return selected, true, arm
+}

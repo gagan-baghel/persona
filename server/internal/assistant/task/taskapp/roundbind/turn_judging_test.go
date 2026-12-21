@@ -410,6 +410,13 @@ func TestJudgingBindEndsContextsWithFence(t *testing.T) {
 	} else {
 		unl()
 	}
+	// DoSend refused before fn runs wraps both ErrSendNotStarted and the fence cause.
+	if _, err := DoSend(c1, func(context.Context) (int, error) {
+		t.Fatal("DoSend ran fn while fence was lapsed")
+		return 0, nil
+	}); !errors.Is(err, ErrSendNotStarted) || !errors.Is(err, fenceErr) {
+		t.Fatalf("DoSend during lapse: err=%v, want ErrSendNotStarted + %v", err, fenceErr)
+	}
 	fenceMu.Lock()
 	var endRenewed context.CancelCauseFunc
 	fenceCtx, endRenewed = context.WithCancelCause(t.Context())
@@ -420,6 +427,22 @@ func TestJudgingBindEndsContextsWithFence(t *testing.T) {
 		t.Fatalf("BindSend after renewal: fenced=%v err=%v", fenced, renewed.Err())
 	} else {
 		unr()
+	}
+	// DoSend cancelled mid-send surfaces the fence cause WITHOUT ErrSendNotStarted (fn already ran).
+	midStarted := make(chan struct{})
+	midErrCh := make(chan error, 1)
+	go func() {
+		_, err := DoSend(c1, func(fctx context.Context) (int, error) {
+			close(midStarted)
+			<-fctx.Done()
+			return 0, fctx.Err()
+		})
+		midErrCh <- err
+	}()
+	<-midStarted
+	endRenewed(fenceErr)
+	if err := <-midErrCh; !errors.Is(err, fenceErr) || errors.Is(err, ErrSendNotStarted) {
+		t.Fatalf("DoSend cancelled mid-send: err=%v, want %v without ErrSendNotStarted", err, fenceErr)
 	}
 	j.Stop()
 	<-c1.Done()

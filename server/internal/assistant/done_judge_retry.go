@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -131,6 +132,9 @@ func (s *Service) deferFailedJudgmentProbe(ctx context.Context, id string, expec
 // deferred retry remains. A successful later pass overwrites this state with its verdict. A new turn starts at zero.
 // Stopped for good (stopTasks), no failure is counted and the judgment is left to the next service (deferred).
 func (s *Service) deferTaskDoneJudgment(ctx context.Context, t Todo, work time.Time, judgeErr error) (deferred bool, err error) {
+	if errors.Is(judgeErr, db.ErrWriterLeaseLost) && !s.tasks.turns.judging.Stopped() {
+		return true, nil
+	}
 	if t.Supervision == nil || judgeErr == nil || ai.IsPaused(judgeErr) || ai.IsNotConfigured(judgeErr) {
 		return false, judgeErr
 	}

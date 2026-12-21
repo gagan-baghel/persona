@@ -81,14 +81,26 @@ func BindSend(ctx context.Context) (_ context.Context, release func(), fenced bo
 	return b, rel, true
 }
 
-// DoSend runs fn with ctx bound via BindSend, returning context.Cause without calling fn when fenced and already ended.
-// If fn fails because the fence cancelled fctx while ctx stayed alive, DoSend surfaces context.Cause(fctx).
+// ErrSendNotStarted wraps a fence refusal that prevented fn from running at all (as opposed to an in-flight call
+// cancelled mid-send). Callers can distinguish "definitely never sent" from "may already have reached the peer".
+var ErrSendNotStarted = errors.New("outbound send refused before start")
+
+type notStartedErr struct{ cause error }
+
+func (e notStartedErr) Error() string { return e.cause.Error() }
+func (e notStartedErr) Unwrap() []error {
+	return []error{ErrSendNotStarted, e.cause}
+}
+
+// DoSend runs fn with ctx bound via BindSend, returning an error wrapping both ErrSendNotStarted and context.Cause
+// without calling fn when fenced and already ended. If fn fails because the fence cancelled fctx mid-send while ctx
+// stayed alive, DoSend surfaces context.Cause(fctx) without ErrSendNotStarted.
 func DoSend[T any](ctx context.Context, fn func(context.Context) (T, error)) (T, error) {
 	fctx, unfence, fenced := BindSend(ctx)
 	defer unfence()
 	if fenced && fctx.Err() != nil {
 		var zero T
-		return zero, context.Cause(fctx)
+		return zero, notStartedErr{cause: context.Cause(fctx)}
 	}
 	res, err := fn(fctx)
 	if err != nil && fenced && fctx.Err() != nil && ctx.Err() == nil {
@@ -97,12 +109,13 @@ func DoSend[T any](ctx context.Context, fn func(context.Context) (T, error)) (T,
 	return res, err
 }
 
-// CallSend runs fn with ctx bound via BindSend, returning context.Cause without calling fn when fenced and already ended.
+// CallSend runs fn with ctx bound via BindSend, returning ErrSendNotStarted + context.Cause without calling fn when
+// fenced and already ended.
 func CallSend(ctx context.Context, fn func(context.Context) error) error {
 	fctx, unfence, fenced := BindSend(ctx)
 	defer unfence()
 	if fenced && fctx.Err() != nil {
-		return context.Cause(fctx)
+		return notStartedErr{cause: context.Cause(fctx)}
 	}
 	err := fn(fctx)
 	if err != nil && fenced && fctx.Err() != nil && ctx.Err() == nil {

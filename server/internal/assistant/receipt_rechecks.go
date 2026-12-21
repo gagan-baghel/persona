@@ -30,20 +30,8 @@ func (s *Service) scheduleReconnectEndRecheck(ctx context.Context, machine, todo
 }
 
 func persistReceiptRecheck(ctx context.Context, s *Service, w schedule.DelayedWait, label string) (schedule.DelayedWait, bool, bool) {
-	if w.Receipt.TodoID == "" || s.store() == nil {
-		return w, false, !s.tasks.turns.judging.Stopped()
-	}
-	pctx, cancel := s.tasks.turns.judging.Detach(ctx, 5*time.Second)
-	defer cancel()
-	selected, arm, err := s.schedule().GatedReceipts(s.tasks.turns.judging.Write).Persist(pctx, w)
-	if s.tasks.turns.judging.StoppedErr(err) {
-		return schedule.DelayedWait{}, false, false
-	}
-	if err != nil {
-		s.logf("%s %s/%s: %v", label, w.Receipt.MachineID, w.Receipt.SessionID, err)
-		return w, false, true
-	}
-	return selected, true, arm
+	j := &s.tasks.turns.judging
+	return s.schedule().GatedReceipts(j.Write).PersistOrFallback(ctx, w, s.store() != nil, j.Stopped, j.Detach, j.StoppedErr, s.logf, label)
 }
 
 func (s *Service) runReconnectEndRecheck(ctx context.Context, w schedule.DelayedWait) (retry bool) {
