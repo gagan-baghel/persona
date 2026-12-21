@@ -1329,3 +1329,132 @@ func TestStopWakesBackoffAndCancelsConnecting(t *testing.T) {
 		})
 	})
 }
+
+func TestMountDDIServicesNotRefreshedRestartsWithoutBackoff(t *testing.T) {
+	t.Run("services_refreshed false restarts link immediately without backoff or stale device_info probe", func(t *testing.T) {
+		m, p := testManager(t, Record{Address: "192.0.2.5:49152"})
+		backoffMin = 30 * time.Second
+		backoffMax = 30 * time.Second
+		minGap = 10 * time.Second
+
+		var dialCount atomic.Int32
+		origDial := p.dial
+		m.dial = func(ctx context.Context, rec Record, path string, ep Endpoint) (Link, json.RawMessage, error) {
+			l, _, err := origDial(ctx, rec, path, ep)
+			if err != nil {
+				return nil, nil, err
+			}
+			if dialCount.Add(1) == 1 {
+				return l, json.RawMessage(`{"name":"Test Phone","ddi_mounted":false}`), nil
+			}
+			return l, json.RawMessage(`{"name":"Test Phone","ddi_mounted":true,"capabilities":{"screenshot":true,"input":true}}`), nil
+		}
+
+		var (
+			staleMu        sync.Mutex
+			staleLink      *fakeLink
+			staleInfoCalls atomic.Int32
+		)
+		p.handler = func(l *fakeLink, r request) {
+			staleMu.Lock()
+			isStale := l == staleLink
+			staleMu.Unlock()
+			if r.Op == opMountDDI {
+				staleMu.Lock()
+				staleLink = l
+				staleMu.Unlock()
+				l.answer(r, `{"mounted":true,"already":false,"image":"iOS.dmg","ticket":"apple","services_refreshed":false}`)
+				return
+			}
+			if isStale {
+				if r.Op == "device_info" {
+					staleInfoCalls.Add(1)
+				}
+				l.fail(r, bridgeDisconnected)
+				l.drop("the phone's services changed with the mounted disk image: connect again")
+				return
+			}
+			l.answer(r, `{"done":"`+r.Op+`"}`)
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if _, err := m.Call(ctx, testUDID, opMountDDI, json.RawMessage(`{}`)); err != nil {
+			t.Fatalf("mount_ddi: %v", err)
+		}
+		if got := staleInfoCalls.Load(); got != 0 {
+			t.Fatalf("sent %d device_info probe(s) to stale link after services_refreshed=false, want 0", got)
+		}
+		waitWithin(t, 500*time.Millisecond, "session to reconnect immediately with refreshed DDI info", func() bool {
+			d := m.Devices(context.Background())
+			if len(d) != 1 || d[0].State != StateConnected || d[0].LastErrorCode != "" || d[0].LastError != "" {
+				return false
+			}
+			var di deviceInfo
+			return json.Unmarshal(d[0].Info, &di) == nil && di.DDIMounted != nil && *di.DDIMounted
+		})
+		if got := dialCount.Load(); got != 2 {
+			t.Fatalf("dial count = %d, want 2", got)
+		}
+	})
+
+	t.Run("refreshInfo bridgeDisconnected restarts link immediately without backoff", func(t *testing.T) {
+		m, p := testManager(t, Record{Address: "192.0.2.5:49152"})
+		backoffMin = 30 * time.Second
+		backoffMax = 30 * time.Second
+		minGap = 10 * time.Second
+
+		var dialCount atomic.Int32
+		origDial := p.dial
+		m.dial = func(ctx context.Context, rec Record, path string, ep Endpoint) (Link, json.RawMessage, error) {
+			l, _, err := origDial(ctx, rec, path, ep)
+			if err != nil {
+				return nil, nil, err
+			}
+			if dialCount.Add(1) == 1 {
+				return l, json.RawMessage(`{"name":"Test Phone","ddi_mounted":false}`), nil
+			}
+			return l, json.RawMessage(`{"name":"Test Phone","ddi_mounted":true,"capabilities":{"screenshot":true,"input":true}}`), nil
+		}
+
+		var (
+			staleMu   sync.Mutex
+			staleLink *fakeLink
+		)
+		p.handler = func(l *fakeLink, r request) {
+			staleMu.Lock()
+			isStale := l == staleLink
+			staleMu.Unlock()
+			if r.Op == opMountDDI {
+				staleMu.Lock()
+				staleLink = l
+				staleMu.Unlock()
+				l.answer(r, `{"mounted":true,"already":false}`)
+				return
+			}
+			if isStale && r.Op == "device_info" {
+				l.fail(r, bridgeDisconnected)
+				l.drop("the phone's services changed with the mounted disk image: connect again")
+				return
+			}
+			l.answer(r, `{"done":"`+r.Op+`"}`)
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if _, err := m.Call(ctx, testUDID, opMountDDI, json.RawMessage(`{}`)); err != nil {
+			t.Fatalf("mount_ddi: %v", err)
+		}
+		waitWithin(t, 500*time.Millisecond, "session to reconnect immediately after post-mount refreshInfo disconnect", func() bool {
+			d := m.Devices(context.Background())
+			if len(d) != 1 || d[0].State != StateConnected || d[0].LastErrorCode != "" || d[0].LastError != "" {
+				return false
+			}
+			var di deviceInfo
+			return json.Unmarshal(d[0].Info, &di) == nil && di.DDIMounted != nil && *di.DDIMounted
+		})
+		if got := dialCount.Load(); got != 2 {
+			t.Fatalf("dial count = %d, want 2", got)
+		}
+	})
+}

@@ -47,21 +47,6 @@ func probeAuthStatusAt(ctx context.Context, extensionConnected bool, configPath 
 			CheckedAt: checked,
 		}
 	}
-	if envToken() != "" {
-		return assistantwire.GitHubAuthStatus{
-			State:     assistantwire.GitHubAuthReady,
-			Reason:    ReasonEnvToken,
-			CheckedAt: checked,
-		}
-	}
-	tok, tokenConfigured, tokErr := readTokenFile(configPath)
-	if tokenConfigured && tokErr == nil && tok != "" {
-		return assistantwire.GitHubAuthStatus{
-			State:     assistantwire.GitHubAuthReady,
-			Reason:    ReasonTokenFile,
-			CheckedAt: checked,
-		}
-	}
 	if ctx.Err() != nil {
 		return assistantwire.GitHubAuthStatus{
 			State:     assistantwire.GitHubAuthError,
@@ -79,17 +64,22 @@ func probeAuthStatusAt(ctx context.Context, extensionConnected bool, configPath 
 	}
 	if cliPath != "" {
 		state, reason := cliAuthStatus(ctx, cliPath)
-		if state == assistantwire.GitHubAuthReady {
-			return assistantwire.GitHubAuthStatus{State: state, Reason: reason, CheckedAt: checked}
-		}
-		if tokenConfigured && tokErr != nil {
-			return assistantwire.GitHubAuthStatus{
-				State:     assistantwire.GitHubAuthError,
-				Reason:    ReasonTokenFileUnreadable,
-				CheckedAt: checked,
-			}
-		}
 		return assistantwire.GitHubAuthStatus{State: state, Reason: reason, CheckedAt: checked}
+	}
+	if envToken() != "" {
+		return assistantwire.GitHubAuthStatus{
+			State:     assistantwire.GitHubAuthReady,
+			Reason:    ReasonEnvToken,
+			CheckedAt: checked,
+		}
+	}
+	tok, tokenConfigured, tokErr := readTokenFile(configPath)
+	if tokenConfigured && tokErr == nil && tok != "" {
+		return assistantwire.GitHubAuthStatus{
+			State:     assistantwire.GitHubAuthReady,
+			Reason:    ReasonTokenFile,
+			CheckedAt: checked,
+		}
 	}
 	if tokenConfigured && tokErr != nil {
 		return assistantwire.GitHubAuthStatus{

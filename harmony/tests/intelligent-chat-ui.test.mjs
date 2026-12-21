@@ -1132,3 +1132,62 @@ test('Phase 2: expandSvgPathSegments consumes all repeated implicit SVG coordina
   const primSrc = readFileSync(new URL('../entry/src/main/ets/components/AssistantV14Primitives.ets', import.meta.url), 'utf8');
   assert.match(primSrc, /expandSvgPathSegments\(commands\)/);
 });
+
+test('Phase 2: ViewExpr fmt performs single-pass substitution, caps fmt/concat at 32 KB, and eq/ne compare arrays and objects structurally', () => {
+  // Single-pass fmt must not re-expand placeholders present in substituted argument values
+  const fmtRes = expr.evalExprNode(
+    { $expr: ['fmt', '{0}: {1} ({9}) [{01}]', ['get', 'label'], ['get', 'value']] },
+    { label: 'template {1}', value: 'ACTUAL' }
+  );
+  assert.equal(fmtRes.ok, true, fmtRes.error);
+  assert.equal(fmtRes.value, 'template {1}: ACTUAL ({9}) [{01}]');
+
+  // fmt and concat must fail closed past DATA_MODEL_BYTES_MOST (32 KB) to prevent amplification OOM
+  const chunk = 'a'.repeat(2000);
+  const fmtOversize = expr.evalExprNode(
+    { $expr: ['fmt', '{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}', ['get', 'chunk']] },
+    { chunk }
+  );
+  assert.equal(fmtOversize.ok, false, 'fmt exceeding 32 KB must fail closed');
+  assert.equal(
+    expr.resolveBindableString(
+      { $expr: ['fmt', '{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}', ['get', 'chunk']] },
+      { chunk },
+      'fallback-label'
+    ),
+    'fallback-label'
+  );
+
+  const concatFive = ['concat', ['get', 'chunk'], ['get', 'chunk'], ['get', 'chunk'], ['get', 'chunk'], ['get', 'chunk']];
+  const concatOversize = expr.evalExprNode(
+    { $expr: ['concat', concatFive, concatFive, concatFive, ['get', 'chunk'], ['get', 'chunk']] },
+    { chunk }
+  );
+  assert.equal(concatOversize.ok, false, 'concat exceeding 32 KB must fail closed');
+
+  // Exact 32 KB boundary succeeds
+  const exactChunk = 'b'.repeat(2048);
+  const exactFmt = expr.evalExprNode(
+    { $expr: ['fmt', '{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}', ['get', 'c']] },
+    { c: exactChunk }
+  );
+  assert.equal(exactFmt.ok, true, exactFmt.error);
+  assert.equal(exactFmt.value.length, 32768);
+
+  // Structural equality for arrays and plain objects (matching sdk/go/wire/expr.go)
+  const model = {
+    tags: ['alpha', 'beta'],
+    sameTags: ['alpha', 'beta'],
+    diffTags: ['alpha', 'gamma'],
+    metaA: { x: 1, nested: [true, 'k'] },
+    metaB: { nested: [true, 'k'], x: 1 },
+    metaDiff: { x: 1, nested: [false, 'k'] }
+  };
+  assert.equal(expr.evalExprNode({ $expr: ['eq', ['get', 'tags'], ['get', 'sameTags']] }, model).value, true);
+  assert.equal(expr.evalExprNode({ $expr: ['ne', ['get', 'tags'], ['get', 'sameTags']] }, model).value, false);
+  assert.equal(expr.evalExprNode({ $expr: ['eq', ['get', 'tags'], ['map', ['get', 'sameTags'], ['get', '$item']]] }, model).value, true);
+  assert.equal(expr.evalExprNode({ $expr: ['eq', ['get', 'tags'], ['get', 'diffTags']] }, model).value, false);
+  assert.equal(expr.evalExprNode({ $expr: ['eq', ['get', 'metaA'], ['get', 'metaB']] }, model).value, true);
+  assert.equal(expr.evalExprNode({ $expr: ['ne', ['get', 'metaA'], ['get', 'metaB']] }, model).value, false);
+  assert.equal(expr.evalExprNode({ $expr: ['eq', ['get', 'metaA'], ['get', 'metaDiff']] }, model).value, false);
+});

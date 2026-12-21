@@ -255,27 +255,38 @@ type queueListParams struct {
 	ThreadID string `json:"threadId"`
 }
 
-// SubmissionPending searches all pages for an earlier submission with this ID.
+// SubmissionPending searches up to codexQueueMaxPages pages for an earlier
+// submission matching id (accepting both clientUserMessageId and client_id).
+// An empty id still probes the first page to verify queue RPC support without
+// matching entries that carry no client ID.
 func SubmissionPending(ctx context.Context, call codex.ModelCall, thread, id string) (bool, error) {
+	target := strings.TrimSpace(id)
 	params := queueListParams{ThreadID: thread}
-	for {
+	seen := map[string]bool{}
+	for range codexQueueMaxPages {
 		var page struct {
-			Data []struct {
-				ClientID string `json:"clientUserMessageId"`
-			} `json:"data"`
-			Next string `json:"nextCursor"`
+			Data []QueueEntry `json:"data"`
+			Next string       `json:"nextCursor"`
 		}
 		if err := call(ctx, "thread/queue/list", params, &page); err != nil {
 			return false, err
 		}
-		for _, message := range page.Data {
-			if message.ClientID == id {
+		if target == "" {
+			return false, nil
+		}
+		for _, entry := range page.Data {
+			if cid := entry.ClientMsgID(); cid != "" && strings.EqualFold(cid, target) {
 				return true, nil
 			}
 		}
 		if page.Next == "" {
 			return false, nil
 		}
+		if seen[page.Next] {
+			return false, errors.New("Codex queue pagination did not advance")
+		}
+		seen[page.Next] = true
 		params.Cursor = page.Next
 	}
+	return false, errors.New("Codex queue exceeded pagination limit")
 }

@@ -500,3 +500,110 @@ func TestSyncDiskSeedAndRewriteLargeRolloutOver500Items(t *testing.T) {
 		t.Fatalf("ReadPage(after_seq=509) = %+v, want [(rewritten-510,510), (followup-511,511)]", tailPage.Items)
 	}
 }
+
+func TestSyncDiskDetectsAtomicGrowingRewriteAfterIncrementalStart(t *testing.T) {
+	home := t.TempDir()
+	sockDir, err := os.MkdirTemp("/tmp", "traex-watch-inc-hist-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+
+	node := fakenode.Start(t, fakenode.Options{Dir: sockDir})
+
+	id := "44444444-5555-4666-8777-888888888888"
+	day := filepath.Join(home, "sessions", "2026", "12", "21")
+	if err := os.MkdirAll(day, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rolloutPath := filepath.Join(day, "rollout-2026-12-21T10-00-00-"+id+".jsonl")
+
+	d, err := New(Config{
+		Home:         home,
+		SocketPath:   node.SocketPath,
+		PollInterval: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		_ = d.Close()
+	})
+	if err := d.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	readyCtx, readyCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer readyCancel()
+	if _, err := d.WaitReady(readyCtx); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+
+	// Fresh session state starts with cursorSeeded=true at offset 0 before the
+	// rollout exists on disk, so st.book.historyToken() starts empty.
+	st := d.stateFor(id)
+	d.mu.Lock()
+	st.AppThread = id
+	st.cursor = 0
+	st.cursorSeeded = true
+	d.mu.Unlock()
+
+	initialLine := `{"timestamp":"2026-12-21T10:00:01Z","type":"response_item","payload":{"type":"message","id":"orig-1","role":"user","content":[{"type":"input_text","text":"hi"}]}}` + "\n"
+	initialBody := metaLine(id) + "\n" + initialLine
+	if err := os.WriteFile(rolloutPath, []byte(initialBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// First incremental syncDisk pushes orig-1 and must record the rollout's
+	// initial history token on st.book.
+	d.syncDisk(st, id, id)
+
+	// Atomically replace the rollout with a LARGER rewritten transcript (new
+	// inode, size > previous cursor so fi.Size() < offset is false).
+	rewritten1 := `{"timestamp":"2026-12-21T10:05:00Z","type":"response_item","payload":{"type":"message","id":"rewritten-1","role":"user","content":[{"type":"input_text","text":"rewritten prompt that is substantially longer than the original rollout"}]}}` + "\n"
+	rewritten2 := `{"timestamp":"2026-12-21T10:05:01Z","type":"response_item","payload":{"type":"message","id":"rewritten-2","role":"assistant","content":[{"type":"output_text","text":"rewritten assistant reply"}]}}` + "\n"
+	rewrittenBody := metaLine(id) + "\n" + rewritten1 + rewritten2
+	if len(rewrittenBody) <= len(initialBody) {
+		t.Fatalf("test setup error: rewritten len %d must exceed initial len %d", len(rewrittenBody), len(initialBody))
+	}
+	tmpPath := rolloutPath + ".tmp"
+	if err := os.WriteFile(tmpPath, []byte(rewrittenBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmpPath, rolloutPath); err != nil {
+		t.Fatal(err)
+	}
+
+	d.syncDisk(st, id, id)
+
+	waitCtx, waitCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer waitCancel()
+	if err := node.Call(waitCtx, "session.list", map[string]any{}, nil); err != nil {
+		t.Fatalf("flush RPC: %v", err)
+	}
+
+	var batches []runtimesdk.SessionItemsEvent
+	for _, ev := range node.EventsNamed("session.items") {
+		var batch runtimesdk.SessionItemsEvent
+		if json.Unmarshal(ev.Params, &batch) != nil || batch.SessionID != id {
+			continue
+		}
+		batches = append(batches, batch)
+	}
+	if len(batches) != 2 {
+		t.Fatalf("pushed %d batches, want 2 (initial incremental + rewrite reset): %+v", len(batches), batches)
+	}
+	reset := batches[1]
+	if reset.FromSeq == nil || *reset.FromSeq != 0 {
+		t.Fatalf("rewrite batch from_seq = %v, want 0 (rewrite was missed)", reset.FromSeq)
+	}
+	if reset.History == "" || reset.History == batches[0].History {
+		t.Fatalf("rewrite batch history = %q, want distinct from initial %q", reset.History, batches[0].History)
+	}
+	if reset.ToSeq != 2 || len(reset.Items) != 2 ||
+		reset.Items[0].ID != "rewritten-1" || reset.Items[0].Seq != 1 ||
+		reset.Items[1].ID != "rewritten-2" || reset.Items[1].Seq != 2 {
+		t.Fatalf("rewrite batch items = %+v, want [(rewritten-1,1), (rewritten-2,2)]", reset.Items)
+	}
+}

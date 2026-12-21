@@ -1763,3 +1763,59 @@ test('listDisk excludes retired assistant sessions on disk before recent truncat
   await n.peer.call('session.close', { session_id: 's-open' })
   await until('closed disk session removed from list', () => n.last('runtime.sessions')?.sessions?.length === 0)
 })
+
+test('listDisk listSessions bounds fileMeta reads to eligible recent candidates', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pi-bounded-disk-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const writeJsonl = (p, entries) => writeFileSync(p, entries.map((e) => JSON.stringify(e)).join('\n') + '\n')
+  const closedPath = join(dir, 's-closed.jsonl')
+  const openPath = join(dir, 's-open.jsonl')
+  const extraPath = join(dir, 's-extra.jsonl')
+  const ancientPath = join(dir, 's-ancient.jsonl')
+  writeJsonl(closedPath, [{ type: 'custom', id: 'c0', parentId: null, customType: 'persona-assistant-state', data: { mode: 'default', closed: true } }])
+  writeJsonl(openPath, [{ type: 'custom', id: 'c0', parentId: null, customType: 'persona-assistant-state', data: { mode: 'default', closed: false } }])
+  writeJsonl(extraPath, [])
+  writeJsonl(ancientPath, [])
+
+  const pathAccesses = { 's-closed': 0, 's-open': 0, 's-extra': 0, 's-ancient': 0 }
+  const rowWithTrackedPath = (id, filePath, modified) => ({
+    id,
+    cwd: '/w/app',
+    modified,
+    get path() {
+      pathAccesses[id] += 1
+      return filePath
+    },
+  })
+
+  const now = Date.now()
+  const diskRows = [
+    rowWithTrackedPath('s-closed', closedPath, new Date(now)),
+    rowWithTrackedPath('s-open', openPath, new Date(now - 60_000)),
+    rowWithTrackedPath('s-extra', extraPath, new Date(now - 120_000)),
+    rowWithTrackedPath('s-ancient', ancientPath, new Date(now - 30 * 86400_000)),
+  ]
+  const n = await startFakeNode(t)
+  const host = createPiHost({
+    SessionManager: {
+      listAll: async () => diskRows,
+      open: () => sessionManager('s-open', '/w/app', []),
+    },
+    web: { port: 30141, host: '127.0.0.1' },
+    pid: 4242,
+  }, { listDisk: true, listDays: 7, maxSessions: 1, socketPath: n.path, retryMs: 20, pushDelayMs: 5 })
+  t.after(() => host.stop())
+  host.start()
+  await n.ready
+
+  await until('initial bounded disk sessions pushed', () => Array.isArray(n.last('runtime.sessions')?.sessions))
+  assert.deepEqual(
+    n.last('runtime.sessions').sessions.map((r) => r.session_id),
+    ['s-open'],
+    'closed newest session is skipped and open in-window session fills maxSessions',
+  )
+  // refreshDisk() reads row.path once per entry to index disk.paths; listSessions() must not read
+  // file metadata for out-of-window (s-ancient) or beyond-budget (s-extra) disk sessions.
+  assert.equal(pathAccesses['s-ancient'], 1, 'out-of-window session file must not be read by fileMeta')
+  assert.equal(pathAccesses['s-extra'], 1, 'beyond-budget session file must not be read by fileMeta')
+})

@@ -146,3 +146,69 @@ func TestTranscribeWAVFallbacksAndErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestTranscribeWAVRejectsHTTP200JSONErrors(t *testing.T) {
+	rejectCases := []struct {
+		name     string
+		body     string
+		wantKind string
+	}{
+		{
+			name:     "nested json auth error",
+			body:     `{"error":{"message":"Invalid API key"}}`,
+			wantKind: failForbidden,
+		},
+		{
+			name:     "plain string json rate limit error",
+			body:     `{"error":"rate limit exceeded"}`,
+			wantKind: failBusy,
+		},
+		{
+			name:     "detail error without text field",
+			body:     `{"detail":"upstream error"}`,
+			wantKind: failFailed,
+		},
+		{
+			name:     "gateway message auth error without text field",
+			body:     `{"code":401,"message":"Unauthorized"}`,
+			wantKind: failForbidden,
+		},
+		{
+			name:     "json null body",
+			body:     `null`,
+			wantKind: failFailed,
+		},
+	}
+
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			pcm := make([]byte, bytesPerSec/2)
+			_, err := transcribeWAV(t.Context(), srv.Client(), srv.URL, "sk-test", pcm, 0)
+			if err == nil || kindOf(err) != tc.wantKind {
+				t.Fatalf("transcribeWAV got err=%v (kind=%s), want kind %s", err, kindOf(err), tc.wantKind)
+			}
+		})
+	}
+
+	t.Run("valid empty silence and null error field still succeed", func(t *testing.T) {
+		for _, body := range []string{`{"request_id":"r","text":"","duration_ms":0}`, `{"text":"Hello","error":null}`, `{"text":"","error":false}`} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+			}))
+			pcm := make([]byte, bytesPerSec/2)
+			_, err := transcribeWAV(t.Context(), srv.Client(), srv.URL, "sk-test", pcm, 0)
+			srv.Close()
+			if err != nil {
+				t.Errorf("valid body %s failed unexpectedly: %v", body, err)
+			}
+		}
+	})
+}

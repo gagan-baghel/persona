@@ -101,7 +101,7 @@ func assistantPreview(ev *rollout.Event) string {
 			return ""
 		}
 		switch it.Type {
-		case "AgentMessage", "agentMessage":
+		case "AgentMessage", "agentMessage", rollout.PayloadAgentMessage:
 			if t := previewItemText(it); strings.TrimSpace(t) != "" {
 				return t
 			}

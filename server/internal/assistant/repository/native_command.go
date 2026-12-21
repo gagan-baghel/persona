@@ -1,21 +1,22 @@
-package assistant
+package repository
 
 import (
 	"encoding/json"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
-	"github.com/nwverse/persona/server/internal/proto"
 	"mvdan.cc/sh/v3/syntax"
 )
 
 // Match ref updates and new branches in git push's summary. A successful exit can also report deletions or no changes.
-var repositoryPushResult = lazyre.New(`(?m)^[ \t]*(?:(?:\+[ \t]+)?[[:xdigit:]]{3,}\.{2,3}[[:xdigit:]]{3,}|\*[ \t]+\[new branch\])[ \t]+[^\s]+[ \t]+->[ \t]+([^\s]+)`)
+var pushResult = lazyre.New(`(?m)^[ \t]*(?:(?:\+[ \t]+)?[[:xdigit:]]{3,}\.{2,3}[[:xdigit:]]{3,}|\*[ \t]+\[new branch\])[ \t]+[^\s]+[ \t]+->[ \t]+([^\s]+)`)
 
-// Recognize only a directly executed shell command, not a quoted example, echo,
-// conditional, script body or read command that happens to contain these words.
-func taskRepositoryNativeCommand(it proto.Item) (op, cwd string) {
-	switch it.ToolName {
+// NativeCommand reads an Agent's tool call (its tool name and input) as a native repository command: op is "create"
+// for `gh pr create`, "push" for `git push`, "" otherwise, and cwd is the call's working directory when it named one.
+// It recognizes only a directly executed shell command, not a quoted example, echo, conditional, script body or read
+// command that happens to contain these words.
+func NativeCommand(tool string, toolInput json.RawMessage) (op, cwd string) {
+	switch tool {
 	case "Bash", "bash", "exec_command", "functions.exec_command":
 	default:
 		return "", ""
@@ -25,7 +26,7 @@ func taskRepositoryNativeCommand(it proto.Item) (op, cwd string) {
 		Cmd     string `json:"cmd"`
 		Workdir string `json:"workdir"`
 	}
-	if json.Unmarshal(it.ToolInput, &input) != nil {
+	if json.Unmarshal(toolInput, &input) != nil {
 		return "", ""
 	}
 	command := input.Command
@@ -83,4 +84,13 @@ func taskRepositoryNativeCommand(it proto.Item) (op, cwd string) {
 		}
 	}
 	return "push", input.Workdir
+}
+
+// PushedBranches are the branches a successful git push's summary in output updated or created.
+func PushedBranches(output string) []string {
+	var branches []string
+	for _, match := range pushResult.FindAllStringSubmatch(output, -1) {
+		branches = append(branches, strings.TrimPrefix(match[1], "refs/heads/"))
+	}
+	return branches
 }

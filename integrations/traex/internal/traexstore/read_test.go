@@ -66,3 +66,39 @@ func TestExtractSummaryHandlesItemCompletedAndTaskCompleteWithoutLeakingStartedO
 		}
 	})
 }
+
+func TestExtractSummaryExtractsAgentMessageItemPreview(t *testing.T) {
+	cases := []struct {
+		name string
+		line string
+		want string
+	}{
+		{
+			name: "item_completed snake_case agent_message",
+			line: `{"timestamp":"2026-12-21T09:00:01Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"agent_message","id":"a-1","content":[{"type":"text","text":"Snake case preview."}]}}}`,
+			want: "Snake case preview.",
+		},
+		{
+			name: "response_item snake_case agent_message",
+			line: `{"timestamp":"2026-12-21T09:00:02Z","type":"response_item","payload":{"type":"agent_message","id":"a-2","text":"Response item preview."}}`,
+			want: "Response item preview.",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "rollout.jsonl")
+			body := `{"timestamp":"2026-12-21T09:00:00Z","type":"session_meta","payload":{"id":"33333333-4444-4555-8666-777777777777","cwd":"/work"}}` + "\n" + tc.line + "\n"
+			if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			sum, err := extractSummary(path)
+			if err != nil {
+				t.Fatalf("extractSummary: %v", err)
+			}
+			if sum.LastText != tc.want {
+				t.Fatalf("LastText = %q, want %q", sum.LastText, tc.want)
+			}
+		})
+	}
+}

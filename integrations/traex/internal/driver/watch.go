@@ -210,6 +210,9 @@ func (d *Driver) syncDisk(st *sessionState, sid, canonical string) {
 		cur.cursor = next
 	}
 	d.mu.Unlock()
+	if curHistory != "" {
+		st.book.setHistory(curHistory)
+	}
 
 	if len(items) == 0 {
 		return

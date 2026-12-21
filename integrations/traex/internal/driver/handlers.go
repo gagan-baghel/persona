@@ -155,12 +155,21 @@ func (d *Driver) handleStart(ctx context.Context, _ string, raw json.RawMessage)
 	if st.book == nil {
 		st.book = newSeqBook()
 	}
+	if p.Resume == "" {
+		// A freshly started thread has no pre-existing rollout history to skip:
+		// seed the cursor at offset 0 so the first syncDisk pushes first-turn
+		// rollout items live instead of advancing past them silently.
+		st.cursor = 0
+		st.cursorSeeded = true
+	}
 	d.mu.Unlock()
 
 	// A resumed thread already has a rollout projection; seed the book before
-	// the first turn so live seqs continue the canonical disk sequence. A new
-	// thread's file may not exist yet; the watcher seeds it when it appears.
-	_ = d.seedStateFromDisk(st, threadID)
+	// the first turn so live seqs continue the canonical disk sequence without
+	// re-pushing historical items.
+	if p.Resume != "" {
+		_ = d.seedStateFromDisk(st, threadID)
+	}
 
 	row := runtimesdk.SessionRow{
 		SessionID:        sid,
@@ -291,7 +300,7 @@ type turnOptions struct {
 }
 
 func (d *Driver) startTurn(ctx context.Context, sid, threadID string, opts turnOptions) error {
-	app, err := d.ensureApp(ctx)
+	app, gen, err := d.ensureAppGen(ctx)
 	if err != nil {
 		return err
 	}
@@ -324,7 +333,7 @@ func (d *Driver) startTurn(ctx context.Context, sid, threadID string, opts turnO
 		return fmt.Errorf("turn/start: %w", err)
 	}
 	turnID := res.Turn.ID
-	d.turns.register(turnID)
+	d.turns.registerGen(gen, turnID)
 	d.mu.Lock()
 	if st := d.resolveStateLocked(sid); st != nil {
 		st.turnID = turnID
@@ -427,14 +436,14 @@ func (d *Driver) handleItems(ctx context.Context, _ string, raw json.RawMessage)
 		Turns:      p.Turns,
 		Limit:      p.Limit,
 	}
-	page, history, err := d.readSessionPage(p.SessionID, pageParams)
+	page, history, committedToSeq, err := d.readSessionPage(p.SessionID, pageParams)
 	if err != nil {
 		if errors.Is(err, traexstore.ErrSessionNotFound) {
 			return nil, runtimesdk.NewRPCError("not_found", "session not found", nil)
 		}
 		return nil, runtimesdk.NewRPCError(runtimesdk.ErrCodeInternal, err.Error(), nil)
 	}
-	return itemsResponse(page, history, p), nil
+	return itemsResponse(page, history, committedToSeq, p), nil
 }
 
 // handleSessionList is the explicit session.list extension method: it returns
@@ -521,6 +530,18 @@ func (d *Driver) handleWatch(ctx context.Context, _ string, raw json.RawMessage)
 	return map[string]any{"ok": true}, nil
 }
 
+// watchItemsEvent mirrors runtimesdk.SessionItemsEvent and carries the optional
+// committed_to_seq frontier when watch backfill includes an un-flushed live tail.
+type watchItemsEvent struct {
+	SessionID      string                   `json:"session_id"`
+	Items          []runtimesdk.SessionItem `json:"items"`
+	History        string                   `json:"history,omitempty"`
+	FromSeq        *int                     `json:"from_seq,omitempty"`
+	ToSeq          int64                    `json:"to_seq"`
+	CommittedToSeq *int64                   `json:"committed_to_seq,omitempty"`
+	MoreAfter      bool                     `json:"more_after,omitempty"`
+}
+
 // backfillWatch pages items after since_seq and pushes each window as a
 // session.items notification, bounded to the same eight-page catch-up loop
 // the canonical JS SDK uses.
@@ -530,20 +551,25 @@ func (d *Driver) backfillWatch(ctx context.Context, sid string, since int64) {
 		if ctx.Err() != nil {
 			return
 		}
-		page, history, err := d.readSessionPage(sid, traexstore.PageParams{AfterSeq: &after, Limit: traexstore.MaxForwardLimit})
+		page, history, committedToSeq, err := d.readSessionPage(sid, traexstore.PageParams{AfterSeq: &after, Limit: traexstore.MaxForwardLimit})
 		if err != nil {
 			return
 		}
-		from := int(after)
-		ev := runtimesdk.SessionItemsEvent{
-			SessionID: sid,
-			Items:     page.Items,
-			History:   history,
-			FromSeq:   &from,
-			ToSeq:     page.ToSeq,
-			MoreAfter: page.MoreAfter,
+		items := page.Items
+		if items == nil {
+			items = []runtimesdk.SessionItem{}
 		}
-		_ = d.rt.PushSessionItems(ev)
+		from := int(after)
+		ev := watchItemsEvent{
+			SessionID:      sid,
+			Items:          items,
+			History:        history,
+			FromSeq:        &from,
+			ToSeq:          page.ToSeq,
+			CommittedToSeq: committedToSeq,
+			MoreAfter:      page.MoreAfter,
+		}
+		_ = d.rt.Notify(runtimesdk.EventSessionItems, ev)
 		if !page.MoreAfter {
 			return
 		}

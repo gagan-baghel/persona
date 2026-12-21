@@ -240,9 +240,15 @@ async function eventsAfter(sessionId,afterSeq,throughSeq,signal){let events=[],b
     const from = Math.max(0, dshSeq(params.from_seq ?? 1));
     const through = Math.min(dshSeq(params.through_seq), cursor);
     // The controller pages backward, so bound the read from the start of the requested range.
-    const end = Math.min(through, from + eventPageSize * eventPageCount - 1);
-    const { events, reached } = await eventsAfter(sessionId, from - 1, end, signal);
-    if (!reached) throw new RpcError("Incomplete DSH fold range", "unavailable");
+    let end = Math.min(through, from + eventPageSize * eventPageCount - 1);
+    let { events, reached } = await eventsAfter(sessionId, from - 1, end, signal);
+    for (; !reached; ) {
+      if (end <= from) throw new RpcError("Incomplete DSH fold range", "unavailable");
+      const half = Math.max(1, Math.floor((end - from + 1) / 2));
+      const covered = events.length > 0 && events[0].seq <= end ? Math.max(1, end - events[0].seq + 1) : half;
+      end = Math.min(end - 1, from + Math.min(covered, half) - 1);
+      ({ events, reached } = await eventsAfter(sessionId, from - 1, end, signal));
+    }
     const result = page(itemsOf(events, { full: true }), params, { history: history(sessionId), toSeq: personaSeq(end) });
     result.more ||= end < through;
     return result;

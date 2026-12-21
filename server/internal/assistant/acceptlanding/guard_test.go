@@ -45,6 +45,25 @@ func TestG1GoalLandingGuard(t *testing.T) {
 	}
 }
 
+// An explicit landed or verified mode demands landing only from a task that shows code (#36757); the goal's own
+// landing words still do.
+func TestG1ModeDemandNeedsCode(t *testing.T) {
+	for _, tc := range []struct {
+		goal         string
+		code, refuse bool
+	}{
+		{goal: "Retire the standby instance", code: false, refuse: false},
+		{goal: "Retire the standby instance", code: true, refuse: true},
+		{goal: "可合入上游", code: false, refuse: true},
+	} {
+		f := guardFacts(func(f *ReviewFacts) { f.goal, f.completionMode = tc.goal, assistantwire.CompletionModeLanded })
+		err := G1Refusal(f.Code(func() bool { return tc.code }), true)
+		if refused := err != nil && strings.Contains(err.Error(), "goal landing not evidenced"); refused != tc.refuse {
+			t.Errorf("goal %q, code %v: refused %v (%v), want %v", tc.goal, tc.code, refused, err, tc.refuse)
+		}
+	}
+}
+
 func TestG2UnlandedFollowupGuard(t *testing.T) {
 	f := guardFacts(func(x *ReviewFacts) {
 		x.goal = "修复登录 bug"

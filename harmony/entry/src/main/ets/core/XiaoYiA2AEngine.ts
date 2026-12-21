@@ -164,6 +164,7 @@ export interface A2AClassifiedIntent {
   kind: A2AClassifiedKind;
   arg: string;
   amountMl?: number;
+  machineName?: string;
   meetingAction?: 'join' | 'skip';
   captureTarget?: 'todo' | 'draft';
 }
@@ -266,7 +267,12 @@ export function classifyA2AIntent(prompt: string): A2AClassifiedIntent {
   // Dispatch to Agent
   const agentMatch = /^(?:send\s+to\s+agent|ask\s+claude|have\s+(?:an\s+)?agent|让\s*agent\s*(?:去做)?|交给\s*agent|エージェントに依頼)\s*[:：]?\s*(.+)$/i.exec(clean);
   if (agentMatch && agentMatch[1].trim()) {
-    return { kind: 'send_agent', arg: agentMatch[1].trim() };
+    const rawArg = agentMatch[1].trim();
+    const scoped = /^on\s+([^:：\n]+?)\s*[:：]\s*(.+)$/i.exec(rawArg);
+    if (scoped && scoped[1].trim() && scoped[2].trim()) {
+      return { kind: 'send_agent', arg: scoped[2].trim(), machineName: scoped[1].trim() };
+    }
+    return { kind: 'send_agent', arg: rawArg };
   }
 
   // Voice quick-capture into personal draft (match BEFORE generic todo capture; include empty directives)
@@ -965,7 +971,7 @@ export class XiaoYiA2AEngine {
       }
 
       if (intent.kind === 'send_agent') {
-        const sent = await this.bridge.sendAgentTask(intent.arg, '', '');
+        const sent = await this.bridge.sendAgentTask(intent.arg, intent.machineName || '', '');
         if (handle.cancelled) return;
         const text = localizedAgentReceipt(sent.sessionTitle, sent.machineName, req.locale);
         sink.addArtifact(req.taskId, {
@@ -991,6 +997,7 @@ export class XiaoYiA2AEngine {
       const artifactId = req.taskId + ':answer';
       let emittedLen = 0;
       let chunkCount = 0;
+      let emittedFinalChunk = false;
 
       const askResult = await this.bridge.askPersona(
         prompt,
@@ -1012,8 +1019,9 @@ export class XiaoYiA2AEngine {
                 lastChunk: isLast
               });
               chunkCount++;
+              if (isLast) emittedFinalChunk = true;
             }
-          } else if (done && chunkCount > 0) {
+          } else if (done && chunkCount > 0 && !emittedFinalChunk) {
             sink.addArtifact(req.taskId, {
               artifactId: artifactId,
               name: 'persona_answer',
@@ -1021,6 +1029,7 @@ export class XiaoYiA2AEngine {
               append: true,
               lastChunk: true
             });
+            emittedFinalChunk = true;
           }
         },
         (): boolean => handle.cancelled,
@@ -1063,6 +1072,30 @@ export class XiaoYiA2AEngine {
             metadata: i === 0 ? buildCardMetadata('answer', askResult.deepLinkUri) : undefined,
             append: i > 0,
             lastChunk: i === slices.length - 1
+          });
+        }
+      } else if (!emittedFinalChunk) {
+        const remaining = askResult.answer && askResult.answer.length > emittedLen
+          ? askResult.answer.slice(emittedLen)
+          : '';
+        if (remaining) {
+          const slices = splitTextChunks(remaining, MAX_CHUNK_CHARS);
+          for (let i = 0; i < slices.length; i++) {
+            sink.addArtifact(req.taskId, {
+              artifactId: artifactId,
+              name: 'persona_answer',
+              parts: [{ text: slices[i], mediaType: 'text/plain' }],
+              append: true,
+              lastChunk: i === slices.length - 1
+            });
+          }
+        } else {
+          sink.addArtifact(req.taskId, {
+            artifactId: artifactId,
+            name: 'persona_answer',
+            parts: [{ text: '', mediaType: 'text/plain' }],
+            append: true,
+            lastChunk: true
           });
         }
       }

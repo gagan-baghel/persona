@@ -64,9 +64,13 @@ export function flush(state) {
 }
 
 export function restoreFailures(state, failures) {
-  if (!failures.length) return state
+  if (!failures.length) {
+    state.fallbackTs = undefined
+    return state
+  }
   const users = state.items.flatMap((item, index) => isUserText(item) ? [index] : [])
   const restored = transcript()
+  restored.fallbackTs = state.fallbackTs
   const copy = ({ id, seq, ...item }) => addItem(restored, item)
   let copied = 0
   for (const failure of failures) {
@@ -87,6 +91,7 @@ export function restoreFailures(state, failures) {
     copied = end
   }
   state.items.slice(copied).forEach(copy)
+  restored.fallbackTs = undefined
   return restored
 }
 
@@ -95,7 +100,9 @@ export function isUserText(item) {
 }
 
 export function reconcileReplay(previous, next) {
+  next.fallbackTs = undefined
   if (!previous) return next
+  previous.fallbackTs = undefined
   const oldInputs = previous.items.filter(isUserText)
   const newInputs = next.items.filter(isUserText)
   // ACP replay does not carry Persona's client IDs. Keep them on the matching

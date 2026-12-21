@@ -12,15 +12,27 @@ import (
 type historyRows struct {
 	legacyCalls int
 	windowCalls int
+	since       time.Time
 }
 
-func (*historyRows) TaskPlansMadeSince(context.Context, time.Time) ([]db.TaskPlanRow, error) {
+func (h *historyRows) TaskPlansMadeSince(_ context.Context, since time.Time) ([]db.TaskPlanRow, error) {
+	h.since = since
 	return []db.TaskPlanRow{{ID: "legacy"}}, nil
 }
 
 func TestRowsRequiresHistoryStore(t *testing.T) {
 	if _, err := Rows(t.Context(), struct{}{}, time.Time{}, 0); !errors.Is(err, ErrHistory) {
 		t.Fatalf("Rows error = %v, want ErrHistory", err)
+	}
+}
+
+func TestRowsUsesFullLegacyHistoryForActivityWindow(t *testing.T) {
+	store := &historyRows{}
+	if _, err := Rows(t.Context(), store, time.Now(), 5000); err != nil {
+		t.Fatal(err)
+	}
+	if !store.since.IsZero() {
+		t.Fatalf("legacy read was prefiltered at %v; recently updated old plans would be lost", store.since)
 	}
 }
 

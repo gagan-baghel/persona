@@ -132,7 +132,8 @@ func Map[T any](ctx context.Context, owner any, ids []string, loader func(contex
 	return loader(ctx, unique) // repeated writes: a complete uncached read is still never a mixed answer
 }
 
-// History returns plans created at or after since, oldest first, capped to the newest limit rows.
+// History returns plans whose selected activity timestamp is at or after since, oldest first, capped to the newest
+// limit rows.
 // A cache entry made at an earlier cutoff remains useful as time advances: expired rows are removed
 // without another store read. A later cutoff never satisfies a request for an earlier one.
 func History[T any](ctx context.Context, owner any, since time.Time, limit int,

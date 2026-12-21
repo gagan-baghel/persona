@@ -318,6 +318,36 @@ export function sentByPersona(it: FeedItem): boolean {
   return it.kind === "routed" && it.body?.from === "assistant";
 }
 
+const INBOX_AUTO_FORWARD_PREFIX = /^Inbox auto-forward \(([^)]+)\):/;
+
+/** The persisted audit status of an Inbox auto-forward receipt, including historical text-only rows. */
+export function inboxAutoForwardStatus(it: FeedItem): string | undefined {
+  const structured = field(it, "todo_forward_status")?.trim().toLowerCase();
+  if (structured) return structured;
+  const text = field(it, "text") ?? "";
+  return INBOX_AUTO_FORWARD_PREFIX.exec(text)?.[1]?.trim().toLowerCase() || undefined;
+}
+
+/** Whether a feed row is an Inbox auto-forward audit notice (structured body or legacy summary text). */
+export function isInboxAutoForwardFeed(it: FeedItem): boolean {
+  if (!sentByPersona(it)) return false;
+  if (field(it, "todo_forward_status")) return true;
+  return (field(it, "text") ?? "").startsWith("Inbox auto-forward (");
+}
+
+/** Only a delivery the hub confirmed as sent, queued to a working Agent, or resumed is safe to fold as routine
+ *  background activity. Failed, supervisor-fallback, uncertain and unknown/missing outcomes stay visible (#37329). */
+export function isConfirmedInboxAutoForward(it: FeedItem): boolean {
+  switch (inboxAutoForwardStatus(it)) {
+    case "forwarded":
+    case "queued":
+    case "resumed":
+      return true;
+    default:
+      return false;
+  }
+}
+
 /** `routed`: the hub relayed an answer of the user's to the task's agent (a decision option, a recommendation, or a
  *  reply to a card; #3804, #19825), rather than words the user typed directly to the task. Drawn as a compact
  *  expandable capsule like `answered`, never as a right-aligned user bubble. */

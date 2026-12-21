@@ -465,20 +465,115 @@ func TestDecisionsMarshalExplicitShape(t *testing.T) {
 	}
 	b, _ = json.Marshal(AcceptWithExecAmendment([]string{"go", "test"}))
 	var m map[string]any
-	_ = json.Unmarshal(b, &m)
-	outer := m["acceptWithExecpolicyAmendment"].(map[string]any)
-	inner := outer["execpolicy_amendment"].([]any)
-	if len(inner) != 2 || inner[1] != "test" {
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatalf("unmarshal exec amendment: %v", err)
+	}
+	decision, ok := m["decision"].(map[string]any)
+	if !ok {
+		t.Fatalf("exec amendment missing top-level decision object: %s", b)
+	}
+	outer, ok := decision["acceptWithExecpolicyAmendment"].(map[string]any)
+	if !ok {
+		t.Fatalf("exec amendment missing acceptWithExecpolicyAmendment under decision: %s", b)
+	}
+	inner, ok := outer["execpolicy_amendment"].([]any)
+	if !ok || len(inner) != 2 || inner[0] != "go" || inner[1] != "test" {
 		t.Fatalf("amendment = %s", b)
 	}
+
 	b, _ = json.Marshal(AcceptWithNetworkAmendment(NetworkAmendment{Action: "allow", Host: "example.com"}))
-	if !bytes.Contains(b, []byte(`applyNetworkPolicyAmendment`)) {
+	m = nil
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatalf("unmarshal network amendment: %v", err)
+	}
+	decision, ok = m["decision"].(map[string]any)
+	if !ok {
+		t.Fatalf("network amendment missing top-level decision object: %s", b)
+	}
+	netOuter, ok := decision["applyNetworkPolicyAmendment"].(map[string]any)
+	if !ok {
+		t.Fatalf("network amendment missing applyNetworkPolicyAmendment under decision: %s", b)
+	}
+	netInner, ok := netOuter["network_policy_amendment"].(map[string]any)
+	if !ok || netInner["action"] != "allow" || netInner["host"] != "example.com" {
 		t.Fatalf("network = %s", b)
 	}
+
 	// Decline with reason.
 	b, _ = json.Marshal(Decline("not allowed"))
 	if !bytes.Contains(b, []byte(`"decision":"decline"`)) || !bytes.Contains(b, []byte("not allowed")) {
 		t.Fatalf("decline = %s", b)
+	}
+}
+
+func TestApprovalAmendmentDecisionsWrapUnderDecisionKey(t *testing.T) {
+	cases := []struct {
+		name     string
+		decision ApprovalDecision
+		wantKey  string
+	}{
+		{
+			name:     "execpolicy amendment",
+			decision: AcceptWithExecAmendment([]string{"git", "status"}),
+			wantKey:  "acceptWithExecpolicyAmendment",
+		},
+		{
+			name:     "network policy amendment",
+			decision: AcceptWithNetworkAmendment(NetworkAmendment{Action: "allow", Host: "api.example.com"}),
+			wantKey:  "applyNetworkPolicyAmendment",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := newScriptedTransport()
+			c := NewClient(tr, WithApprovalHandler(func(ctx context.Context, req *ServerRequest, p *ApprovalRequest) (any, error) {
+				return tc.decision, nil
+			}))
+			runDone := make(chan struct{})
+			go func() {
+				defer close(runDone)
+				_ = c.Run()
+			}()
+			t.Cleanup(func() {
+				_ = c.Close()
+				<-runDone
+			})
+
+			tr.WriteServer(serverLine(t, map[string]any{
+				"jsonrpc": "2.0",
+				"id":      21,
+				"method":  RequestCommandApproval,
+				"params": map[string]any{
+					"threadId": "th1",
+					"turnId":   "tu1",
+					"itemId":   "it1",
+					"command":  "git status",
+				},
+			}))
+
+			select {
+			case line := <-tr.in:
+				var resp Response
+				if err := json.Unmarshal(line, &resp); err != nil {
+					t.Fatalf("unmarshal response: %v", err)
+				}
+				if resp.Error != nil {
+					t.Fatalf("unexpected rpc error: %+v", resp.Error)
+				}
+				var result struct {
+					Decision map[string]json.RawMessage `json:"decision"`
+				}
+				if err := json.Unmarshal(resp.Result, &result); err != nil {
+					t.Fatalf("unmarshal result %s: %v", resp.Result, err)
+				}
+				if len(result.Decision) != 1 || len(result.Decision[tc.wantKey]) == 0 {
+					t.Fatalf("result = %s, want decision.%s", resp.Result, tc.wantKey)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("approval amendment response not sent")
+			}
+		})
 	}
 }
 

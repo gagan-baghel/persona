@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/nwverse/persona/integrations/codex-sdk-go/appserver"
@@ -26,6 +27,7 @@ type wireInteraction struct {
 	SessionID string          `json:"session_id"`
 	Cwd       string          `json:"cwd,omitempty"`
 	ToolName  string          `json:"tool_name,omitempty"`
+	ToolUseID string          `json:"tool_use_id,omitempty"`
 	Summary   string          `json:"summary,omitempty"`
 	ToolInput json.RawMessage `json:"tool_input,omitempty"`
 }
@@ -66,6 +68,10 @@ func (d *Driver) nodeApprover(ctx context.Context, threadID string, req *appserv
 		return DecisionDecline, "", fmt.Errorf("empty approval request")
 	}
 	nodeSID := d.identity.ResolveNodeID(threadID)
+	// Publish the current session snapshot before interaction.create so the
+	// node's runtime inventory owns nodeSID even during a fresh session's
+	// first turn before handleStart's trailing push or the periodic poll tick.
+	_ = d.PushSnapshot(ctx)
 	toolInput := approvalToolInput(req)
 	ix := wireInteraction{
 		ID:        approvalInteractionID(req),
@@ -73,6 +79,7 @@ func (d *Driver) nodeApprover(ctx context.Context, threadID string, req *appserv
 		SessionID: nodeSID,
 		Cwd:       req.Cwd,
 		ToolName:  approvalToolName(req),
+		ToolUseID: req.ItemID,
 		Summary:   approvalSummary(req),
 		ToolInput: toolInput,
 	}
@@ -160,33 +167,92 @@ func approvalToolName(req *appserver.ApprovalRequest) string {
 	if req.ServerName != "" {
 		return req.ServerName
 	}
+	if len(req.FileChanges) > 0 || req.GrantRoot != "" {
+		return "Edit"
+	}
+	if rawPerm := strings.TrimSpace(string(req.Permissions)); rawPerm != "" && rawPerm != "null" {
+		return "permissions"
+	}
 	return "command"
 }
 
 func approvalSummary(req *appserver.ApprovalRequest) string {
+	base := ""
 	if cmd, ok := req.CommandString(); ok && cmd != "" {
-		return cmd
+		base = cmd
+	} else if argv, ok := req.CommandArgv(); ok && len(argv) > 0 {
+		base = strings.Join(argv, " ")
+	} else if len(req.FileChanges) > 0 || req.GrantRoot != "" {
+		if paths := sortedFileChangePaths(req); len(paths) > 0 {
+			base = strings.Join(paths, "\n")
+		} else {
+			base = req.GrantRoot
+		}
+	} else if rawPerm := strings.TrimSpace(string(req.Permissions)); rawPerm != "" && rawPerm != "null" {
+		base = rawPerm
+	} else if req.Message != "" {
+		base = req.Message
 	}
-	if argv, ok := req.CommandArgv(); ok && len(argv) > 0 {
-		return strings.Join(argv, " ")
+	reason := strings.TrimSpace(req.Reason)
+	switch {
+	case base != "" && reason != "":
+		return base + "\n\n" + reason
+	case base != "":
+		return base
+	case reason != "":
+		return reason
+	default:
+		return "TRAE command approval"
 	}
-	if req.Message != "" {
-		return req.Message
-	}
-	return "TRAE command approval"
 }
 
-// approvalToolInput carries the raw command so the node card can render it.
-// The app-server command is a string or argv array; preserve the original JSON.
+// approvalToolInput preserves the action payload so the node card can render
+// command, file-change, and permission approval requests accurately.
 func approvalToolInput(req *appserver.ApprovalRequest) json.RawMessage {
-	if len(req.Command) == 0 {
+	if rawCmd := strings.TrimSpace(string(req.Command)); rawCmd != "" && rawCmd != "null" {
+		raw, err := json.Marshal(struct {
+			Command json.RawMessage `json:"command"`
+		}{Command: req.Command})
+		if err != nil {
+			return nil
+		}
+		return raw
+	}
+	if len(req.FileChanges) > 0 || req.GrantRoot != "" {
+		paths := sortedFileChangePaths(req)
+		payload := map[string]any{}
+		if len(paths) > 0 {
+			payload["paths"] = paths
+			payload["file_path"] = paths[0]
+		} else if req.GrantRoot != "" {
+			payload["file_path"] = req.GrantRoot
+		}
+		if req.GrantRoot != "" {
+			payload["grant_root"] = req.GrantRoot
+		}
+		if len(req.FileChanges) > 0 {
+			payload["file_changes"] = req.FileChanges
+		}
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return nil
+		}
+		return raw
+	}
+	if rawPerm := strings.TrimSpace(string(req.Permissions)); rawPerm != "" && rawPerm != "null" {
+		return json.RawMessage(rawPerm)
+	}
+	return nil
+}
+
+func sortedFileChangePaths(req *appserver.ApprovalRequest) []string {
+	if len(req.FileChanges) == 0 {
 		return nil
 	}
-	raw, err := json.Marshal(struct {
-		Command json.RawMessage `json:"command"`
-	}{Command: req.Command})
-	if err != nil {
-		return nil
+	paths := make([]string, 0, len(req.FileChanges))
+	for p := range req.FileChanges {
+		paths = append(paths, p)
 	}
-	return raw
+	sort.Strings(paths)
+	return paths
 }

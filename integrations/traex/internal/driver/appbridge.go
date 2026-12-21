@@ -10,6 +10,7 @@ import (
 	runtimesdk "github.com/nwverse/persona/integrations/runtime-sdk-go"
 
 	"github.com/nwverse/persona/integrations/traex/internal/apprun"
+	"github.com/nwverse/persona/integrations/traex/internal/traexstore"
 )
 
 var errDriverClosed = errors.New("driver: closed")
@@ -19,22 +20,32 @@ var errDriverClosed = errors.New("driver: closed")
 // exit of the app-server is self-healing on the next request. The caller's
 // context bounds startup.
 func (d *Driver) ensureApp(ctx context.Context) (*apprun.Server, error) {
+	app, _, err := d.ensureAppGen(ctx)
+	return app, err
+}
+
+// ensureAppGen returns the shared app-server along with its monotonic
+// generation in d.turns so callers can bind turn registrations to the exact
+// subprocess that accepted StartTurn.
+func (d *Driver) ensureAppGen(ctx context.Context) (*apprun.Server, uint64, error) {
 	for {
 		d.appMu.Lock()
 		if d.appClosed {
 			d.appMu.Unlock()
-			return nil, errDriverClosed
+			return nil, 0, errDriverClosed
 		}
 		if d.app != nil {
 			app := d.app
+			gen := d.turns.activeGeneration(app)
 			if !app.Exited() {
 				d.appMu.Unlock()
-				return app, nil
+				return app, gen, nil
 			}
-			// Dead handle: detach and reap it before restarting.
+			// Dead handle: detach and close only its turn generation before
+			// restarting so a replacement subprocess cannot be affected.
 			d.app = nil
 			d.appMu.Unlock()
-			d.turns.completeAll()
+			d.turns.closeGeneration(gen)
 			_ = app.Close()
 		} else {
 			d.appMu.Unlock()
@@ -60,33 +71,35 @@ func (d *Driver) ensureApp(ctx context.Context) (*apprun.Server, error) {
 			})
 		}
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 
 		d.appMu.Lock()
 		if d.appClosed {
 			d.appMu.Unlock()
 			_ = app.Close()
-			return nil, errDriverClosed
+			return nil, 0, errDriverClosed
 		}
 		if d.app != nil {
 			// A concurrent start won (or another goroutine restarted after a
 			// crash); close the loser and return the winner.
 			winner := d.app
+			gen := d.turns.activeGeneration(winner)
 			d.appMu.Unlock()
 			_ = app.Close()
-			return winner, nil
+			return winner, gen, nil
 		}
 		d.app = app
+		gen := d.turns.installApp(app)
 		d.appMu.Unlock()
-		d.watchAppExit(app)
-		return app, nil
+		d.watchAppExit(app, gen)
+		return app, gen, nil
 	}
 }
 
-// watchAppExit settles orphaned turn signals as soon as the installed
+// watchAppExit settles orphaned turns belonging to gen as soon as the
 // app-server client shuts down or crashes without emitting turn/completed.
-func (d *Driver) watchAppExit(app *apprun.Server) {
+func (d *Driver) watchAppExit(app *apprun.Server, gen uint64) {
 	client := app.Client()
 	if client == nil {
 		return
@@ -95,14 +108,9 @@ func (d *Driver) watchAppExit(app *apprun.Server) {
 	go func() {
 		select {
 		case <-done:
-			d.appMu.Lock()
-			stillCurrent := d.app == app
-			d.appMu.Unlock()
-			if stillCurrent {
-				d.turns.completeAll()
-			}
+			d.turns.closeGeneration(gen)
 		case <-d.closed:
-			d.turns.completeAll()
+			d.turns.closeGeneration(gen)
 		}
 	}()
 }
@@ -287,7 +295,19 @@ func (d *Driver) emitLiveItem(sid string, item runtimesdk.SessionItem) {
 		return
 	}
 	item.Seq = seq
+	curHistory := ""
+	if canonical != "" {
+		if path, err := d.store.PathFor(canonical); err == nil {
+			curHistory = traexstore.HistoryToken(path)
+		}
+	}
 	d.mu.Lock()
+	if curHistory != "" {
+		if st.logHistory != "" && st.logHistory != curHistory {
+			st.log = nil
+		}
+		st.logHistory = curHistory
+	}
 	st.log = append(st.log, item)
 	d.mu.Unlock()
 	_ = d.rt.PushSessionItems(runtimesdk.SessionItemsEvent{

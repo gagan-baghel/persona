@@ -15,6 +15,7 @@ import (
 	runtimesdk "github.com/nwverse/persona/integrations/runtime-sdk-go"
 
 	"github.com/nwverse/persona/integrations/traex/internal/apprun"
+	"github.com/nwverse/persona/integrations/traex/internal/fakenode"
 	"github.com/nwverse/persona/integrations/traex/internal/traexstore"
 )
 
@@ -504,5 +505,114 @@ func TestHandleSendResumesAndAdoptsDiscoveredOnDiskSession(t *testing.T) {
 	}
 	if firstTurnSandbox != "readOnly" {
 		t.Fatalf("first turn sandboxPolicy = %q, want readOnly (pre-send mode lost)", firstTurnSandbox)
+	}
+}
+
+func TestHandleStartFreshThreadPushesFirstTurnRolloutItems(t *testing.T) {
+	home := t.TempDir()
+	sockDir, err := os.MkdirTemp("/tmp", "traex-start-fresh-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+
+	node := fakenode.Start(t, fakenode.Options{Dir: sockDir})
+
+	const resumedID = "66666666-7777-4888-8999-aaaaaaaaaaaa"
+	writeHandlerRollout(t, home, resumedID, []string{
+		metaLine(resumedID),
+		`{"timestamp":"2026-12-21T09:00:01Z","type":"response_item","payload":{"type":"message","id":"hist-1","role":"user","content":[{"type":"input_text","text":"old prompt"}]}}`,
+	}, time.Time{})
+
+	d, err := New(Config{
+		Home:         home,
+		SocketPath:   node.SocketPath,
+		PollInterval: time.Hour,
+		NewAppServer: func(ctx context.Context, events appserver.EventHandler, approval appserver.ApprovalHandler) (*apprun.Server, error) {
+			return startTestFakeApp(t, ctx, home, events, approval)
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		_ = d.Close()
+	})
+	if err := d.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	readyCtx, readyCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer readyCancel()
+	if _, err := d.WaitReady(readyCtx); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+
+	// 1. Fresh session.start (no Resume): rollout does not exist on disk yet.
+	const freshSID = "node-fresh-start"
+	if _, err := d.handleStart(ctx, runtimesdk.MethodSessionStart, mustJSON(map[string]any{
+		"session_id": freshSID,
+		"cwd":        home,
+	})); err != nil {
+		t.Fatalf("handleStart fresh: %v", err)
+	}
+	freshState := d.resolveState(freshSID)
+	if freshState == nil {
+		t.Fatal("expected state for freshly started session")
+	}
+
+	// Simulate the CLI creating the new rollout on disk during the first turn.
+	const freshUUID = "77777777-8888-4999-8aaa-bbbbbbbbbbbb"
+	writeHandlerRollout(t, home, freshUUID, []string{
+		metaLine(freshUUID),
+		`{"timestamp":"2026-12-21T10:00:01Z","type":"response_item","payload":{"type":"message","id":"first-user","role":"user","content":[{"type":"input_text","text":"first prompt"}]}}`,
+		`{"timestamp":"2026-12-21T10:00:02Z","type":"response_item","payload":{"type":"message","id":"first-reply","role":"assistant","content":[{"type":"output_text","text":"first reply"}]}}`,
+	}, time.Time{})
+
+	// First syncDisk after rollout creation must push seq 1..2 live instead of
+	// silently seeding past them and returning without pushing.
+	d.syncDisk(freshState, freshSID, freshUUID)
+
+	// 2. Resumed session.start must still seed the pre-existing rollout and
+	// avoid re-pushing historical items.
+	const resumedSID = "node-resumed-start"
+	if _, err := d.handleStart(ctx, runtimesdk.MethodSessionStart, mustJSON(map[string]any{
+		"session_id": resumedSID,
+		"cwd":        home,
+		"resume":     resumedID,
+	})); err != nil {
+		t.Fatalf("handleStart resume: %v", err)
+	}
+	resumedState := d.resolveState(resumedSID)
+	d.syncDisk(resumedState, resumedSID, resumedID)
+
+	flushCtx, flushCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer flushCancel()
+	if err := node.Call(flushCtx, "session.list", map[string]any{}, nil); err != nil {
+		t.Fatalf("flush RPC: %v", err)
+	}
+
+	var freshPushed []runtimesdk.SessionItem
+	var resumedPushed []runtimesdk.SessionItem
+	for _, ev := range node.EventsNamed("session.items") {
+		var batch runtimesdk.SessionItemsEvent
+		if json.Unmarshal(ev.Params, &batch) != nil {
+			continue
+		}
+		switch batch.SessionID {
+		case freshSID:
+			freshPushed = append(freshPushed, batch.Items...)
+		case resumedSID:
+			resumedPushed = append(resumedPushed, batch.Items...)
+		}
+	}
+
+	if len(freshPushed) != 2 || freshPushed[0].ID != "first-user" || freshPushed[0].Seq != 1 ||
+		freshPushed[1].ID != "first-reply" || freshPushed[1].Seq != 2 {
+		t.Fatalf("fresh session pushed = %+v, want [(first-user,1), (first-reply,2)]", freshPushed)
+	}
+	if len(resumedPushed) != 0 {
+		t.Fatalf("resumed session unexpectedly re-pushed historical items: %+v", resumedPushed)
 	}
 }

@@ -801,17 +801,15 @@ func (s *Service) movePlanWithStandingRevision(ctx context.Context, p *TaskPlan,
 		p.UpdatedAt = time.Now().UTC()
 		moved, err := writer.UpdateTaskPlanWithSettingRevision(ctx, p.ID, from, p.State, marshalPlanTasks(p.Tasks), p.UpdatedAt, previous, standingAuthorizationsKey, expectedRev)
 		if moved && err == nil {
-			if moved && err == nil {
-				traytell.Invalidate()
-				if from == planOpen && p.State != planOpen {
-					s.planPushOver(p.ID)
-				}
-				if from != p.State {
-					s.snapshotStale()
-				}
+			traytell.Invalidate()
+			if from == planOpen && p.State != planOpen {
+				s.planPushOver(p.ID)
 			}
-			return moved, err
+			if from != p.State {
+				s.snapshotStale()
+			}
 		}
+		return moved, err
 	}
 	s.standingMu.Lock()
 	defer s.standingMu.Unlock()
