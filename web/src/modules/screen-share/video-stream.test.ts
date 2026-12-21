@@ -288,4 +288,66 @@ describe("ScreenVideoStream", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("stops processing remaining messages in the same read when an event listener closes the stream", async () => {
+    const t = scripted(), d = fakeDecoders(), events: StreamEvent[] = [];
+    const tiers = new ScreenVideoTiers({ bias: "auto", budget: { maxKbps: 12_000, fps: 60 }, maxSize: 1920, link: null, remembered: null });
+    const tiersHello = vi.spyOn(tiers, "hello");
+    const tiersFrame = vi.spyOn(tiers, "frame");
+    const s = new ScreenVideoStream(
+      t,
+      start,
+      (e) => {
+        events.push(e);
+        if (e.type === "hello") s.close();
+      },
+      { makeDecoder: d.make, tiers },
+    );
+    const raws = new VideoParser().push(prefix(3)); // hello, format, frame 1
+    const msg = (i: number) => encode(decode(raws[i].type, raws[i].body));
+    const timing = framed({ type: "timing", capture_ms: 1, encode_ms: 2, network_ms: 3, kbps: 900, fps: 30 });
+
+    // hello -> listener closes stream; subsequent timing, second hello, and frame in the same chunk must not run.
+    t.feed(concat([msg(0), timing, msg(0), msg(2)]));
+    await tick();
+
+    expect(events).toHaveLength(1);
+    expect(events[0].type).toBe("hello");
+    expect(tiersHello).not.toHaveBeenCalled();
+    expect(tiersFrame).not.toHaveBeenCalled();
+    expect(t.sent.filter((m) => m.type === "report")).toEqual([]);
+    expect(d.made).toHaveLength(1);
+    expect(d.made[0].closed).toBe(true);
+  });
+
+  it("relayTransport reports synchronous empty-URL and WebSocket constructor failures via onClosed without firing after close()", async () => {
+    vi.stubGlobal(
+      "WebSocket",
+      class {
+        constructor() {
+          throw new SyntaxError("invalid websocket url");
+        }
+      },
+    );
+    try {
+      const emptyEvents: StreamEvent[] = [];
+      new ScreenVideoStream(relayTransport(""), start, (e) => emptyEvents.push(e), { makeDecoder: fakeDecoders().make });
+      await tick();
+      expect(emptyEvents).toEqual([{ type: "ended", why: "closed" }]);
+
+      const badEvents: StreamEvent[] = [];
+      new ScreenVideoStream(relayTransport("not-a-ws-url"), start, (e) => badEvents.push(e), { makeDecoder: fakeDecoders().make });
+      await tick();
+      expect(badEvents).toEqual([{ type: "ended", why: "closed" }]);
+
+      const closedEarly = vi.fn();
+      const t = relayTransport("");
+      t.onClosed = closedEarly;
+      t.close();
+      await tick();
+      expect(closedEarly).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
