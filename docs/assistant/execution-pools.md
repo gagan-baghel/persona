@@ -136,3 +136,21 @@ previous check-only `execution.pool_resolve` behaviour. Tasks that omit `pool` b
 | `PUT / DELETE /api/v1/entities/resources/{id}` | Upsert or delete a peer resource entity (deleting removes dangling links); `status` is empty or one of `open`, `draft`, `merged`, `closed`, `done`, anything else is a 400 |
 | `GET /api/v1/entities/links` | Query peer entity links (`?node=`, `?from=`, `?to=`, `?relation=`) with referenced resources inline |
 | `PUT / DELETE /api/v1/entities/links/{id}` | Create, update, or delete a typed link between any two peer entities (`parent` enforces acyclicity) |
+
+## Command line
+
+`personad pool` is a thin client over the pool routes above (`server/internal/hubcli/pool.go`), for scripts, Agents
+and owners on a terminal. It sends nothing the routes don't already take and changes no server behavior:
+
+| Command | Route |
+| --- | --- |
+| `personad pool list [--kind node\|api\|all] [--json]` | `GET /api/v1/execution/pools`, node pools unless `--kind` says otherwise |
+| `personad pool show <id> [--json]` | `GET /api/v1/execution/pools/{id}` |
+| `personad pool resolve <id> [--model] [--effort] [--project] [--machine] [--json]` | `POST /api/v1/execution/pools/resolve`; `--machine` sets both `sticky_machine` and `allowed_machines` |
+| `personad pool save <id> --file <path\|-> [--revision <n>] [--json]` | `PUT /api/v1/execution/pools/{id}`; the file is an `ExecutionPoolConfig`, an unknown field is refused before the hub is contacted |
+| `personad pool delete <id> [--revision <n>] [--json]` | `DELETE /api/v1/execution/pools/{id}?revision=` |
+| `personad pool rollback [--revision <n>] [--json]` | `POST /api/v1/execution/pools/rollback` |
+
+It talks to the local hub (`hub.json`'s address and token, `PERSONA_LISTEN` first) unless `--hub <url>` and
+`--token-file <path>` are given together; the local owner token is never sent to a URL from the command line. With the
+module off the routes answer 404, and so does the command.

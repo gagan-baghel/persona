@@ -196,6 +196,56 @@ test('DSH fold pagination starts at the requested sequence even when the range e
   assert.deepEqual([...first.items, ...second.items, ...last.items].map(({ seq }) => seq), Array.from({ length: 2401 }, (_, i) => i + 101))
 })
 
+test('DSH fold pagination narrows the read window when controller pages carry fewer than 200 events', async (t) => {
+  const { n, ctl, rt } = await setup(t)
+  const events = Array.from({ length: 1500 }, (_, seq) => text(seq, 'assistant', `message ${seq}`))
+  ctl.add('session-fold-capped', {}, events)
+  ctl.add('session-fold-gap', {}, events.slice(0, 50))
+  const origPage = ctl.page.bind(ctl)
+  ctl.page = async (req) => {
+    if (req.address?.sessionId === 'session-fold-capped') {
+      const capped = await origPage({ ...req, maxMessages: Math.min(req.maxMessages ?? 200, 50) })
+      return {
+        records: [{ type: 'checkpoint' }, ...capped.records],
+        hasMore: capped.hasMore,
+      }
+    }
+    if (req.address?.sessionId === 'session-fold-gap') {
+      return { records: [{ type: 'checkpoint' }], hasMore: true }
+    }
+    return origPage(req)
+  }
+  rt.start()
+  await n.ready
+
+  const seen = []
+  let fromSeq = 101
+  let guard = 0
+  while (guard++ < 10) {
+    const batch = await n.peer.call('session.items', {
+      session_id: 'session-fold-capped',
+      from_seq: fromSeq,
+      through_seq: 1500,
+    })
+    assert.equal(batch.from_seq, fromSeq - 1)
+    assert.ok(batch.to_seq >= fromSeq)
+    seen.push(...batch.items)
+    fromSeq = batch.to_seq + 1
+    if (!batch.more) break
+  }
+  assert.equal(fromSeq, 1501)
+  assert.deepEqual(
+    seen.map(({ seq }) => seq),
+    Array.from({ length: 1400 }, (_, i) => i + 101),
+    'all folded items from seq 101..1500 must be returned without gaps or errors',
+  )
+
+  await assert.rejects(
+    n.peer.call('session.items', { session_id: 'session-fold-gap', from_seq: 1, through_seq: 50 }),
+    { code: 'unavailable' },
+  )
+})
+
 test('catch-up over more than 2,000 DSH events begins at the requested cursor', async (t) => {
   const { n, ctl, rt } = await setup(t)
   const events = Array.from({ length: 2501 }, (_, seq) => text(seq, seq % 2 === 0 ? 'user' : 'assistant', `message ${seq}`))

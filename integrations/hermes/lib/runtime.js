@@ -253,7 +253,7 @@ export function createHermesRuntime({
           s.content = next
           publish(s, 0)
         }
-        if (s.updated === loadedUpdated) s.stale = false
+        s.stale = s.updated !== loadedUpdated
         return acp
       } catch (error) {
         discardWorker(s, acp)
@@ -269,8 +269,10 @@ export function createHermesRuntime({
   }
 
   async function content(s) {
-    if (s.loading) await s.loading
-    if (!s.content || s.stale) await loaded(s)
+    while (s.loading || !s.content || s.stale) {
+      if (s.loading) await s.loading
+      else await loaded(s)
+    }
     return s.content.items
   }
 
@@ -469,7 +471,9 @@ export function createHermesRuntime({
       settle()
     }
     try {
-      turn.acp = await Promise.race([loaded(s), interrupted])
+      do {
+        turn.acp = await Promise.race([loaded(s), interrupted])
+      } while (s.stale && !signal.aborted && !stopped)
       if (signal.aborted || !turn.acp.writable || stopped) throw notDelivered()
       // Loading may have restored the ID from a previously failed turn.
       if (seen(s, key)) return release()

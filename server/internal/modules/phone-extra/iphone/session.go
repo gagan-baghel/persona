@@ -686,9 +686,19 @@ var prepareAgain = map[string]bool{"locked": true, bridgeTimeout: true, "tss_fai
 // restartLink ends c on purpose: the supervisor connects again at once.
 func (s *session) restartLink(c *conn) {
 	s.mu.Lock()
-	s.restart = true
+	wake := false
+	if s.cur == c || s.cur == nil {
+		s.restart = true
+		wake = true
+	}
 	s.mu.Unlock()
 	c.link.Close()
+	if wake {
+		select {
+		case s.wake <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (s *session) infoNow() json.RawMessage {
@@ -771,7 +781,7 @@ func (s *session) call(ctx context.Context, op string, args json.RawMessage) (js
 		answer, err := s.roundTrip(ctx, c, op, args)
 		if err == nil {
 			if op == opMountDDI {
-				s.refreshInfo(ctx, c)
+				s.refreshInfo(ctx, c, answer)
 			}
 			return answer, nil
 		}
@@ -809,13 +819,24 @@ func (s *session) call(ctx context.Context, op string, args json.RawMessage) (js
 }
 
 // refreshInfo reads device_info again on c right after the developer disk image was mounted, so the phone's status
-// (its capabilities, ddi_mounted) says so at once rather than at the next health check, up to healthEvery later. A
-// failure keeps what was there: the next health check, or the next link's ready event, reads it again.
-func (s *session) refreshInfo(ctx context.Context, c *conn) {
+// (its capabilities, ddi_mounted) says so at once rather than at the next health check, up to healthEvery later. When
+// mount_ddi reports services_refreshed=false (the bridge marked the session stale because RSD could not refresh in
+// place) or the refresh fails with a dropped link, restart the session intentionally without backoff so the fresh
+// link's ready event brings back the new developer services.
+func (s *session) refreshInfo(ctx context.Context, c *conn, mountAnswer json.RawMessage) {
+	var mounted struct {
+		ServicesRefreshed *bool `json:"services_refreshed"`
+	}
+	if json.Unmarshal(mountAnswer, &mounted) == nil && mounted.ServicesRefreshed != nil && !*mounted.ServicesRefreshed {
+		s.restartLink(c)
+		waitDown(ctx, c)
+		return
+	}
 	info, err := s.roundTrip(ctx, c, "device_info", nil)
 	if err != nil {
-		if Code(err) == bridgeDisconnected {
-			c.link.Close()
+		if Code(err) == bridgeDisconnected || errors.Is(err, errLinkLost) || errors.Is(err, errNotSent) {
+			s.restartLink(c)
+			waitDown(ctx, c)
 		}
 		return
 	}

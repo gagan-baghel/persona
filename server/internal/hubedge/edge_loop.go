@@ -54,6 +54,7 @@ type regReq struct {
 
 type holdReq struct {
 	hold bool
+	kind string
 	done chan error
 }
 
@@ -733,8 +734,11 @@ func (e *edge) handleExtEvent(ev extEvent) error {
 
 func (e *edge) handleHold(h holdReq) error {
 	// An external deploy stops its old container after Hold and before
-	// SwitchSlot. Check the serving slot while it can still answer.
-	if old := e.current(); h.hold && e.o.ExternalSlots && old != nil {
+	// SwitchSlot. Check the serving slot while it can still answer, except for
+	// an explicit deployment: like the later switch phases, it may interrupt
+	// work owned by the retiring slot. Planned and legacy holds send no
+	// KindDeploy and keep the conservative idle gate.
+	if old := e.current(); h.hold && e.o.ExternalSlots && old != nil && h.kind != KindDeploy {
 		if err := e.checkIdle(old); err != nil {
 			return err
 		}

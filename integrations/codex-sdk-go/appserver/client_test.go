@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -604,5 +607,119 @@ func TestApprovalHandlerUnmarshalableResultSendsRPCError(t *testing.T) {
 		}
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("expected JSON-RPC error response for unmarshalable approval result")
+	}
+}
+
+type countingCloseTransport struct {
+	*scriptedTransport
+	closes   atomic.Int32
+	firstErr error
+}
+
+func (t *countingCloseTransport) Close() error {
+	n := t.closes.Add(1)
+	_ = t.scriptedTransport.Close()
+	if n == 1 {
+		return t.firstErr
+	}
+	return os.ErrClosed
+}
+
+func TestCloseClosesTransportOnceAndReturnsFirstError(t *testing.T) {
+	firstErr := errors.New("wait: exit status 1")
+	tr := &countingCloseTransport{
+		scriptedTransport: newScriptedTransport(),
+		firstErr:          firstErr,
+	}
+	c := NewClient(tr)
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		_ = c.Run()
+	}()
+
+	err1 := c.Close()
+	err2 := c.Close()
+
+	select {
+	case <-runDone:
+	case <-time.After(time.Second):
+		t.Fatal("Run did not exit after Close")
+	}
+
+	if got := tr.closes.Load(); got != 1 {
+		t.Fatalf("transport Close called %d times, want 1", got)
+	}
+	if !errors.Is(err1, firstErr) {
+		t.Fatalf("first Close() err = %v, want %v", err1, firstErr)
+	}
+	if !errors.Is(err2, firstErr) {
+		t.Fatalf("second Close() err = %v, want %v", err2, firstErr)
+	}
+}
+
+type failNthWriteTransport struct {
+	*scriptedTransport
+	writes  atomic.Int32
+	failAt  int32
+	failErr error
+}
+
+func (t *failNthWriteTransport) WriteFrame(line []byte) error {
+	if t.writes.Add(1) == t.failAt {
+		return t.failErr
+	}
+	return t.scriptedTransport.WriteFrame(line)
+}
+
+func TestNotifyWriteFailureClosesClientAndFailsPendingCalls(t *testing.T) {
+	tr := &failNthWriteTransport{
+		scriptedTransport: newScriptedTransport(),
+		failAt:            2,
+		failErr:           io.ErrClosedPipe,
+	}
+	c := NewClient(tr, WithMaxFrameBytes(256))
+	go func() { _ = c.Run() }()
+	defer c.Close()
+
+	// Oversized Notify must reject without closing the healthy client.
+	if err := c.Notify("big/event", map[string]string{"pad": strings.Repeat("x", 512)}); err == nil || errors.Is(err, ErrClosed) {
+		t.Fatalf("oversized Notify err = %v, want non-ErrClosed frame-limit error", err)
+	}
+	select {
+	case <-c.Done():
+		t.Fatal("oversized Notify closed a healthy client")
+	default:
+	}
+
+	// Start a pending Call (write #1), then fail Notify with a broken pipe (write #2).
+	callErrCh := make(chan error, 1)
+	go func() {
+		callErrCh <- c.Call(context.Background(), MethodTurnStart, map[string]any{}, nil)
+	}()
+	select {
+	case <-tr.in:
+	case <-time.After(time.Second):
+		t.Fatal("Call did not write request frame")
+	}
+
+	notifyErr := c.Notify(MethodInitialized, map[string]any{})
+	if !errors.Is(notifyErr, ErrClosed) {
+		t.Fatalf("Notify broken pipe err = %v, want ErrClosed", notifyErr)
+	}
+
+	select {
+	case <-c.Done():
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("client Done() not closed after Notify transport write failure")
+	}
+
+	select {
+	case err := <-callErrCh:
+		if !errors.Is(err, ErrClosed) {
+			t.Fatalf("pending Call err = %v, want ErrClosed", err)
+		}
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("pending Call hung after Notify transport write failure")
 	}
 }

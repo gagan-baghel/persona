@@ -141,6 +141,39 @@ func countDHBackgroundFolds(items []proto.Item) int {
 	return n
 }
 
+// TestApplyBackgroundActiveBoundariesUnionsCallerAndLiveSets proves pending cards and open plans follow the same
+// additive rule: a partial caller list cannot suppress the manager's authoritative live boundary (#37329).
+func TestApplyBackgroundActiveBoundariesUnionsCallerAndLiveSets(t *testing.T) {
+	c := New(nil,
+		WithPendingInteractions(func(machine, sid string) []proto.Interaction {
+			return []proto.Interaction{{ToolUseID: "live-pending"}}
+		}),
+		WithOpenPlanIDs(func(_ context.Context, machine, sid string) []string {
+			return []string{"live-plan"}
+		}),
+	)
+	p := Params{
+		FoldBackground:    true,
+		PendingToolUseIDs: []string{"caller-pending"},
+		ActivePlanIDs:     []string{"caller-plan"},
+	}
+	c.applyBackgroundActiveBoundaries(context.Background(), "pc", "s1", &p)
+	wantPending := []string{"caller-pending", "live-pending"}
+	wantPlans := []string{"caller-plan", "live-plan"}
+	if len(p.PendingToolUseIDs) != len(wantPending) || p.PendingToolUseIDs[0] != wantPending[0] || p.PendingToolUseIDs[1] != wantPending[1] {
+		t.Fatalf("pending ids = %v, want %v", p.PendingToolUseIDs, wantPending)
+	}
+	if len(p.ActivePlanIDs) != len(wantPlans) || p.ActivePlanIDs[0] != wantPlans[0] || p.ActivePlanIDs[1] != wantPlans[1] {
+		t.Fatalf("plan ids = %v, want %v", p.ActivePlanIDs, wantPlans)
+	}
+
+	off := Params{PendingToolUseIDs: []string{"caller-pending"}}
+	c.applyBackgroundActiveBoundaries(context.Background(), "pc", "s1", &off)
+	if len(off.PendingToolUseIDs) != 1 || off.PendingToolUseIDs[0] != "caller-pending" || len(off.ActivePlanIDs) != 0 {
+		t.Fatalf("fold disabled must leave params untouched: %+v", off)
+	}
+}
+
 // TestWithOpenPlanIDsResolvesOpenPlanIDs proves the root-injected plan reader reaches the fold O(1) set.
 func TestWithOpenPlanIDsResolvesOpenPlanIDs(t *testing.T) {
 	var gotMachine, gotSession string

@@ -89,9 +89,6 @@ func (s *Service) budgetSupervisionEvent(ctx context.Context, machine, to, onceI
 	if len(text) <= budget {
 		return text, false, nil
 	}
-	if !s.relayCanExpandEvent(ctx, machine, to) {
-		return textfmt.ClipBytes(text, budget), false, nil
-	}
 	signals, known := decodeDigestSignals(msg.Signals)
 	// A question, choice or owner answer can occur anywhere in the digest.
 	// Keep the entire actionable digest inline, including older queued text
@@ -99,6 +96,9 @@ func (s *Service) budgetSupervisionEvent(ctx context.Context, machine, to, onceI
 	if msg.ReportKind == upReportQuestion || msg.ReportKind == upReportBlocked || slices.ContainsFunc(signals, supervisionEventActionable) ||
 		!known && msg.ReportKind == "" {
 		return text, false, nil
+	}
+	if !s.relayCanExpandEvent(ctx, machine, to) {
+		return textfmt.ClipBytes(text, budget), false, nil
 	}
 	title, link, status := msg.Title, "", msg.ReportKind
 	if len(signals) == 1 {

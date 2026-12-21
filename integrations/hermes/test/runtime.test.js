@@ -997,3 +997,100 @@ test('reloads cached transcript when a scan observes a newer external updatedAt'
   )
 })
 
+test('reloads when a scan observes a newer updatedAt during an in-flight session/load for both reads and sends', { timeout: 10_000 }, async (t) => {
+  const { cwd, storage, call } = await setup(t)
+  const nativeId = 'native-stale-mid-load'
+  const session = { session_id: `hermes-${nativeId}` }
+  const sessionFile = join(storage, `${nativeId}.json`)
+  const hold = join(storage, 'load-hold')
+  const loadStarted = join(storage, 'load-started')
+  const t1Updates = [
+    sessionText('user_message_chunk', 'turn 1'),
+    sessionText('agent_message_chunk', 'reply 1'),
+  ]
+  const t2Updates = [
+    ...t1Updates,
+    sessionText('user_message_chunk', 'turn 2'),
+    sessionText('agent_message_chunk', 'reply 2'),
+  ]
+  const t3Updates = [
+    ...t2Updates,
+    sessionText('user_message_chunk', 'turn 3'),
+    sessionText('agent_message_chunk', 'reply 3'),
+  ]
+  const t4Updates = [
+    ...t3Updates,
+    sessionText('user_message_chunk', 'turn 4'),
+    sessionText('agent_message_chunk', 'reply 4'),
+  ]
+
+  try {
+    // Part 1: Initial load (s.content is undefined) races with a scan seeing T2 > T1.
+    await writeFile(hold, '')
+    await writeFile(sessionFile, JSON.stringify({
+      info: { sessionId: nativeId, cwd, updatedAt: '2026-06-02T10:00:00.000Z' },
+      updates: t1Updates,
+      holdLoad: true,
+    }))
+    await call('sessions.history', { since: new Date(0).toISOString() })
+
+    const firstRead = call('session.items', session)
+    await until('initial load started', () => access(loadStarted).then(() => true, () => false))
+
+    await writeFile(sessionFile, JSON.stringify({
+      info: { sessionId: nativeId, cwd, updatedAt: '2026-06-02T10:05:00.000Z' },
+      updates: t2Updates,
+    }))
+    await call('sessions.history', { since: new Date(0).toISOString() })
+    await rm(hold, { force: true })
+
+    const afterInitial = await firstRead
+    assert.deepEqual(
+      afterInitial.items.map((i) => i.text),
+      ['turn 1', 'reply 1', 'turn 2', 'reply 2'],
+      'initial load must mark stale and reload when scan advances updatedAt mid-load',
+    )
+
+    // Part 2: session.send joins an in-flight reload whose updatedAt advances again (T3 -> T4) mid-load.
+    await rm(loadStarted, { force: true })
+    await writeFile(hold, '')
+    await writeFile(sessionFile, JSON.stringify({
+      info: { sessionId: nativeId, cwd, updatedAt: '2026-06-02T10:10:00.000Z' },
+      updates: t3Updates,
+      holdLoad: true,
+    }))
+    await call('sessions.history', { since: new Date(0).toISOString() })
+
+    const secondRead = call('session.items', session)
+    await until('second load started', () => access(loadStarted).then(() => true, () => false))
+
+    await writeFile(sessionFile, JSON.stringify({
+      info: { sessionId: nativeId, cwd, updatedAt: '2026-06-02T10:15:00.000Z' },
+      updates: t4Updates,
+    }))
+    await call('sessions.history', { since: new Date(0).toISOString() })
+
+    const sending = call('session.send', { ...session, text: 'from persona' })
+    await call('session.unwatch', { session_id: 'sync-barrier' })
+    await rm(hold, { force: true })
+
+    await Promise.all([secondRead, sending])
+    await until(
+      'persona reply delivered after reloading T4',
+      async () => (await call('session.items', session)).items.at(-1)?.text === 'echo: from persona',
+    )
+    assert.deepEqual(
+      (await call('session.items', session)).items.map((i) => i.text),
+      [
+        'turn 1', 'reply 1',
+        'turn 2', 'reply 2',
+        'turn 3', 'reply 3',
+        'turn 4', 'reply 4',
+        'from persona', 'echo: from persona',
+      ],
+    )
+  } finally {
+    await rm(hold, { force: true })
+  }
+})
+

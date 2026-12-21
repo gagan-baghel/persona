@@ -134,9 +134,6 @@ func (s *Recordings) roomLook(ctx context.Context, store roomStore, id string, l
 		if now.Before(room.RetryAt) {
 			return feedEarliest(room.RetryAt, next)
 		}
-		s.roomSet(w, id, func(rm *recordingwire.MeetingRoom) {
-			rm.State, rm.StartingAt, rm.Pending = recordingwire.RoomStarting, now, true
-		})
 		return feedEarliest(s.roomStart(ctx, w, id, now), next)
 	case recordingwire.RoomReady:
 		if ended {

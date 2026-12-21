@@ -170,3 +170,76 @@ func TestTranscribeWAVFallbacksAndErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestTranscribeWAVAndProbeRejectHTTP200JSONErrors(t *testing.T) {
+	rejectCases := []struct {
+		name     string
+		body     string
+		wantKind string
+	}{
+		{
+			name:     "nested json auth error",
+			body:     `{"error":{"message":"Invalid API key"}}`,
+			wantKind: failForbidden,
+		},
+		{
+			name:     "plain string json rate limit error",
+			body:     `{"error":"rate limit exceeded"}`,
+			wantKind: failBusy,
+		},
+		{
+			name:     "fastapi detail error without text field",
+			body:     `{"detail":"Model whisper-99 not found"}`,
+			wantKind: failFailed,
+		},
+		{
+			name:     "gateway message auth error without text field",
+			body:     `{"code":401,"message":"Unauthorized"}`,
+			wantKind: failForbidden,
+		},
+		{
+			name:     "json null body",
+			body:     `null`,
+			wantKind: failFailed,
+		},
+	}
+
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			pcm := make([]byte, bytesPerSec/2)
+			_, err := transcribeWAV(t.Context(), srv.Client(), srv.URL+"/v1/audio/transcriptions", "sk-test", "whisper-1", "", "", pcm, 0)
+			if err == nil || kindOf(err) != tc.wantKind {
+				t.Fatalf("transcribeWAV got err=%v (kind=%s), want kind %s", err, kindOf(err), tc.wantKind)
+			}
+
+			readOff := false
+			pl := newPlugin(settingsForm{}, "", "en", nil)
+			res := pl.checkSettings(t.Context(), settingsForm{STTURL: srv.URL + "/v1", ReadAnswers: &readOff}, "sk-test", srv.Client())
+			if res.Ok {
+				t.Fatalf("checkSettings reported Ok=true for HTTP 200 error body %s", tc.body)
+			}
+		})
+	}
+
+	t.Run("valid empty silence and null error field still succeed", func(t *testing.T) {
+		for _, body := range []string{`{"text":""}`, `{"text":"Hello","error":null}`, `{"text":"","segments":[],"error":false}`} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+			}))
+			pcm := make([]byte, bytesPerSec/2)
+			_, err := transcribeWAV(t.Context(), srv.Client(), srv.URL, "", "whisper-1", "", "", pcm, 0)
+			srv.Close()
+			if err != nil {
+				t.Errorf("valid body %s failed unexpectedly: %v", body, err)
+			}
+		}
+	})
+}

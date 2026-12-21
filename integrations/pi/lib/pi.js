@@ -348,11 +348,47 @@ export function createPiHost(deps, options = {}) {
     if (listDisk) {
       await refreshDisk()
       // The running ones always; on disk, those the phone touched and the recent ones (the SDK's rule).
-      const off = rt.recent(disk.rows.filter((d) => !live.has(d.id) && !fileMeta(d.path).closed), { days: listDays, max: Math.max(0, maxSessions - rows.length),
+      // Bound fileMeta() reads strictly to candidates eligible to enter rt.recent() so large disk catalogs
+      // do not stat/read out-of-window or beyond-budget files or thrash the 500-entry metadata cache.
+      const budget = Math.max(0, maxSessions - rows.length)
+      const since = Date.now() - listDays * 24 * 60 * 60 * 1e3
+      const candidates = disk.rows.filter((d) => !live.has(d.id))
+        .sort((a, b) => modifiedMs(b.modified) - modifiedMs(a.modified))
+      const eligible = []
+      const recentPool = []
+      const metaByRow = new Map()
+      const inspect = (d) => {
+        const meta = fileMeta(d.path)
+        metaByRow.set(d, meta)
+        return meta
+      }
+      let alwaysCount = 0
+      for (const d of candidates) {
+        if (rt.kept(d.id)) {
+          if (!inspect(d).closed) eligible.push(d)
+        } else if (rt.touched(d.id)) {
+          if (!inspect(d).closed) {
+            eligible.push(d)
+            alwaysCount += 1
+          }
+        } else if (modifiedMs(d.modified) >= since) {
+          recentPool.push(d)
+        }
+      }
+      const restLimit = Math.max(0, budget - alwaysCount)
+      let restCount = 0
+      for (const d of recentPool) {
+        if (restCount >= restLimit) break
+        if (!inspect(d).closed) {
+          eligible.push(d)
+          restCount += 1
+        }
+      }
+      const off = rt.recent(eligible, { days: listDays, max: budget,
         id: (d) => d.id, updatedAt: (d) => modifiedMs(d.modified) })
       for (const d of off) {
         const mod = modifiedMs(d.modified)
-        const host = hostOfFile(d.path)
+        const host = metaByRow.get(d)?.host ?? hostOfFile(d.path)
         const resume = TERMINAL_HOSTS.has(host) && rt.nodeHas('resume_argv')
         rows.push({
           session_id: d.id,
