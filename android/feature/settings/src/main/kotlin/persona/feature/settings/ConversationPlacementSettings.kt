@@ -29,17 +29,21 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import persona.core.contracts.UIPlacementAccess
 import persona.core.contracts.UIPlacementBatchEdit
+import persona.core.contracts.CompactFocusPresetId
 import persona.core.contracts.UIPlacementEdit
 import persona.core.contracts.UIPlacementEditResult
 import persona.core.contracts.UIPlacementEditor
 import persona.core.contracts.UIPlacementEditorState
 import persona.core.contracts.UIPlacementGroupedUndoEdit
+import persona.core.contracts.UIPlacementPresetEdit
 import persona.core.contracts.api.SidebarNavigationStore
+import persona.core.contracts.planCompactFocusPreset
 import persona.core.contracts.generated.UIPlacementID
 import persona.core.contracts.generated.UIPlacementVisibility
 import persona.core.designsystem.GroupPosition
 import persona.core.designsystem.JAction
 import persona.core.designsystem.JActionSheet
+import persona.core.designsystem.JDialog
 import persona.core.designsystem.JGroupItem
 import persona.core.designsystem.JIcon
 import persona.core.designsystem.JIconButton
@@ -53,6 +57,7 @@ import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Status
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PersonaIcons
+import persona.core.designsystem.icons.PhIcons
 import persona.core.designsystem.rememberToastState
 import persona.core.moduleapi.SecondaryAction
 import persona.core.moduleapi.SecondaryPlacement
@@ -111,6 +116,7 @@ internal fun InterfaceLayoutSettingsPage(
                 item("chat") { LayoutSectionHeading(R.string.settings_layout_chat) }
                 if (editor != null) {
                     item("protected-undo-placement") { ProtectedUndoPlacementItem(editor) }
+                    item("compact-focus-preset") { CompactFocusPresetItem(editor) }
                     item("composer-tools-placement") { ComposerPlacementSettings(editor) }
                     item("conversation-header-placement") { ConversationHeaderPlacementSettings(editor, collapsible = true) }
                     item("message-footer-placement") { MessagePlacementSettings(editor) }
@@ -172,9 +178,14 @@ fun ProtectedUndoPlacementItem(editor: UIPlacementEditor) {
     if (undo == null && note == null) return
     Column {
         if (undo != null) {
+            val undoTitle = if (undo.presetId?.raw == CompactFocusPresetId.raw) {
+                R.string.settings_layout_undo_preset_compact_focus
+            } else {
+                R.string.settings_layout_undo_last_change
+            }
             JGroupItem(GroupPosition.Single) {
                 JRow(
-                    stringResource(R.string.settings_layout_undo_last_change),
+                    stringResource(undoTitle),
                     titleLines = 2,
                     leadingIcon = PersonaIcons.undo,
                     enabled = state.access == UIPlacementAccess.Ready && !saving,
@@ -210,6 +221,97 @@ fun ProtectedUndoPlacementItem(editor: UIPlacementEditor) {
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2)
         }
+    }
+}
+
+/**
+ * The curated Compact Focus preset entry. It appears only when the hub recommendation actually advertises the
+ * catalog (older Hubs omit `presets`) and the editor is writable; read-only and unsupported states hide it. Applying
+ * opens a confirmation dialog and sends one atomic preset-tagged batch; a 409 conflict is resolved by the reader's
+ * reread, after which the plan is recomputed and the user confirms again.
+ */
+@Composable
+fun CompactFocusPresetItem(editor: UIPlacementEditor) {
+    val state = key(editor) { editor.state.collectAsStateWithLifecycle().value }
+    val form = placementForm()
+    val snapshot = state.snapshot
+    val plan = remember(snapshot, form) {
+        snapshot?.let { planCompactFocusPreset(it, form.clientScope) }
+    }
+    if (plan == null || !plan.available) return
+    // Read-only Hubs advertise the catalog but cannot apply it; the trigger is hidden rather than presented disabled.
+    if (state.access == UIPlacementAccess.ReadOnly) return
+    val scope = rememberCoroutineScope()
+    var saving by remember(editor) { mutableStateOf(false) }
+    var confirmOpen by remember(editor) { mutableStateOf(false) }
+    var note by remember(editor) { mutableStateOf<Int?>(null) }
+    val ready = state.access == UIPlacementAccess.Ready && !saving
+    Column {
+        JGroupItem(GroupPosition.Single) {
+            JRow(
+                stringResource(R.string.settings_layout_preset_compact_focus),
+                titleLines = 2,
+                subtitle = stringResource(R.string.settings_layout_preset_compact_focus_hint),
+                leadingIcon = PhIcons.Sparkle,
+                enabled = ready,
+                value = when {
+                    saving || state.access == UIPlacementAccess.Saving ->
+                        stringResource(R.string.settings_layout_saving)
+                    plan.isEmpty -> stringResource(R.string.settings_layout_preset_compact_focus_applied)
+                    else -> null
+                },
+                onClick = {
+                    note = null
+                    if (!plan.isEmpty) confirmOpen = true
+                },
+            )
+        }
+        note?.let { noteRes ->
+            Spacer(Modifier.height(Tokens.Space.s))
+            Text(stringResource(noteRes),
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2)
+        }
+    }
+    if (confirmOpen) {
+        JDialog(
+            onDismiss = { if (!saving) confirmOpen = false },
+            title = stringResource(R.string.settings_layout_preset_compact_focus_confirm_title),
+            text = stringResource(R.string.settings_layout_preset_compact_focus_confirm_body),
+            content = {
+                // The background-activity leaf is a product-wide switch, so disclose its cross-client reach and the
+                // legacy narrow-scope cleanup only when this batch actually carries a global change.
+                if (plan.globalChangeCount > 0) {
+                    Text(
+                        stringResource(R.string.settings_layout_preset_compact_focus_confirm_global),
+                        style = PersonaTheme.type.callout,
+                        color = PersonaTheme.palette.ink2,
+                    )
+                }
+            },
+            confirm = stringResource(R.string.settings_layout_preset_compact_focus_apply) to {
+                val preview = editor.state.value.snapshot
+                if (preview != null && !plan.isEmpty && !saving) {
+                    confirmOpen = false
+                    saving = true
+                    note = null
+                    scope.launch {
+                        try {
+                            val outcome = editor.edit(preview, UIPlacementPresetEdit(plan))
+                            note = when (outcome) {
+                                UIPlacementEditResult.Saved -> null
+                                UIPlacementEditResult.Conflict -> R.string.settings_layout_conflict
+                                UIPlacementEditResult.Unavailable -> R.string.settings_layout_unavailable
+                                UIPlacementEditResult.Failed -> R.string.settings_layout_failed
+                            }
+                        } finally {
+                            saving = false
+                        }
+                    }
+                }
+            },
+            confirmLoading = saving,
+        )
     }
 }
 

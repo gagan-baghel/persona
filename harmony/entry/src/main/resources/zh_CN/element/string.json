@@ -14487,6 +14487,22 @@
     {
       "name": "background_activity_all_seen",
       "value": "已全部查看"
+    },
+    {
+      "name": "perm_reason_unverified",
+      "value": "无法在 {machine} 上验证请求的权限。"
+    },
+    {
+      "name": "perm_unverified_confirm_note",
+      "value": "Persona 无法确认这台电脑上实际会运行哪个 Agent。你确认后，会按所选权限启动。"
+    },
+    {
+      "name": "perm_unverified_confirm_action",
+      "value": "我确认，用{mode}启动"
+    },
+    {
+      "name": "perm_unverified_confirmed_status",
+      "value": "已确认：开始时用{mode}启动"
     }
   ]
 }

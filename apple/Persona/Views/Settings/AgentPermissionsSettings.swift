@@ -648,7 +648,7 @@ struct AgentPermissionsSections: View {
             ? String(localized: "Not set (defaults to Full access) [Agent Permissions]")
             : AgentPermissionCopy.modeTitle(globalMode)
         return Section {
-            DisclosureGroup(isExpanded: $personaDefaultExpanded) {
+            DisclosureSection(isExpanded: $personaDefaultExpanded) {
                 if globalMode.isEmpty {
                     Text("No Persona default permission is set. New Persona chats, main chat (unless customized), and scheduled tasks currently fall back to Full access without asking. [Agent Permissions]")
                         .font(Theme.Font.caption)

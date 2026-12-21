@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/link"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Each Manager normally uses the same package source as the Hub.
@@ -31,7 +32,7 @@ func (h *Hub) devicesConfigFor(id string) devicewire.Config {
 	// Authority follows the trusted roster, including machines a recorded keeper
 	// holds out of hub.json. The actual machine-list handover below is unchanged.
 	for _, mc := range h.knownEntries() {
-		if h.entryOwner(mc.ID) != id {
+		if h.entryOwner(mc.ID) != id || h.isMachineRevoked(wireids.MachineID(mc.ID), "") {
 			continue
 		}
 		if store := h.shareRoutingStore(); store != nil {
@@ -127,6 +128,7 @@ func (h *Hub) devicesConfigFor(id string) devicewire.Config {
 			out.Pending = append(out.Pending, mid)
 		}
 	}
+	out.RevokedMachines, out.RevokedNodeUIDs = h.trust.revocations.Snapshot()
 	return out
 }
 
@@ -226,16 +228,18 @@ func (h *Hub) devicesPushLock(id string) *sync.Mutex {
 }
 
 // pushDevicesConfigNow hands every connected manager the latest config synchronously when it changed.
-func (h *Hub) pushDevicesConfigNow() {
+func (h *Hub) pushDevicesConfigNow()   { h.pushDevicesConfigAll(false) }
+func (h *Hub) pushDevicesConfigForce() { h.pushDevicesConfigAll(true) }
+
+func (h *Hub) pushDevicesConfigAll(force bool) {
 	for _, p := range h.busRoster() {
-		if p.Role != bus.RoleManager {
-			continue
+		if p.Role == bus.RoleManager {
+			h.pushDevicesConfigFor(p.ID, force)
 		}
-		h.pushDevicesConfigFor(p.ID)
 	}
 }
 
-func (h *Hub) pushDevicesConfigFor(id string) {
+func (h *Hub) pushDevicesConfigFor(id string, force bool) {
 	mu := h.devicesPushLock(id)
 	mu.Lock()
 	defer mu.Unlock()
@@ -250,7 +254,10 @@ func (h *Hub) pushDevicesConfigFor(id string) {
 	}
 	d := &h.devices
 	d.mu.Lock()
-	same := d.sentConn[id] == c && bytes.Equal(b, d.sent[id])
+	if force {
+		delete(d.sent, id)
+	}
+	same := !force && d.sentConn[id] == c && bytes.Equal(b, d.sent[id])
 	d.mu.Unlock()
 	if same {
 		return

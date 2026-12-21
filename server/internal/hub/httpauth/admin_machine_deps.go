@@ -8,6 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // MachineDeps are the machine-page operations the deeply Hub-coupled machine cluster needs. The root adapter binds
@@ -45,6 +46,7 @@ type machineDeps struct {
 	WriteAddErr          func(http.ResponseWriter, error)
 	MachineAudit         func(context.Context, string, string, string, json.RawMessage)
 	Reconnect            func(id string)
+	IsMachineRevoked     func(wireids.MachineID, devicewire.NodeUID) bool
 
 	// Member hub refusal (devices page).
 	MemberRefuses func(http.ResponseWriter) bool

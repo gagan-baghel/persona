@@ -247,6 +247,38 @@ private fun CockpitContent(
                 controller.openHubWebDestination(null, expectedHubGen = hubGen)
                 controller.openAgentInSubwindow(key, SubwindowTab.Chat, expectedHubGen = hubGen)
             },
+            assistantMemory = AssistantMemoryActions(
+                onSelectSection = { section -> controller.selectAssistantMemorySection(section, expectedHubGen = hubGen) },
+                onRefresh = { controller.refreshAssistantMemory(expectedHubGen = hubGen) },
+                onDismissFeedback = { controller.dismissAssistantMemoryFeedback(expectedHubGen = hubGen) },
+                onSaveNotes = { text -> controller.saveAssistantNotes(text, expectedHubGen = hubGen) },
+                onSaveMemoryFile = { name, content, isUpdate ->
+                    controller.saveAssistantMemoryFile(name, content, isUpdate = isUpdate, expectedHubGen = hubGen)
+                },
+                onEditMemoryCard = { name, rev, title, category, body ->
+                    controller.editAssistantMemoryCard(name, rev, title, category, body, expectedHubGen = hubGen)
+                },
+                onDeleteMemoryFile = { name -> controller.deleteAssistantMemoryFile(name, expectedHubGen = hubGen) },
+                onUndoMemoryDream = { runId -> controller.undoAssistantMemoryDream(runId, expectedHubGen = hubGen) },
+                onSavePlace = { id, name, addr, lat, lon, radius ->
+                    controller.saveAssistantPlace(id, name, addr, lat, lon, radius, expectedHubGen = hubGen)
+                },
+                onDeletePlace = { id -> controller.deleteAssistantPlace(id, expectedHubGen = hubGen) },
+                onSelectTrack = { slug -> controller.selectAssistantTrack(slug, expectedHubGen = hubGen) },
+                onReloadSpaceMd = { slug -> controller.reloadAssistantSpaceMd(slug, expectedHubGen = hubGen) },
+                onCreateTrack = { title, rawSlug, kind, desc, categories ->
+                    controller.createAssistantTrack(title, rawSlug, kind, desc, categories, expectedHubGen = hubGen)
+                },
+                onUpdateTrack = { slug, rev, title, desc, categories ->
+                    controller.updateAssistantTrack(slug, rev, title, desc, categories, expectedHubGen = hubGen)
+                },
+                onToggleArchiveTrack = { slug, rev, archived ->
+                    controller.toggleArchiveAssistantTrack(slug, rev, archived, expectedHubGen = hubGen)
+                },
+                onSaveSpaceMd = { slug, baseDigest, originalContent, humanEdits ->
+                    controller.saveAssistantSpaceMd(slug, baseDigest, originalContent, humanEdits, expectedHubGen = hubGen)
+                },
+            ),
         )
     }
     val extensionsCallbacks = remember(controller, hubGen) {
@@ -756,6 +788,163 @@ private fun CockpitContent(
                                         onUpdateNotificationPrefs = { input, done, gen ->
                                             controller.updateServerNotificationPrefs(input = input, done = done, expectedHubGen = gen)
                                         },
+                                        assistantThreads = AssistantThreadsActions(
+                                            onRefresh = { includeArchived, gen ->
+                                                controller.refreshAssistantThreads(includeArchived = includeArchived, expectedHubGen = gen)
+                                            },
+                                            onOpenThread = { key, gen ->
+                                                controller.openAssistantThread(key, expectedHubGen = gen)
+                                            },
+                                            onRenameThread = { key, title, gen ->
+                                                controller.renameAssistantThread(key, title, expectedHubGen = gen)
+                                            },
+                                            onTogglePin = { key, gen ->
+                                                controller.togglePinAssistantThread(key, expectedHubGen = gen)
+                                            },
+                                            onArchiveThread = { key, gen ->
+                                                controller.archiveAssistantThread(key, expectedHubGen = gen)
+                                            },
+                                            onUnarchiveThread = { key, gen ->
+                                                controller.unarchiveAssistantThread(key, expectedHubGen = gen)
+                                            },
+                                            onCompactThread = { key, gen ->
+                                                controller.compactAssistantThread(key, expectedHubGen = gen)
+                                            },
+                                            onDeleteThread = { key, gen ->
+                                                controller.deleteAssistantThread(key, expectedHubGen = gen)
+                                            },
+                                            onStartNewMain = { carrySummary, gen ->
+                                                controller.startNewMainAssistantThread(carrySummary, expectedHubGen = gen)
+                                            },
+                                            onClearMain = { gen ->
+                                                controller.clearMainAssistantThread(expectedHubGen = gen)
+                                            },
+                                            onSetThreadGroup = { key, groupTag, gen ->
+                                                controller.setAssistantThreadGroup(key, groupTag, expectedHubGen = gen)
+                                            },
+                                            onCreateGroup = { name, color, gen ->
+                                                controller.createAssistantGroup(name, color, expectedHubGen = gen)
+                                            },
+                                            onRenameGroup = { fromTag, toName, gen ->
+                                                controller.renameAssistantGroup(fromTag, toName, expectedHubGen = gen)
+                                            },
+                                            onReorderGroup = { tag, delta, gen ->
+                                                controller.reorderAssistantGroup(tag, delta, expectedHubGen = gen)
+                                            },
+                                            onRecolorGroup = { tag, color, gen ->
+                                                controller.recolorAssistantGroup(tag, color, expectedHubGen = gen)
+                                            },
+                                            onDeleteGroup = { tag, gen ->
+                                                controller.deleteAssistantGroup(tag, expectedHubGen = gen)
+                                            },
+                                            onDismissFeedback = { gen ->
+                                                controller.dismissAssistantThreadsFeedback(expectedHubGen = gen)
+                                            },
+                                        ),
+                                        assistantRoutines = AssistantRoutinesActions(
+                                            onRefresh = { gen -> controller.refreshAssistantRoutines(expectedHubGen = gen) },
+                                            onSelectTagFilter = { tag, gen ->
+                                                controller.selectAssistantRoutineTagFilter(tag, expectedHubGen = gen)
+                                            },
+                                            onDismissFeedback = { gen ->
+                                                controller.dismissAssistantRoutinesFeedback(expectedHubGen = gen)
+                                            },
+                                            onPreviewCron = { expr, gen ->
+                                                controller.previewAssistantRoutineCron(expr, expectedHubGen = gen)
+                                            },
+                                            onClearCronPreview = { gen ->
+                                                controller.clearAssistantRoutineCronPreview(expectedHubGen = gen)
+                                            },
+                                            onSaveRoutine = { existingId, draft, gen ->
+                                                controller.saveAssistantRoutine(existingId, draft, expectedHubGen = gen)
+                                            },
+                                            onToggleTaskEnabled = { taskId, enabled, gen ->
+                                                controller.toggleAssistantRoutineEnabled(taskId, enabled, expectedHubGen = gen)
+                                            },
+                                            onDeleteTask = { taskId, gen ->
+                                                controller.deleteAssistantRoutine(taskId, expectedHubGen = gen)
+                                            },
+                                            onRunTaskNow = { taskId, gen ->
+                                                controller.runAssistantRoutineNow(taskId, expectedHubGen = gen)
+                                            },
+                                            onFreshNextRun = { taskId, gen ->
+                                                controller.armFreshAssistantRoutineNextRun(taskId, expectedHubGen = gen)
+                                            },
+                                            onSkipNextRun = { taskId, at, gen ->
+                                                controller.skipNextAssistantRoutineRun(taskId, at, expectedHubGen = gen)
+                                            },
+                                            onClearSkipNextRun = { taskId, at, token, gen ->
+                                                controller.clearSkipNextAssistantRoutineRun(taskId, at, token, expectedHubGen = gen)
+                                            },
+                                            onRevokeStartGrant = { taskId, kind, gen ->
+                                                controller.revokeAssistantRoutineStartGrant(taskId, kind, expectedHubGen = gen)
+                                            },
+                                            onOpenRunSession = { key, gen ->
+                                                controller.openAssistantThread(key, expectedHubGen = gen)
+                                            },
+                                            onPauseWatch = { watchId, gen ->
+                                                controller.pauseAssistantWatch(watchId, expectedHubGen = gen)
+                                            },
+                                            onResumeWatch = { watchId, gen ->
+                                                controller.resumeAssistantWatch(watchId, expectedHubGen = gen)
+                                            },
+                                            onDeleteWatch = { watchId, gen ->
+                                                controller.deleteAssistantWatch(watchId, expectedHubGen = gen)
+                                            },
+                                        ),
+                                        assistantModels = AssistantModelsActions(
+                                            onRefresh = { gen, refreshLaunchers ->
+                                                controller.refreshAssistantModels(
+                                                    expectedHubGen = gen,
+                                                    refreshLaunchers = refreshLaunchers,
+                                                )
+                                            },
+                                            onSelectLauncher = { launcher, refresh, gen ->
+                                                controller.selectAssistantLauncher(
+                                                    launcherName = launcher,
+                                                    refresh = refresh,
+                                                    expectedHubGen = gen,
+                                                )
+                                            },
+                                            onApplyModelPick = { launcher, model, effort, gen ->
+                                                controller.applyAssistantModelPick(
+                                                    launcher = launcher,
+                                                    model = model,
+                                                    effort = effort,
+                                                    expectedHubGen = gen,
+                                                )
+                                            },
+                                            onConfirmPendingSwitch = { gen ->
+                                                controller.confirmPendingAssistantSwitch(expectedHubGen = gen)
+                                            },
+                                            onCancelPendingSwitch = { gen ->
+                                                controller.cancelPendingAssistantSwitch(expectedHubGen = gen)
+                                            },
+                                            onToggleModelPickPinned = { pinned, gen ->
+                                                controller.toggleAssistantModelPickPinned(pinned, expectedHubGen = gen)
+                                            },
+                                            onClearModelPick = { gen ->
+                                                controller.clearAssistantModelPick(expectedHubGen = gen)
+                                            },
+                                            onRestoreLastGood = { gen ->
+                                                controller.restoreLastGoodAssistantModel(expectedHubGen = gen)
+                                            },
+                                            onSaveModelRole = { existingId, draft, gen ->
+                                                controller.saveAssistantModelRole(existingId, draft, expectedHubGen = gen)
+                                            },
+                                            onDeleteModelRole = { roleId, gen ->
+                                                controller.deleteAssistantModelRole(roleId, expectedHubGen = gen)
+                                            },
+                                            onProbeReadiness = { gen ->
+                                                controller.probeAssistantReadiness(expectedHubGen = gen)
+                                            },
+                                            onSetReadinessDismissed = { dismissed, gen ->
+                                                controller.setAssistantReadinessDismissed(dismissed, expectedHubGen = gen)
+                                            },
+                                            onDismissFeedback = { gen ->
+                                                controller.dismissAssistantModelsFeedback(expectedHubGen = gen)
+                                            },
+                                        ),
                                     )
                                 }
                                 SettingsPane(
@@ -1216,6 +1405,47 @@ private fun CockpitDetail(
                 onInsertQuoteToDraft = { key, quote ->
                     controller.insertQuoteIntoDraft(key, quote, expectedHubGen = detailHubGen)
                 },
+                onLoadOlderTranscript = { key ->
+                    controller.loadOlderSessionItems(key, expectedHubGen = detailHubGen)
+                },
+                onLoadExportVisualizationMeta = { key, items ->
+                    controller.loadExportVisualizationMeta(key, items, expectedHubGen = detailHubGen)
+                },
+                transcriptMutations = TranscriptMutationActions(
+                    onRemoveQueued = { key, index ->
+                        controller.removeQueuedMessage(key, index, expectedHubGen = detailHubGen)
+                    },
+                    onSendQueuedNow = { key ->
+                        controller.sendQueuedNow(key, expectedHubGen = detailHubGen)
+                    },
+                    onRetryUndelivered = { key, id ->
+                        controller.retryUndeliveredMessage(key, id, expectedHubGen = detailHubGen)
+                    },
+                    onDeleteUndelivered = { key, id ->
+                        controller.deleteUndeliveredMessage(key, id, expectedHubGen = detailHubGen)
+                    },
+                    onStopBackgroundAndSendUndelivered = { key, id ->
+                        controller.stopBackgroundAndSendUndelivered(key, id, expectedHubGen = detailHubGen)
+                    },
+                    onForkAtItem = { key, itemId ->
+                        controller.forkSessionAtItem(key, itemId, expectedHubGen = detailHubGen)
+                    },
+                    onRewindToMessage = { key, row, restore ->
+                        controller.rewindSessionToMessage(key, row, restore, expectedHubGen = detailHubGen)
+                    },
+                    onEditMessageInPlace = { key, row, newText ->
+                        controller.editSessionMessageInPlace(key, row, newText, expectedHubGen = detailHubGen)
+                    },
+                    onRetryPendingEditedSend = { key ->
+                        controller.retryPendingEditedMessageSend(key, expectedHubGen = detailHubGen)
+                    },
+                    onDismissFeedback = { key ->
+                        controller.dismissTranscriptMutationFeedback(key, expectedHubGen = detailHubGen)
+                    },
+                    onDismissPendingEditedSend = { key ->
+                        controller.dismissPendingEditedMessageSend(key, expectedHubGen = detailHubGen)
+                    },
+                ),
                 gitWrite = SessionGitWriteActions(
                     onDismissFeedback = { key ->
                         controller.dismissSessionGitWriteFeedback(key, expectedHubGen = detailHubGen)

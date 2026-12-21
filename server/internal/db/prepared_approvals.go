@@ -116,7 +116,9 @@ func (d *DB) SavePreparedApprovalTracked(ctx context.Context, rec PreparedApprov
 	if rec.InteractionID == "" || rec.Family == "" || rec.ToolName == "" || rec.IdempotencyToken == "" || len(rec.Envelope) == 0 {
 		return errors.New("incomplete prepared approval record")
 	}
-	tag, err := d.pool.Exec(ctx, `
+	var affected int64
+	err := d.fencedWrite(ctx, "prepared_approvals", func(ctx context.Context, q writerFenceQuerier) error {
+		tag, err := q.Exec(ctx, `
 		INSERT INTO prepared_approvals (
 			interaction_id, created_at, expires_at, family, tool_name,
 			machine_id, session_id, idempotency_token, state, envelope,
@@ -143,15 +145,21 @@ func (d *DB) SavePreparedApprovalTracked(ctx context.Context, rec PreparedApprov
 			updated_at = clock_timestamp()
 		WHERE prepared_approvals.created_at < EXCLUDED.created_at
 		  AND prepared_approvals.state NOT IN ('composing', 'pending', 'executing', 'withdrawn', 'uncertain')`,
-		rec.InteractionID, rec.CreatedAt.UTC(), d.preparedApprovalTTLMicros(rec.ExpiresAt), rec.Family, rec.ToolName,
-		rec.MachineID, rec.SessionID, rec.IdempotencyToken, rec.Envelope,
-		rec.LogicalMachine, rec.LogicalSession, rec.TargetKey, rec.DraftPayloadHash,
-		rec.OutboundEventID, rec.SendID,
-	)
+			rec.InteractionID, rec.CreatedAt.UTC(), d.preparedApprovalTTLMicros(rec.ExpiresAt), rec.Family, rec.ToolName,
+			rec.MachineID, rec.SessionID, rec.IdempotencyToken, rec.Envelope,
+			rec.LogicalMachine, rec.LogicalSession, rec.TargetKey, rec.DraftPayloadHash,
+			rec.OutboundEventID, rec.SendID,
+		)
+		if err != nil {
+			return err
+		}
+		affected = tag.RowsAffected()
+		return nil
+	})
 	if err != nil {
 		return fmt.Errorf("save prepared approval %s: %w", rec.InteractionID, err)
 	}
-	if tag.RowsAffected() != 1 {
+	if affected != 1 {
 		return fmt.Errorf("prepared approval %s already has an active or newer occurrence", rec.InteractionID)
 	}
 	return nil
@@ -168,7 +176,9 @@ func (d *DB) ReservePreparedApprovalComposing(ctx context.Context, rec PreparedA
 	if len(envelope) == 0 {
 		envelope = []byte(`{}`)
 	}
-	tag, err := d.pool.Exec(ctx, `
+	var affected int64
+	err := d.fencedWrite(ctx, "prepared_approvals", func(ctx context.Context, q writerFenceQuerier) error {
+		tag, err := q.Exec(ctx, `
 		INSERT INTO prepared_approvals (
 			interaction_id, created_at, expires_at, family, tool_name,
 			machine_id, session_id, idempotency_token, state, envelope,
@@ -176,15 +186,21 @@ func (d *DB) ReservePreparedApprovalComposing(ctx context.Context, rec PreparedA
 			outbound_event_id, send_id, withdraw_reason, updated_at
 		) VALUES ($1, $2, `+preparedApprovalExpiresAtSQL+`, $4, $5, $6, $7, $8, 'composing', $9::jsonb, $10, $11, $12, $13, $14, $15, '', clock_timestamp())
 		ON CONFLICT (interaction_id) DO NOTHING`,
-		rec.InteractionID, rec.CreatedAt.UTC(), d.preparedApprovalTTLMicros(rec.ExpiresAt), rec.Family, rec.ToolName,
-		rec.MachineID, rec.SessionID, rec.IdempotencyToken, envelope,
-		rec.LogicalMachine, rec.LogicalSession, rec.TargetKey, rec.DraftPayloadHash,
-		rec.OutboundEventID, rec.SendID,
-	)
+			rec.InteractionID, rec.CreatedAt.UTC(), d.preparedApprovalTTLMicros(rec.ExpiresAt), rec.Family, rec.ToolName,
+			rec.MachineID, rec.SessionID, rec.IdempotencyToken, envelope,
+			rec.LogicalMachine, rec.LogicalSession, rec.TargetKey, rec.DraftPayloadHash,
+			rec.OutboundEventID, rec.SendID,
+		)
+		if err != nil {
+			return err
+		}
+		affected = tag.RowsAffected()
+		return nil
+	})
 	if err != nil {
 		return fmt.Errorf("reserve composing prepared approval %s: %w", rec.InteractionID, err)
 	}
-	if tag.RowsAffected() != 1 {
+	if affected != 1 {
 		return fmt.Errorf("prepared approval %s already exists", rec.InteractionID)
 	}
 	return nil
@@ -196,23 +212,31 @@ func (d *DB) CancelComposingPreparedApproval(ctx context.Context, interactionID 
 	if interactionID == "" {
 		return false, nil
 	}
-	var state string
-	err := d.pool.QueryRow(ctx, `
+	var cancelled bool
+	err := d.fencedWrite(ctx, "prepared_approvals", func(ctx context.Context, q writerFenceQuerier) error {
+		var state string
+		err := q.QueryRow(ctx, `
 		UPDATE prepared_approvals
 		SET state = 'cancelled', updated_at = clock_timestamp()
 		WHERE interaction_id = $1
 		  AND created_at = $2
 		  AND state = 'composing'
 		RETURNING state`,
-		interactionID, createdAt.UTC(),
-	).Scan(&state)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
+			interactionID, createdAt.UTC(),
+		).Scan(&state)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		cancelled = true
+		return nil
+	})
 	if err != nil {
 		return false, fmt.Errorf("cancel composing prepared approval %s: %w", interactionID, err)
 	}
-	return true, nil
+	return cancelled, nil
 }
 
 // ReservePreparedApprovalComposingChecked serializes per logical-origin check-and-reserve in a
@@ -240,51 +264,47 @@ func (d *DB) ReservePreparedApprovalComposingChecked(
 	if len(envelope) == 0 {
 		envelope = []byte(`{}`)
 	}
-	tx, err := d.pool.Begin(ctx)
-	if err != nil {
-		return nil, nil, false, fmt.Errorf("begin composing reserve tx %s: %w", rec.InteractionID, err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	lockMachine := slices.Min(machines)
-	var dbNow time.Time
-	if err := tx.QueryRow(ctx, `SELECT clock_timestamp() FROM pg_advisory_xact_lock(hashtextextended('persona:msg_send_origin:' || $1 || ':' || $2, 0))`, lockMachine, rec.LogicalSession).Scan(&dbNow); err != nil {
-		return nil, nil, false, fmt.Errorf("lock message_send origin %s/%s: %w", lockMachine, rec.LogicalSession, err)
-	}
-	dbNow = dbNow.UTC()
-	bySendID, byHash, err = findActiveMessageSendByOriginQuerier(ctx, tx, machines, rec.LogicalSession, rec.TargetKey, rec.DraftPayloadHash, rec.SendID)
-	if err != nil {
-		return nil, nil, false, err
-	}
-	if bySendID != nil {
-		bySendID.DBNow = dbNow
-	}
-	if byHash != nil {
-		byHash.DBNow = dbNow
-	}
-	isActive := func(r *PreparedApprovalLifecycle) bool {
-		return r != nil && (r.State == PreparedApprovalComposing || (r.State == PreparedApprovalPending && r.ExpiresAt.After(dbNow)))
-	}
-	if bySendID != nil {
-		samePayload := bySendID.TargetKey != "" && bySendID.DraftPayloadHash != "" &&
-			bySendID.TargetKey == rec.TargetKey && bySendID.DraftPayloadHash == rec.DraftPayloadHash
-		switch {
-		case isActive(bySendID):
-			if samePayload || bySendID.InteractionID != allowReplaceID {
-				return bySendID, byHash, false, nil
-			}
-		case bySendID.State == PreparedApprovalCompleted || bySendID.State == PreparedApprovalExecuting || bySendID.State == PreparedApprovalFailed || bySendID.State == PreparedApprovalUncertain:
-			return bySendID, byHash, false, nil
+	err = d.fencedWriteTx(ctx, "prepared_approvals", func(ctx context.Context, tx pgx.Tx) error {
+		lockMachine := slices.Min(machines)
+		var dbNow time.Time
+		if err := tx.QueryRow(ctx, `SELECT clock_timestamp() FROM pg_advisory_xact_lock(hashtextextended('persona:msg_send_origin:' || $1 || ':' || $2, 0))`, lockMachine, rec.LogicalSession).Scan(&dbNow); err != nil {
+			return fmt.Errorf("lock message_send origin %s/%s: %w", lockMachine, rec.LogicalSession, err)
 		}
-	}
-	if isActive(byHash) &&
-		byHash.Family == rec.Family &&
-		byHash.TargetKey == rec.TargetKey &&
-		byHash.DraftPayloadHash != "" &&
-		byHash.DraftPayloadHash == rec.DraftPayloadHash {
-		return bySendID, byHash, false, nil
-	}
-	tag, err := tx.Exec(ctx, `
+		dbNow = dbNow.UTC()
+		var findErr error
+		bySendID, byHash, findErr = findActiveMessageSendByOriginQuerier(ctx, tx, machines, rec.LogicalSession, rec.TargetKey, rec.DraftPayloadHash, rec.SendID)
+		if findErr != nil {
+			return findErr
+		}
+		if bySendID != nil {
+			bySendID.DBNow = dbNow
+		}
+		if byHash != nil {
+			byHash.DBNow = dbNow
+		}
+		isActive := func(r *PreparedApprovalLifecycle) bool {
+			return r != nil && (r.State == PreparedApprovalComposing || (r.State == PreparedApprovalPending && r.ExpiresAt.After(dbNow)))
+		}
+		if bySendID != nil {
+			samePayload := bySendID.TargetKey != "" && bySendID.DraftPayloadHash != "" &&
+				bySendID.TargetKey == rec.TargetKey && bySendID.DraftPayloadHash == rec.DraftPayloadHash
+			switch {
+			case isActive(bySendID):
+				if samePayload || bySendID.InteractionID != allowReplaceID {
+					return nil
+				}
+			case bySendID.State == PreparedApprovalCompleted || bySendID.State == PreparedApprovalExecuting || bySendID.State == PreparedApprovalFailed || bySendID.State == PreparedApprovalUncertain:
+				return nil
+			}
+		}
+		if isActive(byHash) &&
+			byHash.Family == rec.Family &&
+			byHash.TargetKey == rec.TargetKey &&
+			byHash.DraftPayloadHash != "" &&
+			byHash.DraftPayloadHash == rec.DraftPayloadHash {
+			return nil
+		}
+		tag, err := tx.Exec(ctx, `
 		INSERT INTO prepared_approvals (
 			interaction_id, created_at, expires_at, family, tool_name,
 			machine_id, session_id, idempotency_token, state, envelope,
@@ -292,21 +312,24 @@ func (d *DB) ReservePreparedApprovalComposingChecked(
 			outbound_event_id, send_id, withdraw_reason, updated_at
 		) VALUES ($1, $2, `+preparedApprovalExpiresAtSQL+`, $4, $5, $6, $7, $8, 'composing', $9::jsonb, $10, $11, $12, $13, $14, $15, '', clock_timestamp())
 		ON CONFLICT (interaction_id) DO NOTHING`,
-		rec.InteractionID, rec.CreatedAt.UTC(), d.preparedApprovalTTLMicros(rec.ExpiresAt), rec.Family, rec.ToolName,
-		rec.MachineID, rec.SessionID, rec.IdempotencyToken, envelope,
-		rec.LogicalMachine, rec.LogicalSession, rec.TargetKey, rec.DraftPayloadHash,
-		rec.OutboundEventID, rec.SendID,
-	)
+			rec.InteractionID, rec.CreatedAt.UTC(), d.preparedApprovalTTLMicros(rec.ExpiresAt), rec.Family, rec.ToolName,
+			rec.MachineID, rec.SessionID, rec.IdempotencyToken, envelope,
+			rec.LogicalMachine, rec.LogicalSession, rec.TargetKey, rec.DraftPayloadHash,
+			rec.OutboundEventID, rec.SendID,
+		)
+		if err != nil {
+			return fmt.Errorf("reserve composing prepared approval %s: %w", rec.InteractionID, err)
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("prepared approval %s already exists", rec.InteractionID)
+		}
+		bySendID, byHash, reserved = nil, nil, true
+		return nil
+	})
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("reserve composing prepared approval %s: %w", rec.InteractionID, err)
+		return nil, nil, false, err
 	}
-	if tag.RowsAffected() != 1 {
-		return nil, nil, false, fmt.Errorf("prepared approval %s already exists", rec.InteractionID)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, nil, false, fmt.Errorf("commit composing reserve %s: %w", rec.InteractionID, err)
-	}
-	return nil, nil, true, nil
+	return bySendID, byHash, reserved, nil
 }
 
 // PromotePreparedApprovalFromComposing atomically transitions a 'composing' row to 'pending'
@@ -316,7 +339,8 @@ func (d *DB) PromotePreparedApprovalFromComposing(ctx context.Context, interacti
 	if interactionID == "" || len(envelope) == 0 {
 		return false, "", errors.New("incomplete prepared approval promotion")
 	}
-	err = d.pool.QueryRow(ctx, `
+	err = d.fencedWrite(ctx, "prepared_approvals", func(ctx context.Context, q writerFenceQuerier) error {
+		qErr := q.QueryRow(ctx, `
 		UPDATE prepared_approvals
 		SET state = 'pending',
 		    expires_at = `+preparedApprovalExpiresAtSQL+`,
@@ -326,26 +350,32 @@ func (d *DB) PromotePreparedApprovalFromComposing(ctx context.Context, interacti
 		  AND created_at = $2
 		  AND state = 'composing'
 		RETURNING state`,
-		interactionID, createdAt.UTC(), d.preparedApprovalTTLMicros(expiresAt), envelope,
-	).Scan(&state)
-	if err == nil {
-		return true, state, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return false, "", fmt.Errorf("promote prepared approval %s: %w", interactionID, err)
-	}
-	err = d.pool.QueryRow(ctx, `
+			interactionID, createdAt.UTC(), d.preparedApprovalTTLMicros(expiresAt), envelope,
+		).Scan(&state)
+		if qErr == nil {
+			promoted = true
+			return nil
+		}
+		if !errors.Is(qErr, pgx.ErrNoRows) {
+			return fmt.Errorf("promote prepared approval %s: %w", interactionID, qErr)
+		}
+		qErr = q.QueryRow(ctx, `
 		SELECT state FROM prepared_approvals
 		WHERE interaction_id = $1 AND created_at = $2`,
-		interactionID, createdAt.UTC(),
-	).Scan(&state)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, "", nil
-	}
+			interactionID, createdAt.UTC(),
+		).Scan(&state)
+		if errors.Is(qErr, pgx.ErrNoRows) {
+			return nil
+		}
+		if qErr != nil {
+			return fmt.Errorf("read prepared approval state %s: %w", interactionID, qErr)
+		}
+		return nil
+	})
 	if err != nil {
-		return false, "", fmt.Errorf("read prepared approval state %s: %w", interactionID, err)
+		return false, "", err
 	}
-	return false, state, nil
+	return promoted, state, nil
 }
 
 // WithdrawPreparedApproval atomically transitions a 'composing' or unexpired 'pending' row to
@@ -353,7 +383,8 @@ func (d *DB) PromotePreparedApprovalFromComposing(ctx context.Context, interacti
 // callers can distinguish idempotent withdrawal, already_sent, execution_in_progress, and expiry.
 // Expiry is evaluated against Postgres clock_timestamp(); now is retained for interface compatibility.
 func (d *DB) WithdrawPreparedApproval(ctx context.Context, interactionID, reason string, now time.Time) (withdrawn bool, row PreparedApprovalLifecycle, found bool, err error) {
-	rec, err := scanPreparedApprovalLifecycle(d.pool.QueryRow(ctx, `
+	err = d.fencedWrite(ctx, "prepared_approvals", func(ctx context.Context, q writerFenceQuerier) error {
+		rec, qErr := scanPreparedApprovalLifecycle(q.QueryRow(ctx, `
 		UPDATE prepared_approvals
 		SET state = 'withdrawn',
 		    withdraw_reason = $2,
@@ -361,19 +392,28 @@ func (d *DB) WithdrawPreparedApproval(ctx context.Context, interactionID, reason
 		WHERE interaction_id = $1
 		  AND (state = 'composing' OR (state = 'pending' AND expires_at > clock_timestamp()))
 		RETURNING `+preparedApprovalLifecycleColumns,
-		interactionID, reason,
-	))
-	if err == nil {
-		return true, rec, true, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return false, PreparedApprovalLifecycle{}, false, fmt.Errorf("withdraw prepared approval %s: %w", interactionID, err)
-	}
-	rec, found, err = d.GetPreparedApprovalLifecycle(ctx, interactionID)
+			interactionID, reason,
+		))
+		if qErr == nil {
+			withdrawn, row, found = true, rec, true
+			return nil
+		}
+		if !errors.Is(qErr, pgx.ErrNoRows) {
+			return fmt.Errorf("withdraw prepared approval %s: %w", interactionID, qErr)
+		}
+		return nil
+	})
 	if err != nil {
 		return false, PreparedApprovalLifecycle{}, false, err
 	}
-	return false, rec, found, nil
+	if withdrawn {
+		return true, row, true, nil
+	}
+	row, found, err = d.GetPreparedApprovalLifecycle(ctx, interactionID)
+	if err != nil {
+		return false, PreparedApprovalLifecycle{}, false, err
+	}
+	return false, row, found, nil
 }
 
 // GetPreparedApprovalLifecycle loads the full lifecycle record for one interaction ID.
@@ -519,30 +559,38 @@ func (d *DB) ListActiveMessageSendApprovalsForOrigin(
 // UpdatePreparedApprovalExpiry extends or updates a pending prepared approval's expiry
 // timestamp (for example, when transitioning from the 75s initial wait into the 24h window).
 func (d *DB) UpdatePreparedApprovalExpiry(ctx context.Context, interactionID string, createdAt, expiresAt time.Time, envelope []byte) error {
-	var (
-		tag interface{ RowsAffected() int64 }
-		err error
-	)
+	var affected int64
 	ttlMicros := d.preparedApprovalTTLMicros(expiresAt)
-	if len(envelope) > 0 {
-		tag, err = d.pool.Exec(ctx, `
+	err := d.fencedWrite(ctx, "prepared_approvals", func(ctx context.Context, q writerFenceQuerier) error {
+		var (
+			tag interface{ RowsAffected() int64 }
+			err error
+		)
+		if len(envelope) > 0 {
+			tag, err = q.Exec(ctx, `
 			UPDATE prepared_approvals
 			SET expires_at = `+preparedApprovalExpiresAtSQL+`, envelope = $4::jsonb, updated_at = clock_timestamp()
 			WHERE interaction_id = $1 AND created_at = $2 AND state = 'pending'`,
-			interactionID, createdAt.UTC(), ttlMicros, envelope,
-		)
-	} else {
-		tag, err = d.pool.Exec(ctx, `
+				interactionID, createdAt.UTC(), ttlMicros, envelope,
+			)
+		} else {
+			tag, err = q.Exec(ctx, `
 			UPDATE prepared_approvals
 			SET expires_at = `+preparedApprovalExpiresAtSQL+`, updated_at = clock_timestamp()
 			WHERE interaction_id = $1 AND created_at = $2 AND state = 'pending'`,
-			interactionID, createdAt.UTC(), ttlMicros,
-		)
-	}
+				interactionID, createdAt.UTC(), ttlMicros,
+			)
+		}
+		if err != nil {
+			return err
+		}
+		affected = tag.RowsAffected()
+		return nil
+	})
 	if err != nil {
 		return fmt.Errorf("update prepared approval expiry %s: %w", interactionID, err)
 	}
-	if tag.RowsAffected() != 1 {
+	if affected != 1 {
 		return fmt.Errorf("prepared approval %s is no longer pending for expiry update", interactionID)
 	}
 	return nil
@@ -568,7 +616,8 @@ func (d *DB) GetPreparedApproval(ctx context.Context, interactionID string) (sta
 // approval occurrence to executing. At most one caller ever receives claimed=true.
 // Expiry is evaluated against Postgres clock_timestamp(); now is retained for interface compatibility.
 func (d *DB) ClaimPreparedApprovalExecution(ctx context.Context, interactionID string, createdAt, now time.Time) (claimed bool, state string, err error) {
-	err = d.pool.QueryRow(ctx, `
+	err = d.fencedWrite(ctx, "prepared_approvals", func(ctx context.Context, q writerFenceQuerier) error {
+		qErr := q.QueryRow(ctx, `
 		UPDATE prepared_approvals
 		SET state = 'executing', updated_at = clock_timestamp()
 		WHERE interaction_id = $1
@@ -576,26 +625,32 @@ func (d *DB) ClaimPreparedApprovalExecution(ctx context.Context, interactionID s
 		  AND state = 'pending'
 		  AND expires_at > clock_timestamp()
 		RETURNING state`,
-		interactionID, createdAt.UTC(),
-	).Scan(&state)
-	if err == nil {
-		return true, state, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return false, "", fmt.Errorf("claim prepared approval %s: %w", interactionID, err)
-	}
-	err = d.pool.QueryRow(ctx, `
+			interactionID, createdAt.UTC(),
+		).Scan(&state)
+		if qErr == nil {
+			claimed = true
+			return nil
+		}
+		if !errors.Is(qErr, pgx.ErrNoRows) {
+			return fmt.Errorf("claim prepared approval %s: %w", interactionID, qErr)
+		}
+		qErr = q.QueryRow(ctx, `
 		SELECT state FROM prepared_approvals
 		WHERE interaction_id = $1 AND created_at = $2`,
-		interactionID, createdAt.UTC(),
-	).Scan(&state)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, "", nil
-	}
+			interactionID, createdAt.UTC(),
+		).Scan(&state)
+		if errors.Is(qErr, pgx.ErrNoRows) {
+			return nil
+		}
+		if qErr != nil {
+			return fmt.Errorf("read prepared approval state %s: %w", interactionID, qErr)
+		}
+		return nil
+	})
 	if err != nil {
-		return false, "", fmt.Errorf("read prepared approval state %s: %w", interactionID, err)
+		return false, "", err
 	}
-	return false, state, nil
+	return claimed, state, nil
 }
 
 // FinishPreparedApproval records a terminal state for a composing, pending, or executing occurrence.
@@ -606,14 +661,17 @@ func (d *DB) FinishPreparedApproval(ctx context.Context, interactionID string, c
 	default:
 		return fmt.Errorf("invalid terminal prepared approval state %q", state)
 	}
-	_, err := d.pool.Exec(ctx, `
+	err := d.fencedWrite(ctx, "prepared_approvals", func(ctx context.Context, q writerFenceQuerier) error {
+		_, err := q.Exec(ctx, `
 		UPDATE prepared_approvals
 		SET state = $3, updated_at = clock_timestamp()
 		WHERE interaction_id = $1
 		  AND created_at = $2
 		  AND state IN ('composing', 'pending', 'executing')`,
-		interactionID, createdAt.UTC(), state,
-	)
+			interactionID, createdAt.UTC(), state,
+		)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("finish prepared approval %s (%s): %w", interactionID, state, err)
 	}

@@ -531,6 +531,23 @@ func (d *a2aHopDeps) CheckDispatchCapacity(ctx context.Context, from a2ahop.Ref,
 func (d *a2aHopDeps) AdmitA2ALaunchBudget(ctx context.Context, from a2ahop.Ref, taskID string) error {
 	return budgetRuntime(d.s).ReserveDispatch(ctx, from.Machine, from.Session, taskID)
 }
+func (d *a2aHopDeps) AdmitA2AStopLoss(ctx context.Context, from, to a2ahop.Ref, launcher, model string) error {
+	var callerTodo string
+	if from.Session != "" {
+		if t, ok := d.s.taskOf(ctx, from.Machine, from.Session); ok {
+			callerTodo = t.ID
+		}
+	}
+	if err := checkStopLossStart(d.s, ctx, callerTodo, to.Machine, launcher, model); err != nil {
+		return err
+	}
+	if to.Session != "" {
+		if t, ok := d.s.taskOf(ctx, to.Machine, to.Session); ok && t.ID != "" && t.ID != callerTodo {
+			return checkStopLossStart(d.s, ctx, t.ID, to.Machine, launcher, model)
+		}
+	}
+	return nil
+}
 func (d *a2aHopDeps) PropagateA2ATaint(ctx context.Context, from a2ahop.Ref, extra *proto.ContentTaint, text string, sessionScoped bool) *proto.ContentTaint {
 	return d.s.autonomyEngine().PropagateTaint(ctx, d.s.canonical(from.Machine), from.Session, extra, text, nil, "", sessionScoped, time.Now())
 }

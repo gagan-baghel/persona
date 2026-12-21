@@ -306,6 +306,11 @@ type Store struct {
 	itemMetaReadDone  func()                     // per-store metadata-miss observation for cancellation tests
 	itemFullReads     atomic.Int64               // full-body Item reads, for N+1 regression assertions
 	recordingRemove   func(string) error         // per-store commit fault injection
+	// kbdocRollbackWrite overrides the durable restore primitive used by a
+	// failed KBDoc group rollback. It is a test-only fault seam (nil means the
+	// normal archiveWrite); forward writes keep bypassing it so recovery and
+	// rollback stay independent of candidate-write injection.
+	kbdocRollbackWrite func(string, []byte) error
 
 	dedupeMu sync.Mutex // projects/.dedupe.json's read-modify-write (dedupe.go)
 	// agentPlaced: which projects each placed Agent session works for (agent_projects.go), with its own mutex.

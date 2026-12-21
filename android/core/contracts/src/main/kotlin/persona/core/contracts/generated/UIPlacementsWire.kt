@@ -75,6 +75,26 @@ value class UIPlacementRevision(val raw: String) {
 }
 
 /**
+ * A stable built-in layout preset ID such as compact_focus. Preset IDs are issued by the server recommendation and
+ * are never reused. It encodes as the bare string.
+ */
+@Serializable
+@JvmInline
+value class UIPlacementPresetID(val raw: String) {
+    override fun toString(): String = raw
+}
+
+/**
+ * A curated set of canonical placement overrides the server offers for one owner. Applying a preset is a normal batch
+ * of leaf writes tagged with its ID; the same single-slot protected undo restores the pre-preset image.
+ */
+@Serializable
+data class UIPlacementPreset(
+    val id: UIPlacementPresetID = UIPlacementPresetID(""),
+    val overrides: List<UIPlacementBucket> = emptyList(),
+)
+
+/**
  * UIPlacementOwnerKind: a closed set of values. A value this app does not know decodes to Unknown with the raw value,
  * and encodes back as it came.
  */
@@ -334,6 +354,11 @@ data class UIPlacementRecommendation(
     @SerialName("variant_choices") val variantChoices: List<UIPlacementVariantChoices>? = null,
     @SerialName("entry_choices") val entryChoices: List<UIPlacementEntryChoices>? = null,
     @SerialName("indent_choices") val indentChoices: List<UIPlacementIndentChoices>? = null,
+    /**
+     * The built-in curated presets available for this owner. Absent (empty) for owners without a catalog, such as the
+     * assistant-private owner; older clients ignore the member.
+     */
+    val presets: List<UIPlacementPreset>? = null,
 )
 
 @Serializable
@@ -565,24 +590,36 @@ data class UIPlacementPatch(
     val owner: UIPlacementOwnerRef = UIPlacementOwnerRef(),
     val revision: UIPlacementRevision = UIPlacementRevision(""),
     val operations: List<UIPlacementOp> = emptyList(),
+    /**
+     * When set, the batch applies the named built-in preset catalog. The server validates the ID against the owner's
+     * recommendation and tags the single protected undo with it; the operations still carry every leaf write. Must be
+     * empty for a singleton undo_grouped_adoption.
+     */
+    @SerialName("preset_id") val presetId: UIPlacementPresetID? = null,
 )
 
 /**
- * The one protected undo currently available for this owner's latest grouped recommendation adoption. It is emitted
- * only while the layout revision still equals the adoption commit revision, so it doubles as the availability flag.
- * The large previous image stays server-side and is never projected. Older clients ignore the member.
+ * The one protected undo currently available for this owner's latest grouped recommendation adoption or preset
+ * application. It is emitted only while the layout revision still equals the commit revision, so it doubles as the
+ * availability flag. The large previous image stays server-side and is never projected. Older clients ignore the
+ * member.
  */
 @Serializable
 data class UIPlacementProtectedUndo(
     /**
-     * The committed revision of the grouped adoption the undo restores; the undo operation must carry this same
-     * revision.
+     * The committed revision of the grouped adoption or preset the undo restores; the undo operation must carry this
+     * same revision.
      */
     val revision: UIPlacementRevision = UIPlacementRevision(""),
     /**
      * Scopes the grouped batch changed; the undo broadcast invalidates them.
      */
     val scopes: List<UIPlacementScope>? = null,
+    /**
+     * Set when the protected undo restores a preset application rather than a grouped recommendation adoption, so the
+     * undo banner can distinguish the two.
+     */
+    @SerialName("preset_id") val presetId: UIPlacementPresetID? = null,
 )
 
 /**

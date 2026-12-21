@@ -547,6 +547,8 @@ export function useSidebarGlide(
     };
   }, [clearPendingScroll]);
 
+  // the check waiting for the next paint (one covers every render until then)
+  const afterPaint = useRef(false);
   useLayoutEffect(() => {
     if (locate?.opening) clearPendingScroll();
     if (locateReq) {
@@ -568,9 +570,18 @@ export function useSidebarGlide(
         following.current = !sidebarScrollHeld(activeKey);
       }
     }
-    tryReveal.current();
-    // runs after every render (rows fold, lists change)
-    measure.current();
+    // While a locate request is out, its row is revealed before paint. Everything else after a render (another open
+    // row, rows folding, lists changing) is checked after the next paint, when reading the rows lays nothing out:
+    // checking here, after every render, made each render of the sidebar lay out the whole page, and the sidebar renders
+    // on every push and on every switch (#36378).
+    if (locateReq) tryReveal.current();
+    if (afterPaint.current) return;
+    afterPaint.current = true;
+    requestAnimationFrame(() => setTimeout(() => {
+      afterPaint.current = false;
+      tryReveal.current();
+      measure.current();
+    }, 0));
   });
 
   const [reg] = useState<RegFn>(() => {

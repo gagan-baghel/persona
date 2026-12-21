@@ -1240,6 +1240,26 @@ func TestEnforcedReadonlyAgyResolutionAndRefusal(t *testing.T) {
 		}
 	})
 
+	t.Run("companion agy without EnforceReadonly refuses FailClosedReadonly", func(t *testing.T) {
+		c, h := newRoleLaunchComponent(t,
+			proto.Launcher{Name: "agy", Agent: "agy", Source: "agy", EnforceReadonly: false},
+		)
+		h.settings.collaborationRoles = false
+		putRoleLaunchProfile(t, h, map[string]ModelTier{"light": {Launcher: "agy"}})
+
+		_, _, err := c.ResolveLaunch(t.Context(), LaunchResolveReq{
+			Draft:              assistantwire.LaunchDraftInput{Machine: "box", Preset: "light", Capability: "readonly"},
+			DraftFn:            launchadapt.DraftFromAgentStart,
+			EntryPoint:         "agent_start",
+			DescribePreset:     true,
+			FailClosedReadonly: true,
+			Caller:             assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
+		})
+		if !IsReadonlyRefusal(err) {
+			t.Fatalf("agy companion with EnforceReadonly=false must fail closed with readonly_unsupported, got %v", err)
+		}
+	})
+
 	t.Run("compatibleReadonlyTiers includes agy tier only when EnforceReadonly=true", func(t *testing.T) {
 		c, h := newRoleLaunchComponent(t,
 			proto.Launcher{Name: "agy", Agent: "agy", Source: "agy", EnforceReadonly: true},

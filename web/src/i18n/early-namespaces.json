@@ -579,6 +579,7 @@
   "todos.slim_pr_ci_failed",
   "todos.slim_pr_conflicts",
   "ui-markdown.copy",
+  "ui-markdown.link_",
   "ui-markdown.quote_less",
   "ui-markdown.quote_more",
   "ui-markdown.share_image",

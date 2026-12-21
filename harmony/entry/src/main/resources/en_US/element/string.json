@@ -14487,6 +14487,22 @@
     {
       "name": "background_activity_all_seen",
       "value": "All caught up"
+    },
+    {
+      "name": "perm_reason_unverified",
+      "value": "Couldn’t verify the requested permissions on {machine}."
+    },
+    {
+      "name": "perm_unverified_confirm_note",
+      "value": "Persona can’t confirm which Agent will run on this computer. If you confirm, it starts with the selected permission."
+    },
+    {
+      "name": "perm_unverified_confirm_action",
+      "value": "I confirm — start with {mode}"
+    },
+    {
+      "name": "perm_unverified_confirmed_status",
+      "value": "Confirmed: starts with {mode}"
     }
   ]
 }

@@ -332,6 +332,7 @@ fun SpatialWorkbenchPane(
             )
             HubWebDestination.Knowledge -> SpatialKnowledgeWorkbench(
                 knowledge = state.knowledge,
+                assistantMemory = state.assistantMemory,
                 badge = badge,
                 canOpenWeb = canOpenWeb,
                 callbacks = knowledgeCallbacks,

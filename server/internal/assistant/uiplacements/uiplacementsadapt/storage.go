@@ -22,6 +22,7 @@ type storedLayout struct {
 // the exact prior row bytes (unknown members included) and is never projected to clients.
 type storedProtectedUndo struct {
 	CommittedRevision assistantwire.UIPlacementRevision `json:"committed_revision"`
+	PresetID          assistantwire.UIPlacementPresetID `json:"preset_id,omitempty"`
 	Scopes            []assistantwire.UIPlacementScope  `json:"scopes,omitempty"`
 	Previous          json.RawMessage                   `json:"previous"`
 }

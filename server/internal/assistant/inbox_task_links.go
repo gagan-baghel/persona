@@ -989,3 +989,11 @@ func (s *Service) matchInboxTaskURL(ctx context.Context, target *InboxItem) stri
 	s.inbox.mu.Unlock()
 	return idx.Match(item, closes)
 }
+
+func inboxTaskTermHandover(s *Service) (func(context.Context) (int, []byte, error), func(context.Context, int, []byte) error) {
+	return s.inbox.taskTerm.HandoverSnapshot, s.inbox.taskTerm.HandoverRestore
+}
+
+func inboxReplayRestoredTaskEvents(s *Service) {
+	s.inbox.taskTerm.ReplayRestored(s.notifyInboxTaskEvent)
+}

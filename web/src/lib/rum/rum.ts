@@ -17,6 +17,7 @@
 import type { Route } from "../router";
 import { hookFetch, type RequestHook } from "./fetch-hook";
 import { frameStats, keyStats, LONG_FRAME_MS, longFrameAttrs, MAX_FRAMES, type LongFrameEntry } from "./frames";
+import { pageCounts, probeLayout, ruleCounts, sheetCount, type RuleCounts } from "./layout-probe";
 import { startLink, type LinkDeps } from "./link";
 import { actionOf, chatOf, controlOf, inComposer, OP_BY_REQUEST, pageType, regionOf, REQUEST_OP, testidOp, typingTarget } from "./names";
 import { SpanSender, type SendReply, type WebSpan } from "./sender";
@@ -49,6 +50,8 @@ export const TYPING_KEYS = 500;
 const MODIFIERS = new Set(["Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock", "Fn", "OS"]);
 /** Frame intervals are counted for an operation's first FRAMES_MS. */
 export const FRAMES_MS = 10_000;
+/** The layout probe (layout-probe.ts): at most once a minute, when the browser is next idle. */
+export const PROBE_MS = 60_000;
 /** An ended send still takes its late receipt, and a long frame its ended operation, this long. */
 const RECENT_MS = 60_000;
 const MAX_RECENT = 50;
@@ -153,6 +156,8 @@ export interface RumDeps {
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (t: unknown) => void;
   observe?: (type: string, fn: (entries: LongFrameEntry[]) => void) => (() => void) | null;
+  /** Runs fn when the browser is idle (requestIdleCallback); without one the layout probe does not run. */
+  idle?: ((fn: () => void) => unknown) | null;
 }
 
 function observeEntries(type: string, fn: (entries: LongFrameEntry[]) => void): (() => void) | null {
@@ -587,6 +592,8 @@ export function startRum(deps: RumDeps): () => void {
       const sameChat = (prev.chat?.sid ?? "") === (next.chat?.sid ?? "");
       if (next.page === prev.page && sameChat) return;
       const at = now();
+      routeAt = at;
+      if (next.page === "inbox") inboxSeen = true;
       endView("ok");
       beginView(next.page);
       const name = next.chat && !sameChat ? "chat.switch" : "nav";
@@ -715,6 +722,45 @@ export function startRum(deps: RumDeps): () => void {
     }
   });
   if (stopFrames) stops.push(stopFrames);
+
+  // ── layout probe ───────────────────────────────────────
+
+  // Once a minute, at the browser's next idle moment, on a sampled page view that is shown and while no operation
+  // runs: one forced layout and one style pass, the composer's own measure, and the page's counts (layout-probe.ts).
+  const idle = deps.idle === undefined ? (typeof requestIdleCallback === "function" ? (fn: () => void) => requestIdleCallback(() => fn()) : null) : deps.idle;
+  let routeAt = now();
+  let inboxSeen = last.page === "inbox";
+  let rules: RuleCounts | null = null;
+  const probe = () => {
+    const v = view;
+    if (stopped || !v?.sampled || doc.visibilityState === "hidden" || open.some((o) => o.name)) return;
+    const at = now();
+    const measured = probeLayout(doc, now, true);
+    const counted = now();
+    if (rules?.sheets !== sheetCount(doc)) rules = ruleCounts(doc);
+    const counts = pageCounts(doc);
+    const end = now();
+    emit({
+      trace_id: v.trace,
+      span_id: newSpanId(),
+      parent_id: v.span,
+      kind: "probe",
+      name: "layout",
+      start: epoch(at),
+      duration: ms(end - at),
+      attrs: { page: v.page, ...measured, ...rules, ...counts, counts_us: Math.round((end - counted) * 1000), inbox: inboxSeen ? 1 : 0, since_route_s: Math.round((at - routeAt) / 1000), age_s: Math.round(at / 1000) },
+    });
+  };
+  if (idle) {
+    let probeTimer: unknown = null;
+    const tick = () => {
+      if (stopped) return;
+      probeTimer = setTimer(tick, PROBE_MS);
+      idle(probe);
+    };
+    probeTimer = setTimer(tick, PROBE_MS);
+    stops.push(() => clearTimer(probeTimer));
+  }
 
   // ── hidden, errors, start ──────────────────────────────
 

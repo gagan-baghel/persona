@@ -995,7 +995,14 @@ func (ps *extensions) watchUpgrade(ctx context.Context, p *extension.Extension, 
 		ch := hp.proc.Changes()
 		state, why := hp.proc.Status()
 		switch {
-		case state == host.StateRunning, state == host.StateStopped && checks && onCall:
+		case state == host.StateRunning, state == host.StateStopped && onCall:
+			// A call-started (on-call) process rests in StateStopped until a call
+			// holds it; the committed upgrade is already installed and no process
+			// error occurred, so that quiet stop is the legitimate confirmed state.
+			// Without upgrade.health_check there is nothing to probe, so confirm
+			// immediately. A declared health check still has to pass below. A
+			// startup-type process (onCall=false) in StateStopped does not match
+			// here and keeps waiting for the honest timeout verdict.
 			if !checks {
 				return watchConfirmed, ""
 			}
@@ -1108,6 +1115,7 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 		// Switched off, upgraded (maybe to fewer scopes), uninstalled or reconfigured: its token goes now, and a new
 		// one comes with its next start.
 		ps.h.extTokens.revoke(id, why)
+		ps.h.revokeTranscriptionBridge(id)
 	}
 	ps.forgetEgress(id) // the same for its proxy credential (extension_sandbox.go)
 	if ps.h != nil {
@@ -1125,6 +1133,7 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 	if ps.h != nil {
 		// Stop waits for the old start/initialize callbacks too: a token minted during shutdown must not survive.
 		ps.h.extTokens.revoke(id, why)
+		ps.h.revokeTranscriptionBridge(id)
 	}
 	if restore != nil {
 		// The restore runs before the old program is constructed or started;
@@ -1189,6 +1198,12 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 			ps.logf("plugin %s: %v", id, err)
 			hp.status, hp.err = host.StateError, err.Error()
 			break
+		}
+		// Wave C2c: the approved recording run gets its per-instance transcription bridge grant injected into its
+		// environment and revoked when the run exits or is replaced. No-op for every other extension and until the
+		// bridge is started.
+		if ps.h != nil {
+			ps.h.bindTranscriptionBridge(id, &spec)
 		}
 		if ps.h != nil {
 			name := func(l i18n.Lang) string { return p.L10n.Name(l, p.Full.Name) }

@@ -602,6 +602,7 @@ internal/spacedoc legacy
 internal/spendcap legacy
 internal/sqlitecli legacy
 internal/startdir legacy
+internal/stoploss core-capability persistent propagating drain/cancel stop-loss directives, ControlLane preemption, and offline reconnect sync barrier (issue-36095)
 internal/streams legacy
 internal/subscriptions legacy
 internal/subscriptionsui legacy

@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile"
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile/spaceprofileadapt"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
+	"github.com/nwverse/persona/server/internal/assistant/writerlease"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	kitoutcome "github.com/nwverse/persona/server/internal/domainkit/outcome" // the package's tests declare an outcome
@@ -525,21 +526,25 @@ func (s *Service) relayLocked(ctx context.Context) bool {
 	if len(rs.Fanout) > 0 {
 		s.sendFanout.Merge(rs.Fanout, time.Now())
 	}
-	// Reloading after an uncertain answer commit must not forget another message's in-flight drain or owner turn.
-	if b.draining == nil {
-		b.sent, b.draining, b.replacing, b.holds = map[[2]string][]time.Time{}, map[string]bool{}, map[string]int{}, supervisequeue.HoldTimers{}
-		b.drainHolds = map[string]int{}
-		b.doubted = map[string]time.Time{}
-		b.woke = map[string]time.Time{}
-		b.quoted, b.roundsFrom = map[string]time.Time{}, map[string]time.Time{}
-		b.stuck = map[string]relayMsg{}
-		b.failedAt = map[string]time.Time{}
-		b.msgFailedAt = map[string]map[string]time.Time{}
-		b.roleChange = map[string]bool{}
-		b.placeholderGone = map[string]int{}
-		b.placeholderWait = map[string]bool{}
-		b.ownerTurns = map[string]ownerTurn{}
+	// Reloading after an uncertain answer commit or handover restore must never overwrite maps already populated.
+	writerlease.EnsureMap(&b.sent)
+	writerlease.EnsureMap(&b.draining)
+	writerlease.EnsureMap(&b.replacing)
+	if b.holds == nil {
+		b.holds = supervisequeue.HoldTimers{}
 	}
+	writerlease.EnsureMap(&b.drainHolds)
+	writerlease.EnsureMap(&b.doubted)
+	writerlease.EnsureMap(&b.woke)
+	writerlease.EnsureMap(&b.quoted)
+	writerlease.EnsureMap(&b.roundsFrom)
+	writerlease.EnsureMap(&b.stuck)
+	writerlease.EnsureMap(&b.failedAt)
+	writerlease.EnsureMap(&b.msgFailedAt)
+	writerlease.EnsureMap(&b.roleChange)
+	writerlease.EnsureMap(&b.placeholderGone)
+	writerlease.EnsureMap(&b.placeholderWait)
+	writerlease.EnsureMap(&b.ownerTurns)
 	return true
 }
 

@@ -3,13 +3,15 @@ import { effectiveUIPlacements } from "./ui-placements-effective";
 import type { PublicPlacements } from "./ui-placements-client";
 import {
   UIPLACEMENT_VISIBILITIES,
+  uIPlacementPresetID,
+  uIPlacementScope,
   type UIPlacementAdoptRecommendation, type UIPlacementBucket, type UIPlacementConfirmation,
   type UIPlacementEntry, type UIPlacementEntryChoices, type UIPlacementID, type UIPlacementIndent,
-  type UIPlacementLeaf, type UIPlacementOp, type UIPlacementRegionID, type UIPlacementRevision,
-  type UIPlacementScope, type UIPlacementTarget, type UIPlacementUndoGroupedAdoption,
+  type UIPlacementLeaf, type UIPlacementOp, type UIPlacementPresetID, type UIPlacementRegionID,
+  type UIPlacementRevision, type UIPlacementScope, type UIPlacementTarget, type UIPlacementUndoGroupedAdoption,
 } from "./ui-placements-wire";
 
-type LocalTarget = Omit<UIPlacementTarget, "scope">;
+type LocalTarget = Omit<UIPlacementTarget, "scope"> & { scope?: UIPlacementScope };
 type ScopedEdit<Op extends UIPlacementOp> =
   Op extends UIPlacementAdoptRecommendation
     ? Omit<Op, "confirmed"> & { confirmed: readonly (Omit<UIPlacementConfirmation, "target"> & { target: LocalTarget })[] }
@@ -19,15 +21,18 @@ type ScopedEdit<Op extends UIPlacementOp> =
         ? Omit<Op, "target"> & { target: LocalTarget }
         : never;
 
-/** The writer supplies the selected scope to every target in the atomic batch. */
+/** The writer supplies the selected scope to every target in the atomic batch that omits an explicit scope. */
 export type UIPlacementEdit = ScopedEdit<UIPlacementOp>;
 
 export function scopePlacementEdit(edit: UIPlacementEdit, scope: UIPlacementScope): UIPlacementOp {
   if (edit.op === "adopt_recommendation") {
-    return { ...edit, confirmed: edit.confirmed.map((row) => ({ ...row, target: { ...row.target, scope } })) };
+    return {
+      ...edit,
+      confirmed: edit.confirmed.map((row) => ({ ...row, target: { ...row.target, scope: row.target.scope ?? scope } })),
+    };
   }
   if (edit.op === "undo_grouped_adoption") return edit;
-  return { ...edit, target: { ...edit.target, scope } };
+  return { ...edit, target: { ...edit.target, scope: edit.target.scope ?? scope } };
 }
 
 /** Return the server-protected single-step undo edit when the current revision carries a matching marker. */
@@ -233,6 +238,170 @@ function combinedEntryChoices(
     }
   }
   return out;
+}
+
+function permuteOrder(ids: readonly UIPlacementID[], order: readonly UIPlacementID[] | undefined): UIPlacementID[] {
+  if (!order?.length) return [...ids];
+  const idSet = new Set(ids);
+  const ordered = order.filter((id) => idSet.has(id));
+  if (!ordered.length) return [...ids];
+  const ranked = new Set(ordered);
+  let k = 0;
+  return ids.map((id) => (ranked.has(id) ? ordered[k++]! : id));
+}
+
+/** Exact mirror of server `recommendedOrder(before, recommended, id)` in `server/internal/assistant/uiplacements/edit.go`. */
+function applyRecommendedOrder(
+  beforeIds: readonly UIPlacementID[],
+  recIds: readonly UIPlacementID[],
+  id: UIPlacementID,
+): UIPlacementID[] {
+  const ids = [...beforeIds];
+  const from = ids.indexOf(id);
+  if (from < 0) return ids;
+  const at = recIds.indexOf(id);
+  if (at < 0) return ids;
+  const moveOne = (anchor: UIPlacementID, after: boolean) => {
+    ids.splice(from, 1);
+    let to = ids.indexOf(anchor);
+    if (after) to++;
+    ids.splice(to, 0, id);
+    return ids;
+  };
+  for (let i = at + 1; i < recIds.length; i++) {
+    const anchor = recIds[i]!;
+    if (ids.includes(anchor)) return moveOne(anchor, false);
+  }
+  for (let i = at - 1; i >= 0; i--) {
+    const anchor = recIds[i]!;
+    if (ids.includes(anchor)) return moveOne(anchor, true);
+  }
+  return ids;
+}
+
+function countOrderInversions(actual: readonly UIPlacementID[], target: readonly UIPlacementID[]): number {
+  const rank = new Map<UIPlacementID, number>(target.map((id, idx) => [id, idx]));
+  let inversions = 0;
+  for (let i = 0; i < actual.length; i++) {
+    const ri = rank.get(actual[i]!)!;
+    for (let j = i + 1; j < actual.length; j++) {
+      if (ri > rank.get(actual[j]!)!) inversions++;
+    }
+  }
+  return inversions;
+}
+
+/**
+ * Plan the sequence of `order` leaf confirmations whose execution under the server's `adoptLeaf("order")` +
+ * `recommendedOrder` semantics transforms the current order into `recApplicableOrder` (#36099).
+ * Never confirms entries masked by an ancestor-scope order override.
+ */
+function planRecommendedOrderConfirmations({
+  currentCommon,
+  recApplicableOrder,
+  recOrder,
+  initialBaselineOrder,
+  ancestorOverrides,
+  initialExactOrder,
+  isAncestorLocked,
+}: {
+  currentCommon: readonly UIPlacementID[];
+  recApplicableOrder: readonly UIPlacementID[];
+  recOrder: readonly UIPlacementID[];
+  initialBaselineOrder: readonly UIPlacementID[];
+  ancestorOverrides: readonly UIPlacementBucket[];
+  initialExactOrder: readonly UIPlacementID[];
+  isAncestorLocked: (id: UIPlacementID) => boolean;
+}): UIPlacementID[] {
+  if (currentCommon.length <= 1) return [];
+  if (currentCommon.every((id, idx) => id === recApplicableOrder[idx])) return [];
+
+  const recApplicableSet = new Set<UIPlacementID>(recApplicableOrder);
+  const useBaseline = currentCommon.every((id) => initialBaselineOrder.includes(id));
+  const startBase = useBaseline ? [...initialBaselineOrder] : [...currentCommon];
+  const startExact = useBaseline ? [...initialExactOrder] : [];
+
+  const effectiveCommon = (baseOrd: readonly UIPlacementID[], exactOrd: readonly UIPlacementID[]) => {
+    let eff = [...baseOrd];
+    for (const bucket of ancestorOverrides) eff = permuteOrder(eff, bucket.order);
+    eff = permuteOrder(eff, exactOrd);
+    return eff.filter((id) => recApplicableSet.has(id));
+  };
+
+  const runSequence = (confirmed: readonly UIPlacementID[]) => {
+    let baseOrd = [...startBase];
+    let exactOrd = [...startExact];
+    for (const id of confirmed) {
+      baseOrd = applyRecommendedOrder(baseOrd, recOrder, id);
+      exactOrd = exactOrd.filter((item) => item !== id);
+    }
+    const result = effectiveCommon(baseOrd, exactOrd);
+    return {
+      confirmed,
+      inversions: countOrderInversions(result, recApplicableOrder),
+      sameIndexCount: confirmed.filter((id) => currentCommon.indexOf(id) === recApplicableOrder.indexOf(id)).length,
+    };
+  };
+
+  // Candidate 1: non-LCS movable entries in reverse recommended order (minimal for single-element moves like [C,A,B]->[A,B,C]).
+  const keptInPlace = longestCommonSubsequence(currentCommon, recApplicableOrder);
+  const lcsConfirmed: UIPlacementID[] = [];
+  for (let idx = recApplicableOrder.length - 1; idx >= 0; idx--) {
+    const id = recApplicableOrder[idx]!;
+    if (keptInPlace.has(id) || isAncestorLocked(id)) continue;
+    lcsConfirmed.push(id);
+  }
+  const cand1 = runSequence(lcsConfirmed);
+
+  // Candidate 2 & 3: reverse suffix passes over pairs (r_idx, r_{idx+1}):
+  // - "relative": confirms r_idx only when currently after r_{idx+1} (minimal for general permutations).
+  // - "adjacent": confirms r_idx whenever not immediately before r_{idx+1} (cleanly aligns around ancestor-locked anchors).
+  const runSuffixPass = (mode: "relative" | "adjacent") => {
+    const confirmed: UIPlacementID[] = [];
+    const seen = new Set<UIPlacementID>();
+    let simBase = [...startBase];
+    let simExact = [...startExact];
+    const confirmOne = (id: UIPlacementID) => {
+      if (seen.has(id) || isAncestorLocked(id)) return;
+      seen.add(id);
+      confirmed.push(id);
+      simBase = applyRecommendedOrder(simBase, recOrder, id);
+      simExact = simExact.filter((item) => item !== id);
+    };
+    const sweep = () => {
+      for (let idx = recApplicableOrder.length - 2; idx >= 0; idx--) {
+        const id = recApplicableOrder[idx]!;
+        const nextId = recApplicableOrder[idx + 1]!;
+        if (isAncestorLocked(id)) continue;
+        const eff = effectiveCommon(simBase, simExact);
+        const curPos = eff.indexOf(id);
+        const nextPos = eff.indexOf(nextId);
+        const needsMove = mode === "relative" ? curPos > nextPos : curPos !== nextPos - 1;
+        if (needsMove) confirmOne(id);
+      }
+    };
+    sweep();
+    // If an exact-scope order override on the last entry (or an excluded peer) still permutes the result, clear remaining
+    // movable entries from exact override in reverse order and re-sweep so the final effective order matches recApplicableOrder.
+    if (countOrderInversions(effectiveCommon(simBase, simExact), recApplicableOrder) > 0) {
+      for (let idx = recApplicableOrder.length - 1; idx >= 0; idx--) {
+        const id = recApplicableOrder[idx]!;
+        if (!isAncestorLocked(id) && simExact.includes(id)) {
+          confirmOne(id);
+        }
+      }
+      sweep();
+    }
+    return runSequence(confirmed);
+  };
+
+  const candidates = [cand1, runSuffixPass("relative"), runSuffixPass("adjacent")];
+  candidates.sort((a, b) =>
+    (a.inversions - b.inversions) ||
+    (a.confirmed.length - b.confirmed.length) ||
+    (a.sameIndexCount - b.sameIndexCount),
+  );
+  return [...candidates[0]!.confirmed];
 }
 
 function longestCommonSubsequence(current: readonly UIPlacementID[], desired: readonly UIPlacementID[]): Set<UIPlacementID> {
@@ -444,18 +613,29 @@ export function planRegionGroupedAdopt(
     }
   }
 
-  // 2. Relative order diffs among currently accepted entries.
+  // 2. Relative order diffs among currently accepted entries (#36099: simulate exact server recommendedOrder semantics).
   const recApplicableSet = new Set<UIPlacementID>(recApplicableOrder);
   const currentCommon = currentOrder.filter((id) => recApplicableSet.has(id));
   if (currentCommon.length > 1) {
-    const keptInPlace = longestCommonSubsequence(currentCommon, recApplicableOrder);
-    // Iterate in reverse recommended order so each confirmed anchor is placed cleanly before earlier movers.
-    for (let idx = recApplicableOrder.length - 1; idx >= 0; idx--) {
-      const id = recApplicableOrder[idx]!;
-      if (keptInPlace.has(id)) continue;
-      if (hasOrderOverride(ancestorOverrides, id)) continue;
+    const baseEntryIds = new Set<UIPlacementID>();
+    for (const bucket of baseLayers) {
+      for (const entry of bucket.entries ?? []) baseEntryIds.add(entry.id);
+    }
+    const initialBaselineOrder = acceptedPlacementOrder(baseEntryIds, baseLayers);
+    const initialExactOrder = exactOverrides.at(-1)?.order ?? [];
+    const orderConfirmIds = planRecommendedOrderConfirmations({
+      currentCommon,
+      recApplicableOrder,
+      recOrder,
+      initialBaselineOrder,
+      ancestorOverrides,
+      initialExactOrder,
+      isAncestorLocked: (id) => hasOrderOverride(ancestorOverrides, id),
+    });
+    for (const id of orderConfirmIds) {
       const curPos = currentCommon.indexOf(id);
-      if (curPos < 0 || curPos === idx) continue;
+      const recIdx = recApplicableOrder.indexOf(id);
+      if (curPos < 0 || recIdx < 0) continue;
       pushChange({
         key: `${regionId}:${id}:order`,
         regionId,
@@ -463,7 +643,7 @@ export function planRegionGroupedAdopt(
         leaf: "order",
         confirmations: [{ target: { region_id: regionId, id }, leaf: "order" }],
         currentValue: String(curPos + 1),
-        recommendedValue: String(idx + 1),
+        recommendedValue: String(recIdx + 1),
         overwritesUserOverride: hasOrderOverride(exactOverrides, id),
       });
     }
@@ -564,5 +744,225 @@ export function buildGroupedAdoptEdit(
     revision: plan.revision,
     recommendation_digest: plan.recommendationDigest,
     confirmed,
+  };
+}
+
+export const COMPACT_FOCUS_PRESET_ID = uIPlacementPresetID("compact_focus");
+
+const GLOBAL_SCOPE = uIPlacementScope("global");
+
+/** Product-wide switches that always write to `global` when applied by a preset (matches server presets.go). */
+const PRESET_GLOBAL_ENTRY_IDS = new Set<string>(["core/message.background-activity"]);
+
+export interface PresetApplyChange {
+  /** Stable key, e.g. `${regionId}:${entryId ?? ""}:${leaf}`. */
+  key: string;
+  regionId: UIPlacementRegionID;
+  entryId?: UIPlacementID;
+  leaf: "visibility" | "limit";
+  /** Scope where this leaf will be written (`global` for global product switches; `targetScope` otherwise). */
+  targetScope: UIPlacementScope;
+  /** True for product-wide switches (e.g. background-activity) that always take effect globally. */
+  isGlobalProductSwitch: boolean;
+  /** Current effective value at `targetScope` (undefined when entry is unadopted or limit is unlimited). */
+  currentValue: string | undefined;
+  /** Target value defined by the preset. */
+  targetValue: string;
+  /** True when the user already has an explicit override (exact or ancestor) for this leaf at `targetScope`. */
+  overwritesUserOverride: boolean;
+  /** True when the entry is not yet adopted into `layout.baseline` and needs a binding adoption in the same batch. */
+  requiresBindingAdoption: boolean;
+}
+
+export interface PresetApplyPlan {
+  available: boolean;
+  presetId: UIPlacementPresetID;
+  scope: UIPlacementScope;
+  revision: UIPlacementRevision;
+  changes: readonly PresetApplyChange[];
+  operations: readonly UIPlacementEdit[];
+  overrideCount: number;
+  globalChangeCount: number;
+}
+
+/**
+ * Plan the real leaf diff and single atomic PATCH operations for applying a server-advertised layout preset
+ * (default: `compact_focus`) at `targetScope`.
+ * - Returns `{ available: false, changes: [], operations: [], ... }` cleanly on older Hubs without `presets` or
+ *   when the requested preset ID is absent.
+ * - Keeps `core/message.background-activity` pinned to `global`; writes all other preset leaves to `targetScope`.
+ * - Detects both exact-scope and ancestor-scope user overrides (`overwritesUserOverride`).
+ * - Emits only leaves that genuinely differ from the current effective layout; returns empty `operations` when
+ *   the current layout already matches the preset.
+ */
+export function planPresetApply(
+  snapshot: PublicPlacements | undefined,
+  targetScope: UIPlacementScope,
+  presetId: UIPlacementPresetID = COMPACT_FOCUS_PRESET_ID,
+): PresetApplyPlan {
+  const unavailable: PresetApplyPlan = {
+    available: false,
+    presetId,
+    scope: targetScope,
+    revision: snapshot?.layout.revision ?? ("" as UIPlacementRevision),
+    changes: [],
+    operations: [],
+    overrideCount: 0,
+    globalChangeCount: 0,
+  };
+  if (!snapshot) return unavailable;
+  const preset = snapshot.recommendation.presets?.find((item) => item.id === presetId);
+  if (!preset) return unavailable;
+  const targetLayers = scopeLayers(targetScope);
+  if (!targetLayers.length) return unavailable;
+
+  const effectiveByScope = new Map<UIPlacementScope, Map<UIPlacementRegionID, UIPlacementBucket>>();
+  const getEffective = (scope: UIPlacementScope, regionId: UIPlacementRegionID): UIPlacementBucket | undefined => {
+    let byRegion = effectiveByScope.get(scope);
+    if (!byRegion) {
+      byRegion = new Map(effectiveUIPlacements(snapshot, scope).map((bucket) => [bucket.region_id, bucket]));
+      effectiveByScope.set(scope, byRegion);
+    }
+    return byRegion.get(regionId);
+  };
+
+  const getRecEntries = (scope: UIPlacementScope, regionId: UIPlacementRegionID) => {
+    const layers = scopeLayers(scope);
+    const recLayers = layers.flatMap((layer) =>
+      snapshot.recommendation.baseline.filter((bucket) => bucket.region_id === regionId && bucket.scope === layer));
+    const entries = new Map<UIPlacementID, UIPlacementEntry>();
+    for (const bucket of recLayers) {
+      for (const entry of bucket.entries ?? []) {
+        entries.set(entry.id, { ...entries.get(entry.id), ...entry });
+      }
+    }
+    return { defined: recLayers.length > 0, entries, choices: combinedEntryChoices(snapshot, regionId, layers) };
+  };
+
+  const hasUserLimitOverride = (scope: UIPlacementScope, regionId: UIPlacementRegionID): boolean => {
+    const layers = scopeLayers(scope);
+    return snapshot.layout.overrides.some(
+      (bucket) => bucket.region_id === regionId && layers.includes(bucket.scope) && bucket.limit !== undefined,
+    );
+  };
+
+  const hasUserVisibilityOverride = (
+    scope: UIPlacementScope,
+    regionId: UIPlacementRegionID,
+    entryId: UIPlacementID,
+  ): boolean => {
+    const layers = scopeLayers(scope);
+    return snapshot.layout.overrides.some(
+      (bucket) =>
+        bucket.region_id === regionId &&
+        layers.includes(bucket.scope) &&
+        (bucket.entries ?? []).some(
+          (entry) =>
+            entry.id === entryId &&
+            entry.visibility !== undefined &&
+            UIPLACEMENT_VISIBILITIES.includes(entry.visibility),
+        ),
+    );
+  };
+
+  const changes: PresetApplyChange[] = [];
+  const leafOps: UIPlacementEdit[] = [];
+  const adoptionConfirmations: RegionAdoptionConfirmation[] = [];
+
+  for (const presetBucket of preset.overrides) {
+    const regionId = presetBucket.region_id;
+
+    // 1. Region limit leaf (always written to targetScope).
+    if (presetBucket.limit !== undefined) {
+      const recInfo = getRecEntries(targetScope, regionId);
+      if (recInfo.defined) {
+        const currentBucket = getEffective(targetScope, regionId);
+        if (currentBucket?.limit !== presetBucket.limit) {
+          changes.push({
+            key: `${regionId}::limit`,
+            regionId,
+            leaf: "limit",
+            targetScope,
+            isGlobalProductSwitch: false,
+            currentValue: currentBucket?.limit !== undefined ? String(currentBucket.limit) : undefined,
+            targetValue: String(presetBucket.limit),
+            overwritesUserOverride: hasUserLimitOverride(targetScope, regionId),
+            requiresBindingAdoption: false,
+          });
+          leafOps.push({
+            op: "set_limit",
+            target: { scope: targetScope, region_id: regionId },
+            limit: presetBucket.limit,
+          });
+        }
+      }
+    }
+
+    // 2. Entry visibility leaves (global product switch -> global; all others -> targetScope).
+    for (const presetEntry of presetBucket.entries ?? []) {
+      if (presetEntry.visibility === undefined || !UIPLACEMENT_VISIBILITIES.includes(presetEntry.visibility)) continue;
+      const isGlobalProductSwitch = PRESET_GLOBAL_ENTRY_IDS.has(presetEntry.id);
+      const leafScope = isGlobalProductSwitch ? GLOBAL_SCOPE : targetScope;
+      const recInfo = getRecEntries(leafScope, regionId);
+      if (!recInfo.defined) continue;
+      const recEntry = recInfo.entries.get(presetEntry.id);
+      if (!recEntry?.binding || !placementHostsMatchScope(leafScope, recEntry.binding.hosts)) continue;
+      const choices = recInfo.choices.get(presetEntry.id);
+      if (choices?.visibilities && !choices.visibilities.includes(presetEntry.visibility)) continue;
+
+      const currentBucket = getEffective(leafScope, regionId);
+      const curEntry = currentBucket?.entries?.find(
+        (entry) => entry.id === presetEntry.id && entry.binding && placementHostsMatchScope(leafScope, entry.binding.hosts),
+      );
+      if (curEntry && curEntry.visibility === presetEntry.visibility) continue;
+
+      const requiresBindingAdoption = !curEntry;
+      if (requiresBindingAdoption) {
+        adoptionConfirmations.push({
+          target: { scope: leafScope, region_id: regionId, id: presetEntry.id },
+          leaf: "binding",
+        });
+      }
+
+      changes.push({
+        key: `${regionId}:${presetEntry.id}:visibility`,
+        regionId,
+        entryId: presetEntry.id,
+        leaf: "visibility",
+        targetScope: leafScope,
+        isGlobalProductSwitch,
+        currentValue: curEntry?.visibility,
+        targetValue: presetEntry.visibility,
+        overwritesUserOverride: hasUserVisibilityOverride(leafScope, regionId, presetEntry.id),
+        requiresBindingAdoption,
+      });
+      leafOps.push({
+        op: "set_visibility",
+        target: { scope: leafScope, region_id: regionId, id: presetEntry.id },
+        visibility: presetEntry.visibility,
+      });
+    }
+  }
+
+  const operations: UIPlacementEdit[] = [];
+  if (adoptionConfirmations.length > 0) {
+    operations.push({
+      op: "adopt_recommendation",
+      revision: snapshot.layout.revision,
+      recommendation_digest: snapshot.recommendation.digest,
+      confirmed: adoptionConfirmations,
+    });
+  }
+  operations.push(...leafOps);
+
+  return {
+    available: true,
+    presetId,
+    scope: targetScope,
+    revision: snapshot.layout.revision,
+    changes,
+    operations,
+    overrideCount: changes.filter((change) => change.overwritesUserOverride).length,
+    globalChangeCount: changes.filter((change) => change.isGlobalProductSwitch).length,
   };
 }

@@ -102,14 +102,14 @@ var (
 // its long frames. An attribute leaves as "persona.web." and the name the page sent it under, only on the kinds of span
 // that carry it and, for an integer, only from 0 to its most; kind, status and source are the manager's own.
 var (
-	keyWebKind   = listed(key{name: "persona.web.kind", kind: kindEnum, values: []string{"http", "long_frame", "net", "op", "page"}})
+	keyWebKind   = listed(key{name: "persona.web.kind", kind: kindEnum, values: []string{"http", "long_frame", "net", "op", "page", "probe"}})
 	keyWebStatus = listed(key{name: "persona.web.status", kind: kindEnum,
 		values: []string{"cancelled", "failed", "hidden", "ok", "timeout"}})
 	keyWebSource = listed(key{name: "persona.web.source", kind: kindSource})
 
 	webAttrs = listedWeb(map[string]webAttr{
-		"page":          {on: []string{"op", "long_frame"}, kind: kindPage},
-		"build":         {on: []string{"page", "op", "http", "long_frame", "net"}, kind: kindHash}, // the page's own build (its entry script's hash)
+		"page":          {on: []string{"op", "long_frame", "probe"}, kind: kindPage},
+		"build":         {on: []string{"page", "op", "http", "long_frame", "net", "probe"}, kind: kindHash}, // the page's own build (its entry script's hash)
 		"op":            {on: []string{"long_frame"}, kind: kindOp},
 		"input":         {on: []string{"op"}, kind: kindEnum, values: []string{"hub", "key", "pointer", "route", "wheel"}},
 		"from":          {on: []string{"op"}, kind: kindPage},
@@ -162,6 +162,22 @@ var (
 		"offline_ms":         {on: []string{"net"}, kind: kindInt, most: webWeekMs},
 		"down_ms":            {on: []string{"net"}, kind: kindInt, most: webWeekMs},
 		"retries":            {on: []string{"op"}, kind: kindInt, most: 1000},
+		// the layout probe (web/src/lib/rum/layout-probe.ts): its times in microseconds, the page's counts, whether the
+		// page has shown the inbox, and seconds since the last route change and since the page loaded
+		"layout_us":     {on: []string{"probe"}, kind: kindInt, most: webMs * 1000},
+		"style_us":      {on: []string{"probe"}, kind: kindInt, most: webMs * 1000},
+		"composer_us":   {on: []string{"probe"}, kind: kindInt, most: webMs * 1000},
+		"counts_us":     {on: []string{"probe"}, kind: kindInt, most: webMs * 1000},
+		"elements":      {on: []string{"probe"}, kind: kindInt, most: 10_000_000},
+		"sheets":        {on: []string{"probe"}, kind: kindInt, most: webCount},
+		"rules":         {on: []string{"probe"}, kind: kindInt, most: 10_000_000},
+		"has_rules":     {on: []string{"probe"}, kind: kindInt, most: 10_000_000},
+		"fonts":         {on: []string{"probe"}, kind: kindInt, most: webCount},
+		"fonts_loading": {on: []string{"probe"}, kind: kindInt, most: webCount},
+		"animations":    {on: []string{"probe"}, kind: kindInt, most: 10_000_000},
+		"inbox":         {on: []string{"probe"}, kind: kindInt, most: 1},
+		"since_route_s": {on: []string{"probe"}, kind: kindInt, most: 1 << 30},
+		"age_s":         {on: []string{"probe"}, kind: kindInt, most: 1 << 30},
 	})
 )
 

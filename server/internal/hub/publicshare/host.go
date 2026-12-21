@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // ErrNoBusStore is returned by Host.BusIdentities when the hub has no
@@ -79,6 +80,7 @@ type Host interface {
 
 	// Machines and sessions.
 	LocalMachine(id string) MachineView
+	IsMachineRevoked(id wireids.MachineID) bool
 	MachinesNow() []MachineView
 	AdminMachines() []AdminMachineView
 	MachineOwner(mid string) string

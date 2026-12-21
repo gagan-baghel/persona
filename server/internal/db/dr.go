@@ -916,7 +916,9 @@ func (d *DB) PromoteManagerDBTx(ctx context.Context, promoteRef, operator, reaso
 			VALUES ($1, $2, $3, $4, clock_timestamp(), clock_timestamp(), true, now())
 			ON CONFLICT (lease_key) DO UPDATE SET epoch = GREATEST(`+managerWriterLeasesTable+`.epoch, EXCLUDED.epoch),
 				holder = EXCLUDED.holder, token = EXCLUDED.token, acquired_at = clock_timestamp(),
-				expires_at = clock_timestamp(), released = true, updated_at = now()
+				expires_at = clock_timestamp(), released = true,
+				handover_to = '', takeback_token = '', handover_until = NULL, probation = false,
+				updated_at = now()
 			RETURNING epoch, acquired_at`,
 			ManagerWriterLeaseKey, max(legacyEpoch, curEpoch)+DRPromoteEpochBump, fenceHolder, fenceToken,
 		).Scan(&res.LeaseEpoch, &acquiredAt); err != nil {

@@ -658,8 +658,13 @@ func (s *Service) restoreSupervisePending(ctx context.Context) {
 	r.mu.Unlock()
 	b.mu.Lock()
 	b.init()
+	now := time.Now()
 	for id, g := range persisted {
+		to, until, urg, hasMeta := s.writerLease.Handover().ConsumeSuperviseMeta(id, now)
 		if _, newer := b.pending[id]; !newer {
+			if hasMeta {
+				g.batchTo, g.batchUntil, g.digestUrgency = to, until, urg
+			}
 			b.pending[id] = g
 		}
 	}

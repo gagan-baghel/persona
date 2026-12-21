@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -131,17 +133,6 @@ func fakeTUIBridge(t *testing.T, n *Node) (specFile string) {
 	}
 	n.bin = bin
 	return specFile
-}
-
-func resetTUICooldown(t *testing.T) {
-	t.Helper()
-	reset := func() {
-		tuiCooldown.Lock()
-		tuiCooldown.until, tuiCooldown.reason = time.Time{}, ""
-		tuiCooldown.Unlock()
-	}
-	reset()
-	t.Cleanup(reset)
 }
 
 // claude_interactive starts through the bridge; its fallback appears in the execution report and cooldown.

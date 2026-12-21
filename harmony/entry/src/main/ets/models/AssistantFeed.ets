@@ -61,6 +61,53 @@ export {
   shouldPrunePendingPlans
 };
 
+interface ConfirmUnverifiedValidation {
+  readonly valid: boolean;
+  readonly indices: number[];
+}
+
+function validateConfirmUnverifiedForStart(
+  permissions: Record<string, Object>[],
+  confirmUnverified: number[] | null | undefined,
+  storedConfirmed: Record<string, string>
+): ConfirmUnverifiedValidation {
+  if (confirmUnverified === undefined || confirmUnverified === null) {
+    return { valid: true, indices: [] };
+  }
+  if (!Array.isArray(confirmUnverified)) {
+    return { valid: false, indices: [] };
+  }
+  if (confirmUnverified.length === 0) {
+    return { valid: true, indices: [] };
+  }
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const raw of confirmUnverified) {
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || !Number.isSafeInteger(raw) || raw < 0 || raw >= permissions.length) {
+      return { valid: false, indices: [] };
+    }
+    const row = permissions[raw];
+    if (!row || typeof row !== 'object') {
+      return { valid: false, indices: [] };
+    }
+    const reason = typeof row['reason'] === 'string' ? (row['reason'] as string).trim() : '';
+    const revision = typeof row['revision'] === 'string' ? (row['revision'] as string).trim() : '';
+    const requested = typeof row['requested'] === 'string' ? (row['requested'] as string).trim() : '';
+    if (reason !== 'unverified' || row['owner_confirmable'] !== true || !revision || !requested || requested === 'plan') {
+      return { valid: false, indices: [] };
+    }
+    if (!storedConfirmed || storedConfirmed[String(raw)] !== revision) {
+      return { valid: false, indices: [] };
+    }
+    if (!seen.has(raw)) {
+      seen.add(raw);
+      out.push(raw);
+    }
+  }
+  out.sort((a: number, b: number) => a - b);
+  return { valid: true, indices: out };
+}
+
 const ASSISTANT_FEED_FULL_FEATURE: string = 'feed_full';
 
 export interface DecisionBlockerState {
@@ -285,6 +332,7 @@ export class AssistantFeedModel {
   @Trace planPermissionErrors: Record<string, string> = {};
   @Trace planPermissionChanged: Record<string, boolean> = {};
   @Trace planPermissionOverrides: Record<string, Record<string, string>> = {};
+  @Trace planOwnerConfirmed: Record<string, Record<string, string>> = {};
   private planPermissionSeq: Record<string, number> = {};
   @Trace taskCards: Record<string, Object>[] = [];
   @Trace todos: Record<string, Object>[] = [];
@@ -397,6 +445,7 @@ export class AssistantFeedModel {
     this.machineId = ''; this.mainPendingIds = undefined; this.pageRead = 0; this.lastPlanPage = 0;
     this.tailState = createInitialTailReadState(false); this.tailPendingPlanIds = []; this.tailHasPendingPlanIds = false;
     this.conversationId = ''; this.owner = ''; this.items = []; this.plans = {}; this.freshPlanIds = []; this.loadingPlanIds = []; this.planActionErrors = {}; this.planActionMessages = {}; this.planActionTodoIds = {}; this.taskCards = []; this.todos = []; this.directoryTodos = [];
+    this.planPermissionPreviews = {}; this.planPermissionLoading = {}; this.planPermissionErrors = {}; this.planPermissionChanged = {}; this.planPermissionOverrides = {}; this.planOwnerConfirmed = {}; this.planPermissionSeq = {};
     this.views = {}; this.viewActions = {}; this.viewBlocks = []; this.surfaceStore.clear(); this.surfaceRevision++; this.nextCursor = ''; this.hasLoaded = false; this.feedUnavailable = false;
     this.serverTraySnapshot = undefined; this.serverTrayRevision++;
     this.summaryTrayRequestConversation = '';
@@ -1509,12 +1558,42 @@ export class AssistantFeedModel {
     return hasEdit ? out : undefined;
   }
 
+  planOwnerConfirmedFor(id: string): Record<string, string> {
+    return this.planOwnerConfirmed[id] || {};
+  }
+
+  setPlanOwnerConfirmed(id: string, index: number, revision: string): void {
+    const next: Record<string, Record<string, string>> = {};
+    for (const k of Object.keys(this.planOwnerConfirmed)) {
+      if (k !== id) next[k] = this.planOwnerConfirmed[k];
+    }
+    const row: Record<string, string> = {};
+    const prior = this.planOwnerConfirmed[id] || {};
+    const targetKey = String(index);
+    for (const k of Object.keys(prior)) {
+      if (k !== targetKey) row[k] = prior[k];
+    }
+    const cleanRev = (revision || '').trim();
+    if (cleanRev) row[targetKey] = cleanRev;
+    if (Object.keys(row).length > 0) next[id] = row;
+    this.planOwnerConfirmed = next;
+  }
+
+  clearPlanOwnerConfirmed(id: string): void {
+    const next: Record<string, Record<string, string>> = {};
+    for (const k of Object.keys(this.planOwnerConfirmed)) {
+      if (k !== id) next[k] = this.planOwnerConfirmed[k];
+    }
+    this.planOwnerConfirmed = next;
+  }
+
   private clearPlanPermissionOverrides(id: string): void {
     const nextOv: Record<string, Record<string, string>> = {};
     for (const k of Object.keys(this.planPermissionOverrides)) {
       if (k !== id) nextOv[k] = this.planPermissionOverrides[k];
     }
     this.planPermissionOverrides = nextOv;
+    this.clearPlanOwnerConfirmed(id);
   }
 
   setPlanPermissionOverride(id: string, index: number, mode: string): void {
@@ -1529,6 +1608,7 @@ export class AssistantFeedModel {
     if (mode && mode.trim()) row[targetKey] = mode.trim();
     next[id] = row;
     this.planPermissionOverrides = next;
+    this.setPlanOwnerConfirmed(id, index, '');
     this.planPermissionChanged = this.replaceBoolRecord(this.planPermissionChanged, id, false);
     if (this.supportsPlanPermissionPreview()) {
       void this.previewPlanPermissions(id, this.planPermissionTaskEdits(id));
@@ -1549,6 +1629,7 @@ export class AssistantFeedModel {
     if (!repository || !this.current(run) || !this.supportsPlanPermissionPreview()) return false;
     const seq = (this.planPermissionSeq[id] || 0) + 1;
     this.planPermissionSeq[id] = seq;
+    this.clearPlanOwnerConfirmed(id);
     const path = this.planActionPath(id, 'permission-preview');
     this.planPermissionLoading = this.replaceBoolRecord(this.planPermissionLoading, id, true);
     this.planPermissionErrors = this.replaceStringMap(this.planPermissionErrors, id, '');
@@ -1562,9 +1643,11 @@ export class AssistantFeedModel {
       next[id] = response;
       this.planPermissionPreviews = next;
       if (edits === undefined) this.clearPlanPermissionOverrides(id);
+      else this.clearPlanOwnerConfirmed(id);
       return true;
     } catch (_) {
       if (this.current(run) && this.planPermissionSeq[id] === seq) {
+        this.clearPlanOwnerConfirmed(id);
         this.planPermissionErrors = this.replaceStringMap(this.planPermissionErrors, id, 'perm_preview_failed');
       }
       return false;
@@ -1661,7 +1744,8 @@ export class AssistantFeedModel {
     edits?: Record<string, Object>[],
     expectedVersion: string = '',
     permissions?: Record<string, Object>[],
-    startReadyOnly: boolean = false
+    startReadyOnly: boolean = false,
+    confirmUnverified?: number[]
   ): Promise<boolean> {
     const usePermissionStart = Array.isArray(permissions) && this.supportsPlanPermissionPreview();
     const run = this.generation, path = this.planActionPath(id, usePermissionStart ? 'permission-start' : 'start');
@@ -1695,8 +1779,15 @@ export class AssistantFeedModel {
     const body = Wire.payload(['remember'], [remember]);
     if (edits) body['tasks'] = edits;
     if (usePermissionStart && permissions) {
+      const confirmCheck = validateConfirmUnverifiedForStart(permissions, confirmUnverified, this.planOwnerConfirmedFor(id));
+      if (!confirmCheck.valid) {
+        this.error = 'request_updated';
+        this.setPlanActionError(id, 'request_updated');
+        return false;
+      }
       body['permissions'] = permissions;
       if (startReadyOnly) body['start_ready_only'] = true;
+      if (confirmCheck.indices.length > 0) body['confirm_unverified'] = confirmCheck.indices;
     }
     const admit = (): boolean => this.current(run) && this.repository === repository && this.routeIsCurrent(route) &&
       this.planAllowsWrites() && this.planInScope(id,this.plan(id)) && this.planIsPendingStart(id) && JSON.stringify(this.plan(id)) === planVersion;

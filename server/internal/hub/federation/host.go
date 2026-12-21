@@ -113,6 +113,8 @@ type Host interface {
 	SetupPeerHTTP(l *Link)
 	NewPairCode(ctx context.Context, machine string) (any, error)
 	MachineRemove(ctx context.Context, from string, params json.RawMessage) (any, error)
+	MachineRevoke(ctx context.Context, from string, params json.RawMessage) (any, error)
+	MachineUnrevoke(ctx context.Context, from string, params json.RawMessage) (any, error)
 
 	MeshHandleArtifactsBus(ctx context.Context, from string, params json.RawMessage) (any, error)
 	MeshHandleArtifactsCardRaise(ctx context.Context, from string, params json.RawMessage) (any, error)

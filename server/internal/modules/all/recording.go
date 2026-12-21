@@ -45,19 +45,26 @@ func init() {
 		})
 
 	// Transitional registration for the standalone recording standard extension
-	// (Tracking #34719, Wave B). Wave B landed the extension's kbport/sessionport
-	// contracts and its pure algorithm packages, with the Core kbdocadapt and
-	// meetingsessionapp.PortAdapter binding them; the runtime writers, the
-	// write-path cutover, HTTP routes and the audio WebSocket still run in
-	// internal/modules/recording. The extension stays bundled but off by default
-	// until the Wave C runtime cutover moves those paths. The existing
-	// recordinghost seam above is untouched and stays the active path.
+	// (Tracking #34719, Wave B; Wave C1b #36339 unifies its launch entry). Wave B
+	// landed the extension's kbport/sessionport contracts and its pure algorithm
+	// packages, with the Core kbdocadapt and meetingsessionapp.PortAdapter binding
+	// them; the runtime writers, the write-path cutover, HTTP routes and the
+	// audio WebSocket still run in internal/modules/recording. The extension stays
+	// bundled but off by default until the Wave C runtime cutover moves those
+	// paths. DisableBuiltinHandoff additionally seals both the explicit
+	// owner-initiated and the automatic built-in-to-market handoff before the C5/C6
+	// cutover and bridge evidence land: no market package may take over the
+	// recording slot while the old recordinghost writer is still the only live
+	// writer. AutoHandoff stays false. The existing recordinghost seam above is
+	// untouched and remains the active path.
 	builtinext.RegisterStandard(builtinext.StandardExtension{
-		Module:           "recording",
-		Subcommand:       "recording",
-		Summary:          "Run the recording standard extension",
-		Manifest:         recordingext.Manifest,
-		Run:              recordingext.Run,
-		EnabledByDefault: false,
+		Module:                "recording",
+		Subcommand:            "recording",
+		Summary:               "Run the recording standard extension",
+		Manifest:              recordingext.Manifest,
+		Run:                   recordingext.Run,
+		EnabledByDefault:      false,
+		DisableBuiltinHandoff: true,
+		AutoHandoff:           false,
 	})
 }

@@ -1,5 +1,4 @@
-//go:build !node_shard || node_runtime
-
+// Universal re-exec child entry for -test.run=^TestAgyWarmFakeACPHelper$; keep this file out of node_shard tags (Refs #33387).
 package node
 
 import (
@@ -38,6 +37,34 @@ func TestAgyWarmFakeACPHelper(t *testing.T) {
 		return
 	}
 	os.Exit(runFakeAgyHelper(os.Args[1:]))
+}
+
+// soleWorkerLocked is the worker of the pool's only process key, nil when it has none; the caller holds p.Lock().
+// Tests that run a single launcher use it.
+func (p *agyModelRunPool) soleWorkerLocked() *agyWarmWorker {
+	return agyWarmWorkerFromMP(p.SoleWorkerLocked())
+}
+
+func setAgyWarmManaged(n *Node, launchers ...proto.ManagedLauncher) {
+	n.managed.mu.Lock()
+	defer n.managed.mu.Unlock()
+	if n.managed.byID == nil {
+		n.managed.byID = map[string]proto.ManagedLauncher{}
+	}
+	for _, l := range launchers {
+		n.managed.byID[l.Name] = l
+	}
+}
+
+func warmWorkerPID(t *testing.T, fx *fakeAgyWarmFixture) int {
+	t.Helper()
+	pool := fx.node.agyPool()
+	pool.Lock()
+	defer pool.Unlock()
+	if pool.soleWorkerLocked() == nil {
+		return 0
+	}
+	return pool.soleWorkerLocked().PID()
 }
 
 type fakeAgyTraceEvent struct {

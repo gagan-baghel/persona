@@ -20,6 +20,17 @@ import { normalizeTimestampToIso, compareIsoNano } from '../../../main/ets/core/
 import { BoundedLruMap, planMemoryTrim, resolveListCachedCount } from '../../../main/ets/core/RuntimeMemoryBudget';
 import { MarkdownRenderMemoryCache } from '../../../main/ets/core/MarkdownRenderCache';
 import { ConversationMarkdownCache } from '../../../main/ets/core/Markdown';
+import {
+  PlanPermissionReview,
+  computePlanStartReadiness,
+  isOwnerConfirmablePreview,
+  normalizeConfirmUnverifiedIndices,
+  ownerConfirmedRowIndices,
+  parseTaskPermissionPreview,
+  permissionBlockedReasonKey,
+  previewToWireObject
+} from '../../../main/ets/core/ExecutionPermission';
+import { ShellBannerMetrics } from '../../../main/ets/models/ShellBannerMetrics';
 
 function logW79(message: string): void {
   console.error('[Wave79Acceptance] ' + message);
@@ -75,20 +86,26 @@ async function scrollSearchContainers(
   containerType: string,
   target: On,
   step: string,
-  down: boolean = true
+  down: boolean = true,
+  deadline: number = Number.POSITIVE_INFINITY
 ): Promise<Component | undefined> {
+  if (Date.now() >= deadline) return undefined;
   try {
     const scrollers = await driver.findComponents(ON.type(containerType));
-    if (!Array.isArray(scrollers)) return undefined;
+    if (Date.now() >= deadline || !Array.isArray(scrollers)) return undefined;
     for (let i = scrollers.length - 1; i >= 0; i--) {
+      if (Date.now() >= deadline) return undefined;
       const scroller = scrollers[i];
       try {
         const bounds = await scroller.getBounds();
+        if (Date.now() >= deadline) return undefined;
         const width = bounds.right - bounds.left;
         const height = bounds.bottom - bounds.top;
         if (height < 200 || width < 100) continue;
         const offset = Math.min(320, Math.max(80, Math.floor(height * 0.25)));
         const hit = await scroller.scrollSearch(target, down, offset);
+        // Cooperative deadline: do not start further searches or accept late hits after deadline exhaustion.
+        if (Date.now() >= deadline) return undefined;
         if (hit) return hit;
       } catch (err) {
         logW79(step + ' ' + containerType + '[' + i + '] scrollSearch(' + String(down) + ') err=' + String(err));
@@ -108,14 +125,14 @@ async function waitOrScrollForId(
   const matcher = ON.id(id);
   const directWait = Math.min(Math.max(0, deadline - Date.now()), 2000);
   const direct = await tryFindId(driver, id, directWait);
-  if (direct) return direct;
   if (Date.now() >= deadline) return undefined;
+  if (direct) return direct;
 
-  const listDown = await scrollSearchContainers(driver, 'List', matcher, step, true);
+  const listDown = await scrollSearchContainers(driver, 'List', matcher, step, true, deadline);
   if (listDown) return listDown;
   if (Date.now() >= deadline) return undefined;
 
-  const scrollDown = await scrollSearchContainers(driver, 'Scroll', matcher, step, true);
+  const scrollDown = await scrollSearchContainers(driver, 'Scroll', matcher, step, true, deadline);
   if (scrollDown) return scrollDown;
   if (Date.now() >= deadline) return undefined;
 
@@ -126,8 +143,11 @@ async function waitOrScrollForId(
     const yLow = Math.floor(displaySize.y * 0.72);
     for (let swipeIdx = 0; swipeIdx < 3 && Date.now() < deadline; swipeIdx++) {
       await driver.swipe(x, yLow, x, yHigh, 1400);
+      if (Date.now() >= deadline) break;
       await driver.delayMs(250);
+      if (Date.now() >= deadline) break;
       const hit = await driver.findComponent(matcher);
+      if (Date.now() >= deadline) return undefined;
       if (hit) return hit;
     }
   } catch (err) {
@@ -135,7 +155,9 @@ async function waitOrScrollForId(
   }
   const remaining = deadline - Date.now();
   if (remaining <= 0) return undefined;
-  return await tryFindId(driver, id, Math.min(remaining, 1500));
+  const finalHit = await tryFindId(driver, id, Math.min(remaining, 1500));
+  if (Date.now() >= deadline) return undefined;
+  return finalHit;
 }
 
 async function dismissPermissionDialogs(driver: Driver): Promise<void> {
@@ -371,6 +393,97 @@ export function wave79CoreTests(): void {
       for (let i = 0; i < 128 * 1024; i++) limitStr += 'x';
       expect(mc.parse(limitStr, true).length >= 1).assertTrue();
       expect(mc.entryCount()).assertEqual(1);
+
+      // Wave 80: plan-owner-confirm-unverified (#36342/#36358/#36370)
+      const unverifiedRaw: Record<string, Object> = {
+        'requested': 'bypassPermissions',
+        'effective': '',
+        'source': 'role',
+        'reason': 'unverified',
+        'owner_confirmable': true,
+        'revision': 'rev-w80-1',
+        'allowed_modes': ['bypassPermissions'],
+        'machine': 'm1',
+        'workspace': '/repo',
+        'launcher': 'claude-wrap',
+        'agent': 'claude'
+      };
+      const parsedPreview = parseTaskPermissionPreview(unverifiedRaw);
+      expect(parsedPreview.owner_confirmable).assertEqual(true);
+      expect(isOwnerConfirmablePreview(parsedPreview)).assertTrue();
+      expect(permissionBlockedReasonKey('unverified')).assertEqual('perm_reason_unverified');
+      const serialized = previewToWireObject(parsedPreview);
+      expect(serialized['owner_confirmable']).assertEqual(true);
+
+      const nonConfirmableRaw: Record<string, Object> = {
+        'requested': 'plan',
+        'effective': '',
+        'source': 'role',
+        'reason': 'unverified',
+        'owner_confirmable': true,
+        'revision': 'rev-plan',
+        'allowed_modes': ['plan'],
+        'machine': 'm1',
+        'workspace': '/repo',
+        'launcher': 'claude-wrap',
+        'agent': 'claude'
+      };
+      const nonConfirmable = parseTaskPermissionPreview(nonConfirmableRaw);
+      expect(isOwnerConfirmablePreview(nonConfirmable)).assertFalse();
+
+      const review: PlanPermissionReview = {
+        permissions: [parsedPreview, nonConfirmable],
+        ready_count: 0,
+        blocked_count: 2
+      };
+      const staleReadiness = computePlanStartReadiness(review, 2, { '0': 'rev-stale' });
+      expect(staleReadiness.readyCount).assertEqual(0);
+      expect(staleReadiness.blockedCount).assertEqual(2);
+      expect(staleReadiness.allBlocked).assertTrue();
+      expect(ownerConfirmedRowIndices(review, { '0': 'rev-stale' }).length).assertEqual(0);
+
+      const confirmedReadiness = computePlanStartReadiness(review, 2, { '0': 'rev-w80-1', '1': 'rev-plan' });
+      expect(confirmedReadiness.readyCount).assertEqual(1);
+      expect(confirmedReadiness.blockedCount).assertEqual(1);
+      expect(confirmedReadiness.allBlocked).assertFalse();
+      expect(confirmedReadiness.confirmedIndices.length).assertEqual(1);
+      expect(confirmedReadiness.confirmedIndices[0]).assertEqual(0);
+      const norm = normalizeConfirmUnverifiedIndices([2, -1, 0, 2, Number.NaN]);
+      expect(norm.length).assertEqual(2);
+      expect(norm[0]).assertEqual(0);
+      expect(norm[1]).assertEqual(2);
+
+      // Wave 80 (R2-F04): ShellBannerMetrics full multi-row lifecycle contract on API 26 runtime
+      const bm = new ShellBannerMetrics();
+      expect(bm.activeRecordingBannerTopPadding(4)).assertEqual(4);
+      bm.setDemoStripHeight(44);
+      bm.syncCallOverlay(true, false, true, 0);
+      bm.setCallPillHeight(40);
+      const oneRowPad = bm.activeRecordingBannerTopPadding(4);
+      bm.setCallPillHeight(88);
+      const twoRowPad = bm.activeRecordingBannerTopPadding(4);
+      expect(twoRowPad >= oneRowPad + 48).assertTrue();
+      bm.setCallPillHeight(148);
+      const threeRowPad = bm.activeRecordingBannerTopPadding(4);
+      expect(threeRowPad >= twoRowPad + 60).assertTrue();
+      // Contraction check under identical demoStripHeight (44): 3 rows -> 2 rows
+      bm.setCallPillHeight(88);
+      const reducedPad = bm.activeRecordingBannerTopPadding(4);
+      expect(reducedPad < threeRowPad).assertTrue();
+      expect(reducedPad).assertEqual(twoRowPad);
+      bm.setDemoStripHeight(76);
+      bm.setCallPillHeight(84);
+      const callTop32 = bm.callReturnPillTopPadding();
+      const recPad32 = bm.activeRecordingBannerTopPadding(4);
+      expect(callTop32 >= 82).assertTrue();
+      expect(76 + recPad32 >= callTop32 + 84 + 6).assertTrue();
+      bm.syncCallOverlay(false, false, true, 0);
+      expect(bm.callPillHeightVp).assertEqual(0);
+      expect(bm.activeRecordingBannerTopPadding(4)).assertEqual(4);
+      bm.syncCallOverlay(true, false, true, 56);
+      expect(bm.callReturnPillTopPadding() >= 56).assertTrue();
+      bm.reset();
+      expect(bm.activeRecordingBannerTopPadding(4)).assertEqual(4);
     });
   });
 }

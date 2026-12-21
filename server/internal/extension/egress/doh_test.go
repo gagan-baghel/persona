@@ -138,7 +138,7 @@ func TestDoHThroughUpstreamProxyForConfiguredAndManifest(t *testing.T) {
 }
 
 func TestDoHRefusesLoopbackAndMetadataIPs(t *testing.T) {
-	for _, badIP := range []string{"127.0.0.1", "169.254.169.254"} {
+	for _, badIP := range []string{"127.0.0.1", "100.100.100.200"} {
 		t.Run(badIP, func(t *testing.T) {
 			upSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodConnect {

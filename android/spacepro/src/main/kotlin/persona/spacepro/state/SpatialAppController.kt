@@ -221,6 +221,91 @@ class SpatialAppController(
         },
     )
 
+    private val transcriptMutationsCoordinator = SpatialTranscriptMutationsCoordinator(
+        hubStorageLock = runtime.hubStorageLock,
+        state = _state,
+        defaultScope = scope,
+        currentGenLocked = { runtime.lifecycleGen },
+        activeScopeLocked = { runtime.hubCoroutineScope },
+        activeLiveConnectionLocked = { runtime.activeLiveConnection },
+        activeDemoHubLocked = { runtime.activeDemoHub },
+        onRefreshSessionsAndItems = { key, expectedGen ->
+            connectionCoordinator.requestLiveSnapshotRefresh(expectedGen) {}
+            retrySessionItems(key, expectedHubGen = expectedGen)
+        },
+        onOpenForkedSession = { forkedKey, expectedGen ->
+            openAgentInSubwindow(forkedKey, SubwindowTab.Chat, expectedHubGen = expectedGen)
+        },
+        demoSessionOverrides = runtime.demoSessionOverrides,
+        demoSyntheticItems = runtime.demoSyntheticItems,
+        demoBranchTitleFormatter = { title ->
+            runtime.appContext?.let { appCtx ->
+                SpatialLocale.wrapContext(appCtx, _state.value.selectedLanguageTag)
+                    .getString(persona.spacepro.R.string.spacepro_transcript_branch_title_fmt, title)
+            } ?: "$title (branch)"
+        },
+    )
+
+    private val assistantThreadsCoordinator = SpatialAssistantThreadsCoordinator(
+        hubStorageLock = runtime.hubStorageLock,
+        state = _state,
+        defaultScope = scope,
+        currentGenLocked = { runtime.lifecycleGen },
+        activeScopeLocked = { runtime.hubCoroutineScope },
+        activeLiveConnectionLocked = { runtime.activeLiveConnection },
+        activeTokenLocked = { runtime.activeToken },
+        activeHubUrlLocked = { runtime.activeHubUrl },
+        activeDemoHubLocked = { runtime.activeDemoHub },
+        demoSessionOverrides = runtime.demoSessionOverrides,
+        demoSyntheticItems = runtime.demoSyntheticItems,
+        onRefreshLiveSnapshot = { expectedGen ->
+            connectionCoordinator.requestLiveSnapshotRefresh(expectedGen) {}
+        },
+        demoNewMainTitleProvider = {
+            runtime.appContext?.let { appCtx ->
+                SpatialLocale.wrapContext(appCtx, _state.value.selectedLanguageTag)
+                    .getString(persona.spacepro.R.string.spacepro_assistant_threads_demo_new_main_title)
+            } ?: "New main chat"
+        },
+    )
+
+    private val assistantMemoryCoordinator = SpatialAssistantMemoryCoordinator(
+        hubStorageLock = runtime.hubStorageLock,
+        state = _state,
+        defaultScope = scope,
+        currentGenLocked = { runtime.lifecycleGen },
+        activeScopeLocked = { runtime.hubCoroutineScope },
+        activeLiveConnectionLocked = { runtime.activeLiveConnection },
+        activeTokenLocked = { runtime.activeToken },
+        activeHubUrlLocked = { runtime.activeHubUrl },
+        activeDemoHubLocked = { runtime.activeDemoHub },
+    )
+
+    private val assistantRoutinesCoordinator = SpatialAssistantRoutinesCoordinator(
+        hubStorageLock = runtime.hubStorageLock,
+        state = _state,
+        defaultScope = scope,
+        currentGenLocked = { runtime.lifecycleGen },
+        activeScopeLocked = { runtime.hubCoroutineScope },
+        activeLiveConnectionLocked = { runtime.activeLiveConnection },
+        activeTokenLocked = { runtime.activeToken },
+        activeHubUrlLocked = { runtime.activeHubUrl },
+        activeDemoHubLocked = { runtime.activeDemoHub },
+        onOpenRunSession = { key, gen -> openAssistantThread(key, expectedHubGen = gen) },
+    )
+
+    private val assistantModelsCoordinator = SpatialAssistantModelsCoordinator(
+        hubStorageLock = runtime.hubStorageLock,
+        state = _state,
+        defaultScope = scope,
+        currentGenLocked = { runtime.lifecycleGen },
+        activeScopeLocked = { runtime.hubCoroutineScope },
+        activeLiveConnectionLocked = { runtime.activeLiveConnection },
+        activeTokenLocked = { runtime.activeToken },
+        activeHubUrlLocked = { runtime.activeHubUrl },
+        activeDemoHubLocked = { runtime.activeDemoHub },
+    )
+
     private val savedPromptsCoordinator = SpatialSavedPromptsCoordinator(
         hubStorageLock = runtime.hubStorageLock,
         state = _state,
@@ -792,6 +877,11 @@ class SpatialAppController(
         todosCoordinator = todosCoordinator,
         inboxCoordinator = inboxCoordinator,
         sessionGitWriteCoordinator = sessionGitWriteCoordinator,
+        transcriptMutationsCoordinator = transcriptMutationsCoordinator,
+        assistantThreadsCoordinator = assistantThreadsCoordinator,
+        assistantMemoryCoordinator = assistantMemoryCoordinator,
+        assistantRoutinesCoordinator = assistantRoutinesCoordinator,
+        assistantModelsCoordinator = assistantModelsCoordinator,
         savedPromptsCoordinator = savedPromptsCoordinator,
         starredMessagesCoordinator = starredMessagesCoordinator,
         agentLifecycleCoordinator = agentLifecycleCoordinator,
@@ -905,6 +995,9 @@ class SpatialAppController(
         if (destination != null && !forceWeb && destination in NativeSpatialWorkbenchDestinations) {
             if (destination == HubWebDestination.Knowledge) {
                 knowledgeCoordinator.refreshKnowledge()
+                if (_state.value.assistantMemory.activeSection != SpatialKnowledgeSection.KnowledgeBase) {
+                    assistantMemoryCoordinator.refresh(expectedHubGen = capturedHubGen)
+                }
             } else {
                 refreshHubParity()
                 if (destination == HubWebDestination.Extensions) {
@@ -1373,7 +1466,107 @@ class SpatialAppController(
 
     internal var chatActionsOverrideForTest: persona.core.contracts.api.ChatActions?
         get() = agentModesCoordinator.chatActionsOverride
-        set(value) { agentModesCoordinator.chatActionsOverride = value }
+        set(value) {
+            agentModesCoordinator.chatActionsOverride = value
+            transcriptMutationsCoordinator.chatActionsOverride = value
+        }
+
+    // ---- Wave 39: Native Transcript Mutations, Queue & Undelivered Recovery ----
+
+    fun removeQueuedMessage(sessionKey: SessionKey, removeIndex: Int, expectedHubGen: Long? = null) =
+        transcriptMutationsCoordinator.removeQueuedMessage(sessionKey, removeIndex, expectedHubGen)
+
+    fun sendQueuedNow(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        transcriptMutationsCoordinator.sendQueuedNow(sessionKey, expectedHubGen)
+
+    fun retryUndeliveredMessage(sessionKey: SessionKey, messageId: String, expectedHubGen: Long? = null) =
+        transcriptMutationsCoordinator.retryUndelivered(sessionKey, messageId, expectedHubGen)
+
+    fun deleteUndeliveredMessage(sessionKey: SessionKey, messageId: String, expectedHubGen: Long? = null) =
+        transcriptMutationsCoordinator.deleteUndelivered(sessionKey, messageId, expectedHubGen)
+
+    fun stopBackgroundAndSendUndelivered(sessionKey: SessionKey, messageId: String, expectedHubGen: Long? = null) =
+        transcriptMutationsCoordinator.stopBackgroundAndSendUndelivered(sessionKey, messageId, expectedHubGen)
+
+    fun forkSessionAtItem(sessionKey: SessionKey, itemId: String, expectedHubGen: Long? = null) =
+        transcriptMutationsCoordinator.forkAtItem(sessionKey, itemId, expectedHubGen)
+
+    fun rewindSessionToMessage(
+        sessionKey: SessionKey,
+        row: TranscriptRow.MessageRow,
+        restore: persona.core.contracts.api.RewindRestore,
+        expectedHubGen: Long? = null,
+    ) = transcriptMutationsCoordinator.rewindToMessage(sessionKey, row, restore, expectedHubGen)
+
+    fun editSessionMessageInPlace(
+        sessionKey: SessionKey,
+        row: TranscriptRow.MessageRow,
+        newText: String,
+        expectedHubGen: Long? = null,
+    ) = transcriptMutationsCoordinator.editMessageInPlace(sessionKey, row, newText, expectedHubGen)
+
+    fun retryPendingEditedMessageSend(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        transcriptMutationsCoordinator.retryPendingEditedSend(sessionKey, expectedHubGen)
+
+    fun dismissTranscriptMutationFeedback(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        transcriptMutationsCoordinator.dismissFeedback(sessionKey, expectedHubGen)
+
+    /** Optional test seam for raw `/api/v1/sessions/{m}/{s}/items` JSON inspection during Markdown export. */
+    @Volatile
+    internal var rawItemsJsonFetcherOverrideForTest: (suspend (SessionKey, Int, Int) -> String?)? = null
+
+    /**
+     * Resolves Codex `visualization` `{title, path}` metadata for transcript export when any loaded item has
+     * `kind == "unknown"` or `"visualization"` (compensating for `ItemSerializer` dropping unknown fields without
+     * modifying `android/core`). Makes zero network requests on ordinary conversations without unknown items.
+     */
+    suspend fun loadExportVisualizationMeta(
+        sessionKey: SessionKey,
+        items: List<Item>,
+        expectedHubGen: Long? = null,
+    ): Map<String, SpatialExportVisualizationMeta> {
+        val candidates = items.filter { it.kind == "unknown" || it.kind == "visualization" }
+        if (candidates.isEmpty()) return emptyMap()
+        val minSeq = candidates.minOf { it.seq }
+        val maxSeq = candidates.maxOf { it.seq }
+        val overrideFetcher = rawItemsJsonFetcherOverrideForTest
+        val liveConn = synchronized(runtime.hubStorageLock) {
+            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return emptyMap()
+            runtime.activeLiveConnection
+        }
+        val rawJson = try {
+            if (overrideFetcher != null) {
+                overrideFetcher(sessionKey, minSeq, maxSeq)
+            } else if (liveConn != null) {
+                val url = okhttp3.HttpUrl.Builder()
+                    .scheme("https")
+                    .host("example.com")
+                    .addPathSegments("api/v1/sessions")
+                    .addPathSegment(sessionKey.machineId)
+                    .addPathSegment(sessionKey.sessionId)
+                    .addPathSegment("items")
+                    .addQueryParameter("from_seq", minSeq.toString())
+                    .addQueryParameter("through_seq", maxSeq.toString())
+                    .addQueryParameter("lazy_images", "1")
+                    .addQueryParameter("fold_work", "1")
+                    .build()
+                val reqPath = url.encodedPath + "?" + url.encodedQuery
+                liveConn.request(reqPath, "GET", null).use { resp ->
+                    if (resp.isSuccessful) resp.body?.string() else null
+                }
+            } else {
+                null
+            }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        } ?: return emptyMap()
+        return SpatialTranscriptActionsModel.extractVisualizationMetaFromItemsJson(rawJson)
+    }
+
+    fun dismissPendingEditedMessageSend(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        transcriptMutationsCoordinator.dismissPendingEditedSend(sessionKey, expectedHubGen)
 
     internal var creationServiceOverrideForTest: persona.core.contracts.api.AgentCreationService?
         get() = agentModesCoordinator.creationServiceOverride
@@ -1569,6 +1762,276 @@ class SpatialAppController(
         done: persona.core.contracts.api.DoneNotification? = null,
         expectedHubGen: Long? = null,
     ) = serverSettingsCoordinator.updateNotificationPrefs(input, done, expectedHubGen)
+
+    // ---- Wave 40: Native Assistant Thread & Group Management ----
+
+    internal var assistantManagementOverrideForTest: persona.core.contracts.api.AssistantManagement?
+        get() = assistantThreadsCoordinator.assistantManagementOverride
+        set(value) {
+            assistantThreadsCoordinator.assistantManagementOverride = value
+            assistantMemoryCoordinator.assistantManagementOverride = value
+            assistantRoutinesCoordinator.assistantManagementOverride = value
+            assistantModelsCoordinator.assistantManagementOverride = value
+        }
+
+    fun refreshAssistantThreads(includeArchived: Boolean = true, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.refresh(includeArchived = includeArchived, expectedHubGen = expectedHubGen)
+
+    fun openAssistantThread(sessionKey: SessionKey, expectedHubGen: Long? = null) {
+        synchronized(runtime.hubStorageLock) {
+            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return
+        }
+        selectPrimaryDestination(PrimaryDestination.Assistant, expectedHubGen = expectedHubGen)
+        selectAssistantSession(sessionKey, expectedHubGen = expectedHubGen)
+    }
+
+    fun renameAssistantThread(sessionKey: SessionKey, newTitle: String, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.renameThread(sessionKey, newTitle, expectedHubGen)
+
+    fun togglePinAssistantThread(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.togglePinThread(sessionKey, expectedHubGen)
+
+    fun archiveAssistantThread(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.archiveThread(sessionKey, expectedHubGen)
+
+    fun unarchiveAssistantThread(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.unarchiveThread(sessionKey, expectedHubGen)
+
+    fun compactAssistantThread(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.compactThread(sessionKey, expectedHubGen)
+
+    fun deleteAssistantThread(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.deleteThread(sessionKey, expectedHubGen)
+
+    fun startNewMainAssistantThread(carrySummary: Boolean, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.startNewMainThread(carrySummary, expectedHubGen)
+
+    fun clearMainAssistantThread(expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.clearMainThread(expectedHubGen)
+
+    fun setAssistantThreadGroup(sessionKey: SessionKey, groupTag: String, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.setThreadGroup(sessionKey, groupTag, expectedHubGen)
+
+    fun createAssistantGroup(name: String, color: String? = null, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.createGroup(name, color, expectedHubGen)
+
+    fun renameAssistantGroup(fromTag: String, toName: String, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.renameGroup(fromTag, toName, expectedHubGen)
+
+    fun reorderAssistantGroup(tag: String, delta: Int, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.reorderGroup(tag, delta, expectedHubGen)
+
+    fun recolorAssistantGroup(tag: String, color: String, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.recolorGroup(tag, color, expectedHubGen)
+
+    fun deleteAssistantGroup(tag: String, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.deleteGroup(tag, expectedHubGen)
+
+    fun dismissAssistantThreadsFeedback(expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.dismissFeedback(expectedHubGen)
+
+    // ---- Wave 41: Native Assistant Memory, Notes, Places & SPACE.md Workbench ----
+
+    fun selectAssistantMemorySection(section: SpatialKnowledgeSection, expectedHubGen: Long? = null) =
+        assistantMemoryCoordinator.selectSection(section, expectedHubGen)
+
+    fun refreshAssistantMemory(expectedHubGen: Long? = null) =
+        assistantMemoryCoordinator.refresh(expectedHubGen)
+
+    fun dismissAssistantMemoryFeedback(expectedHubGen: Long? = null) =
+        assistantMemoryCoordinator.dismissFeedback(expectedHubGen)
+
+    fun saveAssistantNotes(text: String, expectedHubGen: Long? = null) =
+        assistantMemoryCoordinator.saveNotes(text, expectedHubGen)
+
+    fun saveAssistantMemoryFile(
+        name: String,
+        content: String,
+        isUpdate: Boolean = false,
+        expectedHubGen: Long? = null,
+    ) = assistantMemoryCoordinator.saveMemoryFile(name, content, isUpdate = isUpdate, expectedHubGen = expectedHubGen)
+
+    fun editAssistantMemoryCard(
+        name: String,
+        revision: String,
+        title: String?,
+        category: String?,
+        body: String?,
+        expectedHubGen: Long? = null,
+    ) = assistantMemoryCoordinator.editMemoryCard(name, revision, title, category, body, expectedHubGen)
+
+    fun deleteAssistantMemoryFile(name: String, expectedHubGen: Long? = null) =
+        assistantMemoryCoordinator.deleteMemoryFile(name, expectedHubGen)
+
+    fun undoAssistantMemoryDream(runId: String, expectedHubGen: Long? = null) =
+        assistantMemoryCoordinator.undoMemoryDream(runId, expectedHubGen)
+
+    fun saveAssistantPlace(
+        id: String,
+        name: String,
+        address: String,
+        latitudeText: String,
+        longitudeText: String,
+        radiusMeters: Int,
+        expectedHubGen: Long? = null,
+    ) = assistantMemoryCoordinator.savePlace(id, name, address, latitudeText, longitudeText, radiusMeters, expectedHubGen)
+
+    fun deleteAssistantPlace(id: String, expectedHubGen: Long? = null) =
+        assistantMemoryCoordinator.deletePlace(id, expectedHubGen)
+
+    fun selectAssistantTrack(slug: String, expectedHubGen: Long? = null) =
+        assistantMemoryCoordinator.selectTrack(slug, expectedHubGen)
+
+    fun reloadAssistantSpaceMd(slug: String, expectedHubGen: Long? = null) =
+        assistantMemoryCoordinator.reloadSpaceMd(slug, expectedHubGen)
+
+    fun createAssistantTrack(
+        title: String,
+        rawSlug: String,
+        kind: String,
+        description: String = "",
+        defaultCategories: List<String> = emptyList(),
+        expectedHubGen: Long? = null,
+    ) = assistantMemoryCoordinator.createTrack(
+        title = title,
+        rawSlug = rawSlug,
+        kind = kind,
+        description = description,
+        defaultCategories = defaultCategories,
+        expectedHubGen = expectedHubGen,
+    )
+
+    fun updateAssistantTrack(
+        slug: String,
+        revision: Long,
+        title: String,
+        description: String,
+        defaultCategories: List<String>,
+        expectedHubGen: Long? = null,
+    ) = assistantMemoryCoordinator.updateTrack(slug, revision, title, description, defaultCategories, expectedHubGen)
+
+    fun toggleArchiveAssistantTrack(
+        slug: String,
+        revision: Long,
+        archived: Boolean,
+        expectedHubGen: Long? = null,
+    ) = assistantMemoryCoordinator.toggleArchiveTrack(slug, revision, archived, expectedHubGen)
+
+    fun saveAssistantSpaceMd(
+        slug: String,
+        baseDigest: String,
+        originalContent: String,
+        humanEdits: Map<Int, String>,
+        expectedHubGen: Long? = null,
+    ) = assistantMemoryCoordinator.saveSpaceMd(slug, baseDigest, originalContent, humanEdits, expectedHubGen)
+
+    // ---- Wave 42: Native Assistant Routines, Schedules, Cron Preview & External Watches ----
+
+    fun refreshAssistantRoutines(expectedHubGen: Long? = null) =
+        assistantRoutinesCoordinator.refresh(expectedHubGen)
+
+    fun selectAssistantRoutineTagFilter(tag: String?, expectedHubGen: Long? = null) =
+        assistantRoutinesCoordinator.selectTagFilter(tag, expectedHubGen)
+
+    fun dismissAssistantRoutinesFeedback(expectedHubGen: Long? = null) =
+        assistantRoutinesCoordinator.dismissFeedback(expectedHubGen)
+
+    fun previewAssistantRoutineCron(expression: String, expectedHubGen: Long? = null) =
+        assistantRoutinesCoordinator.previewCron(expression, expectedHubGen)
+
+    fun clearAssistantRoutineCronPreview(expectedHubGen: Long? = null) =
+        assistantRoutinesCoordinator.clearCronPreview(expectedHubGen)
+
+    fun saveAssistantRoutine(
+        existingTaskId: String?,
+        draft: SpatialRoutineDraft,
+        expectedHubGen: Long? = null,
+    ) = assistantRoutinesCoordinator.saveRoutine(existingTaskId, draft, expectedHubGen)
+
+    fun toggleAssistantRoutineEnabled(taskId: String, enabled: Boolean, expectedHubGen: Long? = null) =
+        assistantRoutinesCoordinator.toggleTaskEnabled(taskId, enabled, expectedHubGen)
+
+    fun deleteAssistantRoutine(taskId: String, expectedHubGen: Long? = null) =
+        assistantRoutinesCoordinator.deleteTask(taskId, expectedHubGen)
+
+    fun runAssistantRoutineNow(taskId: String, expectedHubGen: Long? = null) =
+        assistantRoutinesCoordinator.runTaskNow(taskId, expectedHubGen)
+
+    fun armFreshAssistantRoutineNextRun(taskId: String, expectedHubGen: Long? = null) =
+        assistantRoutinesCoordinator.armFreshNextRun(taskId, expectedHubGen)
+
+    fun skipNextAssistantRoutineRun(taskId: String, at: String, expectedHubGen: Long? = null) =
+        assistantRoutinesCoordinator.skipNextRun(taskId, at, expectedHubGen)
+
+    fun clearSkipNextAssistantRoutineRun(
+        taskId: String,
+        at: String,
+        token: String,
+        expectedHubGen: Long? = null,
+    ) = assistantRoutinesCoordinator.clearSkipNextRun(taskId, at, token, expectedHubGen)
+
+    fun revokeAssistantRoutineStartGrant(
+        taskId: String,
+        kind: String? = null,
+        expectedHubGen: Long? = null,
+    ) = assistantRoutinesCoordinator.revokeTaskStartGrant(taskId, kind, expectedHubGen)
+
+    fun pauseAssistantWatch(watchId: String, expectedHubGen: Long? = null) =
+        assistantRoutinesCoordinator.pauseWatch(watchId, expectedHubGen)
+
+    fun resumeAssistantWatch(watchId: String, expectedHubGen: Long? = null) =
+        assistantRoutinesCoordinator.resumeWatch(watchId, expectedHubGen)
+
+    fun deleteAssistantWatch(watchId: String, expectedHubGen: Long? = null) =
+        assistantRoutinesCoordinator.deleteWatch(watchId, expectedHubGen)
+
+    // ---- Wave 43: Native Assistant Model Picker, Collaboration Model Roles & Readiness Probe ----
+
+    fun refreshAssistantModels(expectedHubGen: Long? = null, refreshLaunchers: Boolean = false) =
+        assistantModelsCoordinator.refresh(expectedHubGen = expectedHubGen, refreshLaunchers = refreshLaunchers)
+
+    fun selectAssistantLauncher(launcherName: String, refresh: Boolean = false, expectedHubGen: Long? = null) =
+        assistantModelsCoordinator.selectLauncher(launcherName = launcherName, refresh = refresh, expectedHubGen = expectedHubGen)
+
+    fun applyAssistantModelPick(
+        launcher: String,
+        model: String?,
+        effort: String?,
+        expectedHubGen: Long? = null,
+    ) = assistantModelsCoordinator.applyModelPick(launcher, model, effort, expectedHubGen)
+
+    fun confirmPendingAssistantSwitch(expectedHubGen: Long? = null) =
+        assistantModelsCoordinator.confirmPendingSwitch(expectedHubGen)
+
+    fun cancelPendingAssistantSwitch(expectedHubGen: Long? = null) =
+        assistantModelsCoordinator.cancelPendingSwitch(expectedHubGen)
+
+    fun toggleAssistantModelPickPinned(pinned: Boolean, expectedHubGen: Long? = null) =
+        assistantModelsCoordinator.toggleModelPickPinned(pinned, expectedHubGen)
+
+    fun clearAssistantModelPick(expectedHubGen: Long? = null) =
+        assistantModelsCoordinator.clearModelPick(expectedHubGen)
+
+    fun restoreLastGoodAssistantModel(expectedHubGen: Long? = null) =
+        assistantModelsCoordinator.restoreLastGoodModel(expectedHubGen)
+
+    fun saveAssistantModelRole(
+        existingId: String?,
+        draft: SpatialModelRoleDraft,
+        expectedHubGen: Long? = null,
+    ) = assistantModelsCoordinator.saveModelRole(existingId, draft, expectedHubGen)
+
+    fun deleteAssistantModelRole(roleId: String, expectedHubGen: Long? = null) =
+        assistantModelsCoordinator.deleteModelRole(roleId, expectedHubGen)
+
+    fun probeAssistantReadiness(expectedHubGen: Long? = null) =
+        assistantModelsCoordinator.probeReadiness(expectedHubGen)
+
+    fun setAssistantReadinessDismissed(dismissed: Boolean, expectedHubGen: Long? = null) =
+        assistantModelsCoordinator.setReadinessDismissed(dismissed, expectedHubGen)
+
+    fun dismissAssistantModelsFeedback(expectedHubGen: Long? = null) =
+        assistantModelsCoordinator.dismissFeedback(expectedHubGen)
 
     fun openQuickSwitcher() {
         var opened = false
@@ -1789,6 +2252,12 @@ class SpatialAppController(
     fun selectAssistantSession(sessionKey: SessionKey, expectedHubGen: Long? = null) {
         if (_state.value.settingsOpen) serverSettingsCoordinator.stopActiveUpdateCheck(expectedHubGen = expectedHubGen)
         sessionStreamCoordinator.selectAssistantSession(sessionKey, expectedHubGen)
+        val snap = _state.value
+        if (snap.activeWebDestination == HubWebDestination.Knowledge &&
+            snap.assistantMemory.activeSection != SpatialKnowledgeSection.KnowledgeBase
+        ) {
+            assistantMemoryCoordinator.refresh(expectedHubGen = expectedHubGen)
+        }
     }
     fun openAssistantSearchResult(
         sessionKey: SessionKey,
@@ -1901,8 +2370,8 @@ class SpatialAppController(
         synchronized(runtime.hubStorageLock) {
             if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return false
             if (_state.value.activeDictationSessionKey == sessionKey) return false
-            val session = _state.value.sessions.firstOrNull { it.key == sessionKey }
-            if (session != null && !session.canSend) return false
+            val session = _state.value.sessions.firstOrNull { it.key == sessionKey } ?: return false
+            if (!session.canSend) return false
             val existing = _state.value.drafts[sessionKey].orEmpty()
             val composed = SpatialTranscriptActionsModel.composeQuotedDraftText(quote, existing)
             if (composed == existing) return composed.isNotBlank()

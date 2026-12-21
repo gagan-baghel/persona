@@ -207,6 +207,36 @@ describe("measuring the composer", () => {
     expect(collapses()).toBe(1);
     expect(box().style.height).toBe(`${3 * 24}px`);
   });
+
+  it("lays the page out twice when it measures (another chat): every read before its first write, no scroll offset written at the top (#36378)", () => {
+    phone = false;
+    act(() => root.render(<Composer draftKey="r1" placeholder="" onSend={async () => true} />));
+    type("a\nb");
+    // reads and writes of this box and its holder only, in order; a read right after a write lays the page out
+    const ops: string[] = [];
+    const el = box();
+    const holder = el.parentElement!;
+    const keep = (target: object, name: string, wrap: (d: PropertyDescriptor) => PropertyDescriptor) => {
+      let proto = target;
+      let d: PropertyDescriptor | undefined;
+      while (proto && !(d = Object.getOwnPropertyDescriptor(proto, name))) proto = Object.getPrototypeOf(proto);
+      Object.defineProperty(target, name, { configurable: true, ...wrap(d!) });
+    };
+    keep(el, "scrollHeight", (d) => ({ get() { ops.push("read"); return d.get!.call(el); } }));
+    keep(el, "scrollTop", (d) => ({ get() { ops.push("read"); return d.get!.call(el); }, set(v: number) { ops.push("scroll"); d.set!.call(el, v); } }));
+    for (const [style, name] of [[el.style, "height"], [holder.style, "minHeight"]] as const) {
+      keep(style, name, (d) => ({ get() { return d.get!.call(style); }, set(v: string) { ops.push("write"); d.set!.call(style, v); } }));
+    }
+    const rect = holder.getBoundingClientRect.bind(holder);
+    holder.getBoundingClientRect = () => (ops.push("read"), rect());
+    const computed = window.getComputedStyle.bind(window);
+    vi.spyOn(window, "getComputedStyle").mockImplementation((e, p) => (e === el && ops.push("read"), computed(e, p)));
+    act(() => root.render(<Composer draftKey="r2" placeholder="" onSend={async () => true} />));
+    const layouts = ops.filter((op, i) => op === "scroll" || (op === "read" && ops[i - 1] !== "read")).length;
+    expect(ops.length).toBeGreaterThan(0);
+    expect(layouts).toBe(2);
+    expect(box().style.height).toBe("24px");
+  });
 });
 
 describe("the expanded composer keyboard", () => {

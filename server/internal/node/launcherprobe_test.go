@@ -1,3 +1,5 @@
+//go:build !node_shard || node_launcher
+
 package node
 
 import (
@@ -361,25 +363,6 @@ func TestWithSettingsEnvNotesAPIKeyHelper(t *testing.T) {
 	if p := withSettingsEnv(Probe{Agent: "claude", Args: []string{"--settings", "~/helper-only.json"}, Env: map[string]string{}}, home); p.keyHelper != "print-key" {
 		t.Fatalf("helper-only settings: %q", p.keyHelper)
 	}
-}
-
-// inLoginShell runs script the way loginShell does (`<shell> -ic`), with defs as the shell's rc file and nothing else
-// from this machine: zsh reads $ZDOTDIR/.zshrc, bash ~/.bashrc.
-func inLoginShell(t *testing.T, shell, defs, script string) string {
-	t.Helper()
-	path, err := exec.LookPath(shell)
-	if err != nil {
-		t.Skip("no " + shell)
-	}
-	dir := t.TempDir()
-	rc := map[string]string{"zsh": ".zshrc", "bash": ".bashrc"}[shell]
-	if err := os.WriteFile(filepath.Join(dir, rc), []byte(defs), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(context.Background(), path, "-ic", script)
-	cmd.Env = []string{"HOME=" + dir, "ZDOTDIR=" + dir, "PATH=/usr/bin:/bin", "USER=tester", "TERM=dumb"}
-	out, _ := cmd.Output()
-	return string(out)
 }
 
 // Machines without zsh run the probe in bash (loginShellProgram), Windows in Git Bash: the harness has to parse there

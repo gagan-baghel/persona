@@ -268,6 +268,8 @@ func (h *Manager) registerRoutes(api *http.ServeMux) {
 		}
 	}
 	api.HandleFunc("GET /api/v1/machines/{mid}/desktop", withMachine(h.getDesktop)) // a Linux desktop's VNC (desktop.go)
+	api.HandleFunc("GET /api/v1/machines/{mid}/desktop/helper", withMachine(h.getDesktopHelper))
+	api.HandleFunc("POST /api/v1/machines/{mid}/desktop/helper", withMachine(h.postDesktopHelper))
 	api.HandleFunc("GET /api/v1/machines/{mid}/computer", withMachine(h.getComputer))
 	api.HandleFunc("PUT /api/v1/machines/{mid}/computer", withMachine(h.putComputer))
 	api.HandleFunc("POST /api/v1/machines/{mid}/computer/{action}", withMachine(h.postComputerJob))

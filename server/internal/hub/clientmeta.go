@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -172,6 +173,15 @@ func (h *Hub) onClientHello(c *client, data []byte) {
 		}
 		h.clientOS[c.device] = osName
 		h.mu.Unlock()
+	}
+	// The initial snapshot can precede client_hello. Refresh only affected
+	// lists on a locale change, after releasing the client and hub locks.
+	if lang := c.lang(); lang != wasLang && !c.listMode && (c.role == roleFull || c.role == roleReadOnly) {
+		for _, m := range h.machinesNow() {
+			if sessioncache.AttentionChanged(m.keptSessions(), wasLang, lang) {
+				h.snapshotSessions(c, m)
+			}
+		}
 	}
 	if c.role != roleReadOnly {
 		// Last, after the cards it can now answer: the notify events kept while it had no ws_notify socket (notifyring.go).

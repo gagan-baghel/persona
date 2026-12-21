@@ -249,6 +249,33 @@ describe("inline comment floating bar and compact composer chip (#11585)", () =>
     expect(translationPreview()).toBeNull();
   });
 
+  it("opens with an empty note that fits without sizing its box or measuring the bar twice (#36422)", () => {
+    // a box with no height set shows one 24px line; a set height reads back as given
+    Object.defineProperty(HTMLTextAreaElement.prototype, "scrollHeight", { configurable: true, get(this: HTMLTextAreaElement) { return this.value.split("\n").length * 24; } });
+    Object.defineProperty(HTMLTextAreaElement.prototype, "clientHeight", { configurable: true, get(this: HTMLTextAreaElement) { return parseFloat(this.style.height) || 24; } });
+    let barReads = 0;
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute("data-comment-bar")) barReads++;
+      return 320;
+    });
+    try {
+      act(() => root.render(<CommentBar anchor={{ x: 400, top: 390, bottom: 410 }} onSave={() => {}} onCancel={() => {}} />));
+      const input = document.querySelector<HTMLTextAreaElement>("[data-comment-bar] textarea")!;
+      expect(input.style.height).toBe("");
+      expect(barReads).toBe(1);
+      // the note turning non-empty places the bar again (its quick actions go); a new line sizes the box and places it
+      act(() => setInputValue(input, "a"));
+      expect(input.style.height).toBe("");
+      expect(barReads).toBe(2);
+      act(() => setInputValue(input, "a\nb"));
+      expect(input.style.height).toBe(`${2 * 24}px`);
+      expect(barReads).toBe(3);
+    } finally {
+      delete (HTMLTextAreaElement.prototype as { scrollHeight?: number }).scrollHeight;
+      delete (HTMLTextAreaElement.prototype as { clientHeight?: number }).clientHeight;
+    }
+  });
+
   it("measures the note box and the bar only when typing can change their size", () => {
     // jsdom lays nothing out: a line per "\n", 24px each, and the box reads back the height it was given
     Object.defineProperty(HTMLTextAreaElement.prototype, "scrollHeight", { configurable: true, get(this: HTMLTextAreaElement) { return this.value.split("\n").length * 24; } });

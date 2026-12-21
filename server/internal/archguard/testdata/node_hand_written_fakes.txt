@@ -45,7 +45,7 @@ claudetmux_attention_test.go 1
 clicall_test.go 2
 clipboard_test.go 4
 codex_bundled_test.go 1
-codex_catalog_test.go 6
+codex_catalog_test.go 2
 codex_desktop_effort_test.go 1
 codex_project_root_test.go 1
 codex_session_start_speed_test.go 1

@@ -202,10 +202,6 @@ func (n *Node) claudeModelAliasSettings(ctx context.Context, launcher, cwd, sett
 	return path, selected, err
 }
 
-func claudeLauncherDefaultModel(model string, env []string) string {
-	return claudeLauncherDefaultModelFor(model, env, false)
-}
-
 func claudeLauncherDefaultModelFor(model string, env []string, disableSuffix bool) string {
 	get := func(key string) string { return envValue(env, key) }
 	return resolveTierFor(cmp.Or(model, get("ANTHROPIC_MODEL")), get, disableSuffix)

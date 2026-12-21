@@ -32,6 +32,11 @@ func restartingError(err error) bool {
 	return errors.As(err, &coded) && coded.Code == nodeproto.CodeRestarting
 }
 
+func staleManagerEpochError(err error) bool {
+	var coded *rpc.Error
+	return errors.As(err, &coded) && coded.Code == nodeproto.CodeStaleManagerEpoch
+}
+
 func handshakeInterrupted(err error) bool {
 	return restartingError(err) || errors.Is(err, rpc.ErrClosed) || errors.Is(err, io.EOF)
 }
@@ -135,6 +140,12 @@ func (m *Machine) callWithSnapshot(ctx context.Context, method string, params an
 		}
 		tries++
 		err := m.callOnce(ctx, method, params, out, snapshot)
+		if staleManagerEpochError(err) {
+			if m.d.opts.OnStaleManagerEpoch != nil {
+				m.d.opts.OnStaleManagerEpoch()
+			}
+			return err
+		}
 		m.mu.Lock()
 		updateHandoff := m.updateHandoff
 		m.mu.Unlock()

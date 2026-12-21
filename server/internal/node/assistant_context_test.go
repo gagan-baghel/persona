@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -23,10 +25,6 @@ const snapA = `**这是主对话**：示例用户平时都在这里找你，接�
   - 需要你：修登录（server，session_id=aaaaaaaa）
 - 飞书日历今天接下来：16:00–17:00 评审
 - 已安排的跟进：没有`
-
-type stdinBuf struct{ bytes.Buffer }
-
-func (*stdinBuf) Close() error { return nil }
 
 // A long conversation about to be let go is compacted first; a compaction makes the next message carry the whole
 // snapshot again.

@@ -88,6 +88,7 @@ data class KnowledgeWorkbenchCallbacks(
     val onDeleteLesson: (String, String) -> Unit = { _, _ -> },
     val onSetTopicsCuration: (Boolean) -> Unit = {},
     val onOpenAgentSession: (SessionKey) -> Unit = {},
+    val assistantMemory: AssistantMemoryActions = AssistantMemoryActions(),
 )
 
 @Composable

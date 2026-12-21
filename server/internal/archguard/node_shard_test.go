@@ -1,6 +1,7 @@
 package archguard
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -13,10 +14,10 @@ import (
 	"testing"
 )
 
-// The node root package's cursoracp, t3codebridge (W10-1e0 pilot), agy, claude, larkgate, host (W10-1e1) and
-// runtime, extgate (W10-1e2) test clusters carry opt-in shard tags while the package is being split (Refs #33387),
-// mirroring the assistant shards (#22546, #22704) and docs/operations/testing.md "Shard tags for the node root
-// package's tests": a test file of one cluster starts with
+// The node root package's cursoracp, t3codebridge (W10-1e0 pilot), agy, claude, larkgate, host (W10-1e1),
+// runtime, extgate (W10-1e2) and assistant (W10-1e3) test clusters carry opt-in shard tags while the package is
+// being split (Refs #33387), mirroring the assistant shards (#22546, #22704) and docs/operations/testing.md
+// "Shard tags for the node root package's tests": a test file of one cluster starts with
 // `//go:build !node_shard || node_<cluster>`, so a default build compiles every file and
 // `-tags node_shard,node_<cluster>` compiles the untagged files and that cluster's tests only. Helpers that tests
 // outside a cluster also use live in testkit_node_shard_test.go, which every shard compiles: it carries no shard tag
@@ -25,12 +26,18 @@ var nodeShardClusters = []string{
 	"cursoracp", "t3codebridge", // W10-1e0 pilot
 	"agy", "claude", "larkgate", "host", // W10-1e1 re-integrated C-class clusters
 	"runtime", "extgate", // W10-1e2 re-integrated C-class clusters
+	"assistant",           // W10-1e3 assistant*/guest* cluster
+	"session", "launcher", // W10-1e4 session*/sessions*/task*/inbox* and launcher*/launchers*/usagewindows*/engine* clusters
 }
 
 var (
 	nodeShardTagRE      = regexp.MustCompile(`\bnode_[A-Za-z0-9_]+\b`)
 	nodeShardClauseRE   = regexp.MustCompile(`^!node_shard \|\| node_([a-z0-9_]+)$`)
 	nodeShardCombinedRE = regexp.MustCompile(`^.+ && \(!node_shard \|\| node_([a-z0-9_]+)\)$`)
+	// nodeTestRunRE captures the re-exec child entry named by a `-test.run=` literal, the dynamic reference the
+	// symbol-level node-shard-refs guard cannot see. It intentionally covers only the real `^TestName` / `TestName`
+	// shape; quoted-shell and alternation spellings are not used for shard-hidden entries.
+	nodeTestRunRE = regexp.MustCompile(`-test\.run=\^?(Test[A-Za-z0-9_]+)`)
 )
 
 func TestNodeShardTags(t *testing.T) {
@@ -173,6 +180,61 @@ func nodeShardProblems(files map[string]string) []string {
 				"branch there; move the method to testkit_node_shard_test.go")
 		}
 	}
+	// A re-exec harness launches the current test binary with `-test.run=^TestFoo$` so TestFoo runs as a fake child
+	// process. That name is a string literal, invisible to the symbol-reference guard. The child entry must be linked
+	// into every shard binary that can launch it: an untagged caller is compiled into every shard, and a caller in
+	// another cluster only has that cluster's files plus the universal ones. If TestFoo is declared in a shard-tagged
+	// file the caller's binary omits it, so the re-exec parent fails or times out (the #36390 P2). The fix is to make
+	// the entry's file universal or move the entry to an untagged file; platform constraints are orthogonal and kept.
+	testDeclCluster := map[string]string{}
+	testDeclFile := map[string]string{}
+	for _, name := range names {
+		f := parsed[name]
+		if f == nil {
+			continue
+		}
+		for _, d := range f.Decls {
+			fd, ok := d.(*ast.FuncDecl)
+			if !ok || fd.Recv != nil || !strings.HasPrefix(fd.Name.Name, "Test") {
+				continue
+			}
+			testDeclCluster[fd.Name.Name] = clusterOf[name]
+			testDeclFile[fd.Name.Name] = name
+		}
+	}
+	for _, name := range names {
+		f := parsed[name]
+		if f == nil {
+			continue
+		}
+		callerCluster := clusterOf[name]
+		ast.Inspect(f, func(n ast.Node) bool {
+			lit, ok := n.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return true
+			}
+			for _, m := range nodeTestRunRE.FindAllStringSubmatch(lit.Value, -1) {
+				target := m[1]
+				declCluster, known := testDeclCluster[target]
+				if !known || declCluster == "" || declCluster == callerCluster {
+					continue // universal entry, or the same shard; a target outside this package is not our concern
+				}
+				callerWhere := "untagged and compiled into every shard"
+				if callerCluster != "" {
+					callerWhere = "tagged node_" + callerCluster + " and compiled only in that shard"
+				}
+				out = append(out, fmt.Sprintf(
+					"internal/node/%s: -test.run re-exec launches %s, declared in %s in the node_%s shard, but this file "+
+						"is %s; the caller's shard binary omits %s, so the re-exec parent fails or times out. Make %s universal "+
+						"(remove its node_shard clause and keep any platform constraint) or move %s into an untagged file; a "+
+						"-test.run= child entry must compile into every shard that can launch it. See docs/operations/testing.md "+
+						"\"Re-exec -test.run child helpers\" (Refs #33387)",
+					name, target, testDeclFile[target], declCluster, callerWhere, target,
+					testDeclFile[target], target))
+			}
+			return true
+		})
+	}
 	return out
 }
 
@@ -201,6 +263,15 @@ func TestNodeShardTagsPlanted(t *testing.T) {
 		"hook_init_test.go": t3 + "\nfunc init() {}\n",
 		// The same hooks in an untagged universal file are correct and must not be reported.
 		"universal_hooks_test.go": "package node\n\nfunc TestMain(m *testing.M) {}\n\nfunc init() {}\n",
+		// A testkit (every shard compiles it) re-execs a helper hidden in the cursoracp shard: the -test.run=
+		// string is invisible to the symbol-refs guard but must be reported here.
+		"testkit_reexec_planted_test.go": "package node\n\n" +
+			"func plantedUseShardHelper() {\n\t_ = \"-test.run=^TestPlantedShardHelper$\"\n}\n",
+		"reexec_shard_helper_test.go": cursor + "\nfunc TestPlantedShardHelper(t *testing.T) {}\n",
+		// The same re-exec from an untagged caller into an untagged helper is the correct universal shape.
+		"reexec_universal_caller_test.go": "package node\n\n" +
+			"func TestReexecUniversalCaller(t *testing.T) {\n\t_ = \"-test.run=^TestPlantedUniversalHelper$\"\n}\n",
+		"reexec_universal_helper_test.go": "package node\n\nfunc TestPlantedUniversalHelper(t *testing.T) {}\n",
 	}
 	got := nodeShardProblems(files)
 	want := []string{
@@ -214,6 +285,7 @@ func TestNodeShardTagsPlanted(t *testing.T) {
 		"testkit_withtest_test.go: TestHidden in a testkit file",
 		"testkit_withtest_test.go: BenchmarkHidden in a testkit file",
 		"t3_store_test.go: exported method memStore.PlacementAudit on a type no t3codebridge test file declares",
+		"testkit_reexec_planted_test.go: -test.run re-exec launches TestPlantedShardHelper",
 		"two_test.go: the shard constraint must be",
 		"weather_test.go: unknown shard cluster weather",
 	}
@@ -224,5 +296,33 @@ func TestNodeShardTagsPlanted(t *testing.T) {
 		if !slices.ContainsFunc(got, func(g string) bool { return strings.HasPrefix(g, "internal/node/"+w) }) {
 			t.Errorf("missing problem %q in:\n%s", w, strings.Join(got, "\n"))
 		}
+	}
+	// The green planted case: an untagged caller re-executing an untagged helper is universal and must be allowed.
+	for _, g := range got {
+		if strings.Contains(g, "TestPlantedUniversalHelper") || strings.Contains(g, "reexec_universal") {
+			t.Errorf("universal re-exec helper must be allowed, got problem:\n%s", g)
+		}
+	}
+}
+
+// TestNodeShardReexecRunPlanted exercises the -test.run= guard as two explicit cases: a testkit/untagged caller that
+// re-execs a shard-tagged child entry is red, while the same reference to an untagged universal entry is green.
+func TestNodeShardReexecRunPlanted(t *testing.T) {
+	const cursor = "//go:build !node_shard || node_cursoracp\n\npackage node\n"
+	red := map[string]string{
+		"testkit_launcher_test.go": "package node\n\nfunc launch() {\n\t_ = \"-test.run=^TestHiddenChild$\"\n}\n",
+		"hidden_child_test.go":     cursor + "\nfunc TestHiddenChild(t *testing.T) {}\n",
+	}
+	if got := nodeShardProblems(red); !slices.ContainsFunc(got, func(g string) bool {
+		return strings.HasPrefix(g, "internal/node/testkit_launcher_test.go: -test.run re-exec launches TestHiddenChild")
+	}) {
+		t.Fatalf("expected cross-shard -test.run problem, got:\n%s", strings.Join(got, "\n"))
+	}
+	green := map[string]string{
+		"launcher_test.go": "package node\n\nfunc TestLaunch(t *testing.T) {\n\t_ = \"-test.run=^TestUniversalChild$\"\n}\n",
+		"child_test.go":    "package node\n\nfunc TestUniversalChild(t *testing.T) {}\n",
+	}
+	if got := nodeShardProblems(green); len(got) != 0 {
+		t.Fatalf("expected no problems for universal -test.run helper, got:\n%s", strings.Join(got, "\n"))
 	}
 }

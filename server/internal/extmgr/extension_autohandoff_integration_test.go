@@ -379,3 +379,34 @@ func TestWatchedBlockPersistsAndPrecedesAvailability(t *testing.T) {
 		t.Fatal("manual action must clear the block")
 	}
 }
+
+// A manual (owner-triggered) upgrade whose watch confirms success must clear a
+// persistent Blocked marker left by an earlier rollback/restore failure, just as
+// the automatic confirmed path and an explicit rollback do. Otherwise the stale
+// block keeps suppressing later automatic upgrades.
+func TestWatchedManualConfirmedClearsBlocked(t *testing.T) {
+	ctx := t.Context()
+	h, _, reg, _ := autoHandoffHub(t, true)
+	u := h.extensionUpgrades()
+	id := standardID
+	key := reg.SnapshotExact(id).Record.StorageKey()
+	to := reg.SnapshotExact(id).Record.Version
+	if err := u.change(ctx, func(s *extensionUpgradeSettings) {
+		if s.Blocked == nil {
+			s.Blocked = map[string]string{}
+		}
+		s.Blocked[key] = blockedRollbackFailed
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Manual retry: no inflight marker, and the committed row is already at to.
+	u.watched(ctx, id, "1.0.0", to, watchConfirmed, "")
+	s, err := u.settingsForTest(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Blocked[key] != "" {
+		t.Fatalf("manual confirmed upgrade must clear Blocked, got %+v", s.Blocked)
+	}
+}

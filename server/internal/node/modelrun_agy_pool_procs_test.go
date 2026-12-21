@@ -16,23 +16,6 @@ import (
 // The warm agy pool keeps one worker per process key (the launcher and its channel connection), several at once, and
 // never reads or writes agy's machine-wide modelProvider.
 
-// soleWorkerLocked is the worker of the pool's only process key, nil when it has none; the caller holds p.Lock().
-// Tests that run a single launcher use it.
-func (p *agyModelRunPool) soleWorkerLocked() *agyWarmWorker {
-	return agyWarmWorkerFromMP(p.SoleWorkerLocked())
-}
-
-func setAgyWarmManaged(n *Node, launchers ...proto.ManagedLauncher) {
-	n.managed.mu.Lock()
-	defer n.managed.mu.Unlock()
-	if n.managed.byID == nil {
-		n.managed.byID = map[string]proto.ManagedLauncher{}
-	}
-	for _, l := range launchers {
-		n.managed.byID[l.Name] = l
-	}
-}
-
 func countAgyStartups(t *testing.T, tracePath string) []fakeAgyTraceEvent {
 	t.Helper()
 	var out []fakeAgyTraceEvent

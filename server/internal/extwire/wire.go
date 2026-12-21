@@ -276,9 +276,9 @@ type WebTelemetry struct {
 }
 
 // WebSpan is one of the web app's spans (docs/web/web.md "Telemetry"): its W3C trace id (32 lowercase hex), span id and
-// parent's span id (16), its kind ("page", "op", "http", "long_frame" or "net") and name, its start in Unix milliseconds and
-// its length in milliseconds, how it ended ("ok", "failed", "timeout", "hidden" or "cancelled"), and its attributes,
-// each a string or a number.
+// parent's span id (16), its kind ("page", "op", "http", "long_frame", "net" or "probe") and name, its start in Unix
+// milliseconds and its length in milliseconds, how it ended ("ok", "failed", "timeout", "hidden" or "cancelled"), and
+// its attributes, each a string or a number.
 type WebSpan struct {
 	TraceID  WebTraceID    `json:"trace_id"`
 	SpanID   WebSpanID     `json:"span_id"`
@@ -298,8 +298,9 @@ type WebMeasure struct {
 	Value int64  `json:"value"`
 }
 
-// WebSpanKind is what a web span measured: a page view, an operation, a request, a long animation frame, or the page's
-// link (net: the connection changed, an offline stretch, a dropped socket until it was back, a retried request).
+// WebSpanKind is what a web span measured: a page view, an operation, a request, a long animation frame, the page's
+// link (net: the connection changed, an offline stretch, a dropped socket until it was back, a retried request), or the
+// page's layout probe (one forced layout and the page's counts, once a minute).
 type WebSpanKind string
 
 const (
@@ -308,12 +309,13 @@ const (
 	WebSpanHTTP      WebSpanKind = "http"
 	WebSpanLongFrame WebSpanKind = "long_frame"
 	WebSpanNet       WebSpanKind = "net"
+	WebSpanProbe     WebSpanKind = "probe"
 )
 
-// Valid says whether k is one of the five.
+// Valid says whether k is one of the six.
 func (k WebSpanKind) Valid() bool {
 	switch k {
-	case WebSpanPage, WebSpanOp, WebSpanHTTP, WebSpanLongFrame, WebSpanNet:
+	case WebSpanPage, WebSpanOp, WebSpanHTTP, WebSpanLongFrame, WebSpanNet, WebSpanProbe:
 		return true
 	}
 	return false

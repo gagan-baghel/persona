@@ -533,6 +533,14 @@
     <string name="settings_layout_toolbar">Show in toolbar</string>
     <string name="settings_layout_restore_section">Restore defaults for this section</string>
     <string name="settings_layout_undo_last_change">Undo last layout change</string>
+    <string name="settings_layout_undo_preset_compact_focus">Undo Compact Focus</string>
+    <string name="settings_layout_preset_compact_focus">Compact Focus</string>
+    <string name="settings_layout_preset_compact_focus_hint">Fewer pinned header actions and a folded background-activity row for a calmer conversation view.</string>
+    <string name="settings_layout_preset_compact_focus_confirm_title">Apply Compact Focus?</string>
+    <string name="settings_layout_preset_compact_focus_confirm_body">This updates the Compact Focus layout on every Android device using this layout size (compact or regular) on your Persona server. You can restore the previous layout with one tap.</string>
+    <string name="settings_layout_preset_compact_focus_confirm_global">Background Activity is a global switch: this changes it on every device and platform, and any older per-size override that would keep the old value is cleared.</string>
+    <string name="settings_layout_preset_compact_focus_apply">Apply</string>
+    <string name="settings_layout_preset_compact_focus_applied">Compact Focus is already applied</string>
     <string name="settings_layout_move_up">Move up</string>
     <string name="settings_layout_move_down">Move down</string>
 </resources>

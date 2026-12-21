@@ -188,9 +188,6 @@ func (s *Service) handleChannelCommand(ctx context.Context, binding *threadBindi
 	}
 	return handled, rest, err
 }
-func (s *Service) channelStatusText(ctx context.Context, binding threadBindingRef, v channel.View) string {
-	return channelpace.StatusText(ctx, channelPorts{s}, bindingToChannelpace(binding), v)
-}
 func (s *Service) channelTarget(ctx context.Context, id string) (resolvedTarget, error) {
 	v, _ := s.pluginChannel(ctx, id)
 	return s.channelTargetFor(ctx, id, v, channel.Message{})

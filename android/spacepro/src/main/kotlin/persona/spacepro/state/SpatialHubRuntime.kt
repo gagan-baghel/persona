@@ -373,6 +373,9 @@ internal class SpatialHubRuntime(
     /** Synthetic Demo sessions created locally by Demo Fork/Restore (never known to `DemoHub`). */
     val demoSyntheticItems = LinkedHashMap<SessionKey, MutableList<Item>>()
 
+    /** Enriched or mutated Demo session overlays that survive `DemoHub` reconnect snapshots. */
+    val demoSessionOverrides = LinkedHashMap<SessionKey, Session>()
+
     /**
      * Monotonic per-session generation bumped under [hubStorageLock] whenever a session is created or
      * converted into a read-only Swarm worker stub, fencing queued writes even across later row restoration.
@@ -618,6 +621,7 @@ internal class SpatialHubRuntime(
         recentSessionMutations.clear()
         recentInteractionMutations.clear()
         demoSyntheticItems.clear()
+        demoSessionOverrides.clear()
         searchOpenedSessions.clear()
         readOnlyStubGenerationBySession.clear()
         return previousDemo to previousLive

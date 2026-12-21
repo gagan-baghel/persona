@@ -48,28 +48,10 @@ func (t fleetTimings) backgroundHold() time.Duration {
 }
 func (t fleetTimings) hookTimeout() time.Duration { return msOr(t.HookTimeoutMS, 30*time.Minute) }
 
-// noteStop keeps what a hook event says about completions for stopDuplicate: a Stop's reply signature, and that a
-// prompt starts something new.
 func (s *Service) noteStop(machine, sid string, p map[string]any) {
 	event, _ := p["event"].(string)
-	k := [2]string{machine, sid}
-	s.fleet.mu.Lock()
-	defer s.fleet.mu.Unlock()
-	switch event {
-	case "UserPromptSubmit":
-		delete(s.fleet.pushedSig, k)
-		delete(s.fleet.stopSig, k)
-	case "Stop":
-		sig, _ := p["stop_sig"].(string)
-		if sig == "" {
-			delete(s.fleet.stopSig, k)
-			return
-		}
-		if s.fleet.stopSig == nil {
-			s.fleet.stopSig = map[[2]string]string{}
-		}
-		s.fleet.stopSig[k] = sig
-	}
+	sig, _ := p["stop_sig"].(string)
+	s.fleet.stopSigs.NoteHook(machine, sid, event, sig)
 }
 
 // notifyFinished decides, after the delay, whether this end of a turn is worth a push and to which devices. The delay

@@ -6,7 +6,10 @@ import { getSidebarPrefs, resetSidebarPrefs } from "../../../lib/sidebar-pages";
 import { restoreSidebarPrefs } from "../../../lib/sidebar-page-more";
 import {
   buildGroupedAdoptEdit,
+  COMPACT_FOCUS_PRESET_ID,
+  planPresetApply,
   planRegionGroupedAdopt,
+  type PresetApplyPlan,
   type RegionAdoptionPlan,
 } from "../../../lib/ui-placements-edits";
 import {
@@ -14,6 +17,7 @@ import {
   uIPlacementRegionID,
   uIPlacementScope,
   type UIPlacementIndent,
+  type UIPlacementPresetID,
   type UIPlacementScope,
   type UIPlacementVisibility,
 } from "../../../lib/ui-placements-wire";
@@ -61,6 +65,8 @@ import { useWorkbenchSidebar } from "./useWorkbenchSidebar";
 export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
   const [pendingPreview, setPendingPreview] = useState<PendingPublicPreview | null>(null);
   const [pendingAdoptionRegionId, setPendingAdoptionRegionId] = useState<string | null>(null);
+  const [pendingPresetId, setPendingPresetId] = useState<UIPlacementPresetID | null>(null);
+  const [presetConflictNotice, setPresetConflictNotice] = useState<string | null>(null);
   const indentDebounceRef = useRef<{
     timer: ReturnType<typeof setTimeout>;
     regionId: string;
@@ -521,6 +527,63 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       ? snapshot.protected_undo
       : undefined;
 
+  const compactFocusPlan = useMemo<PresetApplyPlan>(
+    () => planPresetApply(snapshot, effectiveScope, pendingPresetId ?? COMPACT_FOCUS_PRESET_ID),
+    [effectiveScope, pendingPresetId, snapshot],
+  );
+  const presetAvailable = compactFocusPlan.available && !layout.readOnlyReason;
+
+  useEffect(() => {
+    if (pendingPresetId && !presetAvailable) {
+      setPendingPresetId(null);
+      setPresetConflictNotice(null);
+    }
+  }, [pendingPresetId, presetAvailable]);
+
+  const handleOpenPresetPreview = useCallback(() => {
+    if (!presetAvailable) return;
+    navigation.setFloatBar(null);
+    navigation.setRegionPopover(null);
+    setPresetConflictNotice(null);
+    setPendingPresetId(COMPACT_FOCUS_PRESET_ID);
+  }, [navigation, presetAvailable]);
+
+  const handleClosePresetPreview = useCallback(() => {
+    setPendingPresetId(null);
+    setPresetConflictNotice(null);
+  }, []);
+
+  const handleConfirmPresetApply = useCallback(
+    async (plan: PresetApplyPlan) => {
+      if (!snapshot || !plan.available || !plan.operations.length) return;
+      setPresetConflictNotice(null);
+      const result = await runPlacementPatch(plan.operations, {
+        scope: plan.scope,
+        presetId: plan.presetId,
+        skipUndo: true,
+        skipOptimistic: true,
+        successToast: t("settings-ui-layout.preset_compact_focus_done"),
+      });
+      if (result?.status === "saved") {
+        setPendingPresetId(null);
+        setPresetConflictNotice(null);
+      } else if (result?.status === "conflict") {
+        // Keep the dialog open so the user reviews the refreshed diff from the reread snapshot before confirming again.
+        setPresetConflictNotice(
+          t(
+            result.reason === "outcome_unknown"
+              ? "settings-ui-layout.save_failed_reverted"
+              : "settings-ui-layout.preset_conflict_refreshed",
+          ),
+        );
+      } else if (result?.status === "read_only") {
+        setPendingPresetId(null);
+        setPresetConflictNotice(null);
+      }
+    },
+    [runPlacementPatch, snapshot],
+  );
+
   const handleRequestCopyToScope = useCallback(
     (targetScope: UIPlacementScope) => {
       closeMenu("copy");
@@ -681,6 +744,15 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       expand: handleOpenAdoptPreview,
       closePreview: handleCloseAdoptPreview,
       confirmAdoption: handleConfirmGroupedAdopt,
+    },
+    preset: {
+      available: presetAvailable,
+      open: pendingPresetId !== null && presetAvailable,
+      plan: compactFocusPlan,
+      conflictNotice: presetConflictNotice,
+      expand: handleOpenPresetPreview,
+      closePreview: handleClosePresetPreview,
+      confirm: handleConfirmPresetApply,
     },
     history: {
       historyEntries: persistence.historyEntries,

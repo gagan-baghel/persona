@@ -441,6 +441,11 @@ export function CommentBar({
     sizedFor.current = { body, el };
     const breaks = (text: string) => text.split("\n").length;
     if (was.el === el && body.length > was.body.length && breaks(body) >= breaks(was.body) && (el.scrollHeight <= el.clientHeight || el.offsetHeight >= 96)) return;
+    // A new empty box at its own height that already shows everything (its placeholder too) is left as it is: no height
+    // to write and no new box height, so the bar is placed once, on a page already laid out. Writing the height it
+    // already had, and the placement measuring the bar again for it, laid the page out twice more as the bar opened
+    // on every selection (#36422).
+    if (was.el !== el && body === "" && !el.style.height && el.scrollHeight <= el.clientHeight) return;
     el.style.height = "auto";
     const height = el.scrollHeight > 0 ? Math.min(el.scrollHeight, 96) : 0;
     if (height) el.style.height = `${height}px`;

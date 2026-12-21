@@ -1,6 +1,7 @@
 package persona.spacepro
 
 import java.io.File
+import java.time.ZoneOffset
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,6 +18,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.w3c.dom.Element
 import persona.core.contracts.HubScope
+import persona.core.contracts.Item
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.MessageRequest
@@ -29,6 +31,7 @@ import persona.spacepro.state.SpatialMachineTelemetryState
 import persona.spacepro.state.SpatialQuotedReply
 import persona.spacepro.state.SpatialSessionFilesTab
 import persona.spacepro.state.SpatialTranscriptActionsModel
+import persona.spacepro.state.SpatialTranscriptExportMeta
 import persona.spacepro.state.SpatialUiState
 import persona.spacepro.state.SpatialUnreadTailTracker
 import persona.spacepro.state.ToolStepSummary
@@ -72,6 +75,7 @@ class SpaceProWave38TranscriptActionsTest {
         assertFalse(copied.contains("已截断"))
         assertTrue(copied.contains("Bearer [redacted]"))
         assertTrue(copied.contains("hub.example.test"))
+        assertTrue(copied.contains(SpatialTranscriptActionsModel.DEFAULT_TRUNCATED_NOTICE))
     }
 
     @Test
@@ -169,52 +173,91 @@ class SpaceProWave38TranscriptActionsTest {
 
     @Test
     fun formatDisplayTimestamp_compactsIsoAndPreservesShortLabels() {
-        assertEquals("2026-12-20 16:01", SpatialTranscriptActionsModel.formatDisplayTimestamp("2026-12-20T16:01:28.281957Z"))
-        assertEquals("2026-12-20 16:01", SpatialTranscriptActionsModel.formatDisplayTimestamp("2026-12-20T16:01:28+08:00"))
-        assertEquals("10:01", SpatialTranscriptActionsModel.formatDisplayTimestamp("10:01"))
-        assertNull(SpatialTranscriptActionsModel.formatDisplayTimestamp("   "))
+        assertEquals(
+            "2026-12-20 16:01",
+            SpatialTranscriptActionsModel.formatDisplayTimestamp("2026-12-20T16:01:28.281957Z", ZoneOffset.UTC),
+        )
+        assertEquals(
+            "2026-12-20 08:01",
+            SpatialTranscriptActionsModel.formatDisplayTimestamp("2026-12-20T16:01:28+08:00", ZoneOffset.UTC),
+        )
+        assertEquals("10:01", SpatialTranscriptActionsModel.formatDisplayTimestamp("10:01", ZoneOffset.UTC))
+        assertNull(SpatialTranscriptActionsModel.formatDisplayTimestamp("   ", ZoneOffset.UTC))
+        val systemDefaultFormatted = SpatialTranscriptActionsModel.formatDisplayTimestamp("2026-12-20T16:01:28Z")
+        assertNotNull(systemDefaultFormatted)
+        assertTrue(Regex("""^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$""").matches(systemDefaultFormatted!!))
     }
 
     @Test
-    fun formatTranscriptMarkdown_redactsExcludesOptimisticAndHonorsCap() {
-        val rows = listOf(
-            messageRow("u1", "Run check with Bearer secret1", isUser = true, timestamp = "10:01"),
-            messageRow("opt", "Unsent local echo", isUser = true, optimisticStatus = OptimisticStatus.Processing),
-            TranscriptRow.ToolGroupRow(
-                stableId = "t1",
-                steps = listOf(
-                    ToolStepSummary(id = "s1", name = "gradle_test", detail = "token=abc"),
-                    ToolStepSummary(id = "s2", name = "lint_check", detail = ""),
-                ),
+    fun exportItemsMarkdown_redactsOmitsWorkStepsAndHonorsCap() {
+        val items = listOf(
+            Item(
+                id = "u1#0",
+                seq = 1,
+                role = "user",
+                kind = "text",
+                ts = "2026-12-20T10:01:00Z",
+                text = "Run check with Bearer secret1",
             ),
-            messageRow("a1", "All green!", senderName = "Persona", timestamp = "10:02", imageCount = 2),
+            Item(
+                id = "w1#0",
+                seq = 2,
+                role = "user",
+                kind = "text",
+                ts = "2026-12-20T10:01:10Z",
+                text = "Withdrawn prompt",
+                withdrawn = true,
+            ),
+            Item(
+                id = "t1#0",
+                seq = 3,
+                role = "assistant",
+                kind = "tool_use",
+                ts = "2026-12-20T10:01:30Z",
+                toolName = "gradle_test",
+                toolUseId = "tu-1",
+            ),
+            Item(
+                id = "a1#0",
+                seq = 4,
+                role = "assistant",
+                kind = "text",
+                ts = "2026-12-20T10:02:00Z",
+                text = "All green!",
+            ),
+            Item(
+                id = "img1#0",
+                seq = 5,
+                role = "assistant",
+                kind = "image",
+                ts = "2026-12-20T10:02:05Z",
+            ),
         )
-        val md = SpatialTranscriptActionsModel.formatTranscriptMarkdown(
-            title = "Release Check Bearer tok0",
-            speakerLabel = "Persona",
-            userLabel = "You",
-            rows = rows,
-            toolSummaryFormatter = { n -> "$n tool steps" },
-            photoAttachmentNote = { n -> "[$n photos]" },
+        val md = SpatialTranscriptActionsModel.exportItemsMarkdown(
+            items = items,
+            meta = SpatialTranscriptExportMeta(
+                title = "Release Check Bearer tok0",
+                agent = "Persona",
+                exported = "2026-12-20 10:05",
+            ),
+            includeWork = false,
         )
         assertTrue(md.startsWith("# Release Check Bearer [redacted]"))
-        assertTrue(md.contains("### You · 10:01"))
+        assertTrue(md.contains("## You · 2026-12-20 10:01"))
         assertTrue(md.contains("Run check with Bearer [redacted]"))
         assertFalse(md.contains("secret1"))
-        assertFalse(md.contains("Unsent local echo"))
-        assertTrue(md.contains("> _2 tool steps_"))
-        assertTrue(md.contains("> - `gradle_test`"))
-        assertTrue(md.contains("### Persona · 10:02"))
-        assertTrue(md.contains("[2 photos]"))
+        assertFalse(md.contains("Withdrawn prompt"))
+        // Per spec/fixtures/chat-export/README.md (work_off): tool steps are omitted.
+        assertFalse(md.contains("gradle_test"))
+        assertTrue(md.contains("## Persona · 2026-12-20 10:02"))
+        assertTrue(md.contains("_[Image]_"))
 
-        val capped = SpatialTranscriptActionsModel.formatTranscriptMarkdown(
-            title = "Long",
-            speakerLabel = "Persona",
-            userLabel = "You",
-            rows = listOf(messageRow("big", "x".repeat(500))),
+        val capped = SpatialTranscriptActionsModel.exportItemsMarkdown(
+            items = listOf(Item(id = "big#0", seq = 1, role = "assistant", kind = "text", text = "x".repeat(500))),
+            meta = SpatialTranscriptExportMeta(title = "Long", agent = "Persona"),
             maxChars = 120,
         )
-        assertTrue(capped.length <= 122)
+        assertTrue(capped.length <= 120)
         assertTrue(capped.endsWith("\n…\n"))
     }
 

@@ -193,7 +193,7 @@ class ConversationPlacementSettingsTest {
 
     @Test fun protectedUndoRowSendsTheRevisionBoundUndoAndHidesAfterRestore() {
         val adopted = snapshot("adopted", Triple(phone, Action.Find, UIPlacementVisibility.Pinned))
-            .copy(protectedUndo = UIPlacementProtectedUndo(UIPlacementRevision("adopted"), listOf(phone)))
+            .copy(protectedUndo = UIPlacementProtectedUndo(revision = UIPlacementRevision("adopted"), scopes = listOf(phone)))
         editor.state.value = UIPlacementEditorState(adopted, UIPlacementAccess.Ready)
         show { ProtectedUndoPlacementItem(editor) }
         rule.onNodeWithText("Undo last layout change").assertIsEnabled()

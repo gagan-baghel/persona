@@ -301,6 +301,9 @@ func presentationRecommendation(public assistantwire.UIPlacementRecommendation) 
 	const composerRegion = "core/composer.actions"
 	rec := assistantwire.UIPlacementRecommendation{
 		Baseline: uiplacementsadapt.ComposerBaseline(public.Baseline), IndentChoices: navigationIndentChoices(),
+		// The preset catalog is owner-level content and survives the negotiated presentation projection; the final
+		// withDigest below covers it.
+		Presets: public.Presets,
 	}
 	menu := []assistantwire.UIPlacementVisibility{pinned, more, hidden}
 	toggle := []assistantwire.UIPlacementVisibility{pinned, hidden}

@@ -765,7 +765,13 @@ func (u *extensionUpgrades) watched(ctx context.Context, id, from, to string, ve
 		return // superseded by a newer upgrade, manual rollback, or uninstall
 	}
 	if !auto {
-		_ = u.change(ctx, func(s *extensionUpgradeSettings) { delete(s.Last, key) })
+		// A manual owner retry that the watch confirmed also resumes the slot:
+		// an earlier rollback/restore failure's Blocked marker must not survive
+		// a successful retry and keep suppressing later automatic upgrades.
+		_ = u.change(ctx, func(s *extensionUpgradeSettings) {
+			delete(s.Last, key)
+			delete(s.Blocked, key)
+		})
 		return
 	}
 	n := ExtensionUpgradeNote{Kind: "upgraded", From: from, To: to, At: time.Now()}

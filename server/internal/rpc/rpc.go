@@ -34,6 +34,7 @@ type wireMessage[P any] struct {
 	Event   string    `json:"event,omitempty"`
 	Trace   string    `json:"trace,omitempty"`      // a request's traceparent, before params (trace.go)
 	Lineage LineageID `json:"lineage_id,omitempty"` // causal workflow lineage, before params (trace.go)
+	Epoch   int64     `json:"epoch,omitempty"`      // caller's monotonic manager writer epoch, before params (epoch.go)
 	Params  P         `json:"params,omitempty"`
 	Result  P         `json:"result,omitempty"`
 	Error   *Error    `json:"error,omitempty"`
@@ -161,6 +162,11 @@ type Peer struct {
 	// AcceptTrace hands the trace a request carries to its handler (CallerTrace, trace.go). Set it before Serve, and
 	// only on the connection to the program whose trace this one continues; any other peer's trace is ignored.
 	AcceptTrace bool
+
+	// CallEpoch returns the monotonic manager writer epoch (>0) attached to outbound requests and events (epoch.go).
+	CallEpoch func() int64
+	// AcceptEpoch hands an incoming frame's epoch to its handler via CallerEpoch (epoch.go).
+	AcceptEpoch bool
 
 	// ObserveFrame receives metadata for decoded input and successfully written output.
 	// Set it before use. It can run concurrently and must return promptly.
@@ -324,7 +330,7 @@ func (p *Peer) Serve(ctx context.Context, r io.Reader) error {
 				if connection == nil {
 					connection = context.WithValue(ctx, connKey{}, ctx)
 				}
-				p.OnEventContext(p.withCallerTrace(connection, m), m.Event, json.RawMessage(m.Params))
+				p.OnEventContext(p.withCallerEpoch(p.withCallerTrace(connection, m), m), m.Event, json.RawMessage(m.Params))
 			} else if p.OnEvent != nil {
 				p.OnEvent(m.Event, json.RawMessage(m.Params))
 			}
@@ -433,7 +439,7 @@ func (p *Peer) handle(ctx context.Context, m message) {
 	if req != nil {
 		defer p.finishRequest(string(m.ID), req)
 	}
-	ctx = p.withCallerTrace(ctx, m)
+	ctx = p.withCallerEpoch(p.withCallerTrace(ctx, m), m)
 	var res any
 	var err error
 	if p.OnRequest == nil {
@@ -807,7 +813,7 @@ func (p *Peer) call(ctx context.Context, method string, params, out any, grace t
 	defer func() { p.retireAfter(id, writing, nil) }()
 	label := (message{ID: MessageID(id), Method: method}).writeLabel(detail)
 	obs, writeErr := p.sendPrepared(ctx, p.lanes.request(method), label, true, func() ([]byte, error) {
-		return p.prepareCallWithLineage(id, method, traceOf(ctx), lineageOf(ctx), params)
+		return p.prepareCallWithHeader(id, method, traceOf(ctx), lineageOf(ctx), p.outboundEpoch(ctx), params)
 	})
 	writing = obs.completion
 	if writeErr != nil {
@@ -1129,6 +1135,14 @@ func (p *Peer) setSuspended(suspended bool) {
 	p.mu.Lock()
 	p.suspended = suspended
 	p.mu.Unlock()
+}
+
+// Quiescent checks for an open peer with no calls in either direction. A runtime serving
+// a package request has no session list, but is still using the connection.
+func (p *Peer) Quiescent() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !p.isClosed() && !p.suspended && p.runningData == 0 && p.runningControl == 0 && len(p.pending) == 0
 }
 
 // Pending is how many of this peer's own calls still wait for their reply.

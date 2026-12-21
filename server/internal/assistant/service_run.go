@@ -18,6 +18,8 @@ func (s *Service) Run(ctx context.Context) {
 	defer stopTelemetry()
 	runCtx := ctx
 	s.running.Store(&runCtx)
+	inboxReplayRestoredTaskEvents(s)
+	armRestoredCardReminders(s)
 	// Everything below is the assistant's own work, not a request: it borrows from the background pool, so a stuck
 	// loop cannot take the connections requests need (#18578). s.running stays unmarked for the work requests start.
 	ctx = db.Background(ctx)

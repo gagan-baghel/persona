@@ -3,14 +3,16 @@ import {
   buildGroupedAdoptEdit,
   buildUndoGroupedAdoptionEdit,
   canReplayPlacementEdits,
+  COMPACT_FOCUS_PRESET_ID,
   copyUIPlacementRegion,
+  planPresetApply,
   planRegionGroupedAdopt,
   scopePlacementEdit,
 } from "./ui-placements-edits";
 import { projectUIPlacements } from "./ui-placements-projection";
 import {
-  uIPlacementID, uIPlacementManagerID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope, uIPlacementVariantID,
-  type UIPlacementBucket, type UIPlacementEntry, type UIPlacementLayout,
+  uIPlacementID, uIPlacementManagerID, uIPlacementPresetID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope, uIPlacementVariantID,
+  type UIPlacementBucket, type UIPlacementEntry, type UIPlacementID, type UIPlacementLayout, type UIPlacementPreset,
 } from "./ui-placements-wire";
 
 const region_id = uIPlacementRegionID("core/composer.actions");
@@ -263,5 +265,336 @@ describe("single-region grouped recommendation adoption planner (#35732)", () =>
       op: "undo_grouped_adoption",
       revision: base.layout.revision,
     });
+  });
+
+  // Exact JS simulation of server `edit.go` `adoptLeaf("order")` + `recommendedOrder` + `layout.go` `permute`.
+  function simulateServerOrderAdopt(
+    baselineOrder: readonly UIPlacementID[],
+    recOrder: readonly UIPlacementID[],
+    confirmedOrderIds: readonly UIPlacementID[],
+    opts?: { ancestorOrders?: readonly (readonly UIPlacementID[])[]; exactOrder?: readonly UIPlacementID[] },
+  ): UIPlacementID[] {
+    const move = (ids: UIPlacementID[], id: UIPlacementID, anchor: UIPlacementID, after: boolean) => {
+      const next = [...ids];
+      next.splice(next.indexOf(id), 1);
+      let to = next.indexOf(anchor);
+      if (after) to++;
+      next.splice(to, 0, id);
+      return next;
+    };
+    const recommendedOrder = (before: UIPlacementID[], rec: readonly UIPlacementID[], id: UIPlacementID) => {
+      const at = rec.indexOf(id);
+      for (const anchor of rec.slice(at + 1)) {
+        if (before.includes(anchor)) return move(before, id, anchor, false);
+      }
+      for (let i = at - 1; i >= 0; i--) {
+        const anchor = rec[i]!;
+        if (before.includes(anchor)) return move(before, id, anchor, true);
+      }
+      return before;
+    };
+    const permute = (ids: UIPlacementID[], order: readonly UIPlacementID[]) => {
+      if (!order.length) return ids;
+      const ordered = order.filter((id) => ids.includes(id));
+      const ranked = new Set(ordered);
+      let k = 0;
+      return ids.map((id) => (ranked.has(id) ? ordered[k++]! : id));
+    };
+
+    let base = [...baselineOrder];
+    let exact = [...(opts?.exactOrder ?? [])];
+    for (const id of confirmedOrderIds) {
+      base = recommendedOrder(base, recOrder, id);
+      exact = exact.filter((item) => item !== id);
+    }
+    let eff = [...base];
+    for (const anc of opts?.ancestorOrders ?? []) eff = permute(eff, anc);
+    eff = permute(eff, exact);
+    return eff;
+  }
+
+  function orderSnapshot(
+    baselineIds: readonly UIPlacementID[],
+    recIds: readonly UIPlacementID[],
+    overrides: UIPlacementBucket[] = [],
+  ) {
+    const owner = { kind: "hub_public" as const, hub_scope: "example-hub", manager_id: uIPlacementManagerID("shared-owner") };
+    const mkEntries = (ids: readonly UIPlacementID[]) =>
+      ids.map((id) => ({ id, visibility: "pinned" as const, binding: { hosts: ["web"] } }));
+    return {
+      layout: {
+        owner,
+        revision: uIPlacementRevision("rev-order"),
+        baseline: [{ region_id: headerRegion, scope: uIPlacementScope("global"), entries: mkEntries(baselineIds) }],
+        overrides,
+      },
+      recommendation: {
+        digest: "digest-order",
+        baseline: [{ region_id: headerRegion, scope: uIPlacementScope("global"), entries: mkEntries(recIds) }],
+      },
+    };
+  }
+
+  it("plans order confirmations that reach exact recommended order on [A,B,C,D] -> [B,D,A,C] and all 4-item permutations (#36099)", () => {
+    const A = uIPlacementID("core/conversation.a");
+    const B = uIPlacementID("core/conversation.b");
+    const C = uIPlacementID("core/conversation.c");
+    const D = uIPlacementID("core/conversation.d");
+
+    // Regression lock for the exact #36099 counterexample where LCS [B,D] previously produced [A,C,B,D].
+    const counterSnap = orderSnapshot([A, B, C, D], [B, D, A, C]);
+    const counterPlan = planRegionGroupedAdopt(counterSnap, headerRegion, from);
+    const counterOrderIds = counterPlan.changes.filter((c) => c.leaf === "order").map((c) => c.entryId!);
+    expect(counterOrderIds.length).toBeGreaterThan(0);
+    expect(simulateServerOrderAdopt([A, B, C, D], [B, D, A, C], counterOrderIds)).toEqual([B, D, A, C]);
+
+    // Exhaustive check across all 24 permutations of [A, B, C, D] -> [B, D, A, C] and [A, B, C, D].
+    const permuteAll = <T,>(items: readonly T[]): T[][] => {
+      if (items.length <= 1) return [[...items]];
+      return items.flatMap((head, idx) =>
+        permuteAll([...items.slice(0, idx), ...items.slice(idx + 1)]).map((tail) => [head, ...tail]),
+      );
+    };
+    const all4 = permuteAll([A, B, C, D]);
+    for (const target of [[B, D, A, C], [A, B, C, D]] as const) {
+      for (const cur of all4) {
+        const snap = orderSnapshot(cur, target);
+        const plan = planRegionGroupedAdopt(snap, headerRegion, from);
+        const ids = plan.changes.filter((c) => c.leaf === "order").map((c) => c.entryId!);
+        if (cur.every((id, idx) => id === target[idx])) {
+          expect(ids).toEqual([]);
+        } else {
+          expect(simulateServerOrderAdopt(cur, target, ids)).toEqual(target);
+        }
+      }
+    }
+  });
+
+  it("respects ancestor order locks and marks exact-scope order overrides accurately (#36099)", () => {
+    const A = uIPlacementID("core/conversation.a");
+    const B = uIPlacementID("core/conversation.b");
+    const C = uIPlacementID("core/conversation.c");
+    const D = uIPlacementID("core/conversation.d");
+    const Z = uIPlacementID("core/conversation.z");
+
+    // 1. Exact-scope order override (even referencing an excluded entry Z) clears cleanly and marks overwritesUserOverride.
+    const exactSnap = orderSnapshot([Z, A, B], [Z, A, B], [
+      { region_id: headerRegion, scope: from, order: [B, Z] },
+    ]);
+    const exactPlan = planRegionGroupedAdopt(exactSnap, headerRegion, from, { excludedEntryIds: new Set([Z]) });
+    const exactOrderChanges = exactPlan.changes.filter((c) => c.leaf === "order");
+    expect(exactOrderChanges.some((c) => c.entryId === B && c.overwritesUserOverride)).toBe(true);
+    const afterExact = simulateServerOrderAdopt(
+      [Z, A, B],
+      [Z, A, B],
+      exactOrderChanges.map((c) => c.entryId!),
+      { exactOrder: [B, Z] },
+    ).filter((id) => id !== Z);
+    expect(afterExact).toEqual([A, B]);
+
+    // 2. Ancestor-scope order override on B skips B (never confirms it) while still aligning [A,B,C,D] -> [B,D,A,C].
+    const ancSnap = orderSnapshot([A, B, C, D], [B, D, A, C], [
+      { region_id: headerRegion, scope: uIPlacementScope("global"), order: [B] },
+    ]);
+    const ancPlan = planRegionGroupedAdopt(ancSnap, headerRegion, from);
+    const ancIds = ancPlan.changes.filter((c) => c.leaf === "order").map((c) => c.entryId!);
+    expect(ancIds).not.toContain(B);
+    expect(simulateServerOrderAdopt([A, B, C, D], [B, D, A, C], ancIds, { ancestorOrders: [[B]] })).toEqual([B, D, A, C]);
+  });
+});
+
+describe("planPresetApply — Compact Focus curated layout preset (#36368)", () => {
+  const globalScope = uIPlacementScope("global");
+  const webRegular = uIPlacementScope("web:regular");
+  const webCompact = uIPlacementScope("web:compact");
+  const headerRegion = uIPlacementRegionID("core/conversation.header");
+  const chromeRegion = uIPlacementRegionID("core/conversation.chrome");
+  const processRegion = uIPlacementRegionID("core/message.process-blocks");
+  const sidebarConvRegion = uIPlacementRegionID("core/navigation.sidebar-conversations");
+  const sidebarAgentsRegion = uIPlacementRegionID("core/navigation.sidebar-agents");
+
+  const filesId = uIPlacementID("core/conversation.files");
+  const newChatId = uIPlacementID("core/conversation.new-chat");
+  const relationBarId = uIPlacementID("core/conversation.relation-bar");
+  const topicsBarId = uIPlacementID("core/conversation.topics-bar");
+  const goalBarId = uIPlacementID("core/conversation.goal-bar");
+  const bgActivityId = uIPlacementID("core/message.background-activity");
+  const statusCountsId = uIPlacementID("core/navigation.conversation-status-counts");
+  const rowMachineId = uIPlacementID("core/navigation.conversation-row-machine");
+  const agentsCountsId = uIPlacementID("core/navigation.sidebar-agents-counts");
+
+  const compactFocusPreset: UIPlacementPreset = {
+    id: COMPACT_FOCUS_PRESET_ID,
+    overrides: [
+      {
+        scope: globalScope,
+        region_id: headerRegion,
+        limit: 2,
+        entries: [
+          { id: filesId, visibility: "more" },
+          { id: newChatId, visibility: "more" },
+        ],
+      },
+      {
+        scope: globalScope,
+        region_id: chromeRegion,
+        entries: [
+          { id: relationBarId, visibility: "hidden" },
+          { id: topicsBarId, visibility: "hidden" },
+          { id: goalBarId, visibility: "hidden" },
+        ],
+      },
+      {
+        scope: globalScope,
+        region_id: processRegion,
+        entries: [{ id: bgActivityId, visibility: "hidden" }],
+      },
+      {
+        scope: globalScope,
+        region_id: sidebarConvRegion,
+        limit: 3,
+        entries: [
+          { id: statusCountsId, visibility: "hidden" },
+          { id: rowMachineId, visibility: "hidden" },
+        ],
+      },
+      {
+        scope: globalScope,
+        region_id: sidebarAgentsRegion,
+        entries: [{ id: agentsCountsId, visibility: "hidden" }],
+      },
+    ],
+  };
+
+  function presetSnapshot(opts?: {
+    withPresets?: boolean;
+    overrides?: UIPlacementBucket[];
+    bgBaselineVis?: "pinned" | "hidden";
+    omitNewChatFromBaseline?: boolean;
+  }) {
+    const owner = { kind: "hub_public" as const, hub_scope: "example-hub", manager_id: uIPlacementManagerID("shared-owner") };
+    const mk = (id: UIPlacementID, visibility: "pinned" | "more" | "hidden") => ({
+      id,
+      visibility,
+      binding: { hosts: ["web", "macos"] },
+    });
+    const recBaseline: UIPlacementBucket[] = [
+      { scope: globalScope, region_id: headerRegion, limit: 4, entries: [mk(filesId, "pinned"), mk(newChatId, "pinned")] },
+      { scope: globalScope, region_id: chromeRegion, entries: [mk(relationBarId, "pinned"), mk(topicsBarId, "pinned"), mk(goalBarId, "pinned")] },
+      { scope: globalScope, region_id: processRegion, entries: [mk(bgActivityId, opts?.bgBaselineVis ?? "pinned")] },
+      { scope: globalScope, region_id: sidebarConvRegion, limit: 5, entries: [mk(statusCountsId, "pinned"), mk(rowMachineId, "pinned")] },
+      { scope: globalScope, region_id: sidebarAgentsRegion, entries: [mk(agentsCountsId, "pinned")] },
+    ];
+    const layoutBaseline: UIPlacementBucket[] = opts?.omitNewChatFromBaseline
+      ? [
+          { scope: globalScope, region_id: headerRegion, limit: 4, entries: [mk(filesId, "pinned")] },
+          ...recBaseline.slice(1),
+        ]
+      : recBaseline;
+    return {
+      layout: {
+        owner,
+        revision: uIPlacementRevision("rev-p1"),
+        baseline: layoutBaseline,
+        overrides: opts?.overrides ?? [],
+      },
+      recommendation: {
+        digest: "digest-p1",
+        baseline: recBaseline,
+        ...(opts?.withPresets === false ? {} : { presets: [compactFocusPreset] }),
+      },
+    };
+  }
+
+  it("degrades safely when older Hubs omit presets or lack the requested preset ID", () => {
+    const oldHub = presetSnapshot({ withPresets: false });
+    expect(planPresetApply(oldHub, webRegular)).toMatchObject({
+      available: false,
+      changes: [],
+      operations: [],
+    });
+    expect(planPresetApply(presetSnapshot(), webRegular, uIPlacementPresetID("unknown_preset"))).toMatchObject({
+      available: false,
+      changes: [],
+      operations: [],
+    });
+    expect(planPresetApply(undefined, webRegular)).toMatchObject({ available: false, changes: [], operations: [] });
+  });
+
+  it("plans real diffs across all 5 regions, pins background-activity to global, and flags exact & ancestor user overrides", () => {
+    const snap = presetSnapshot({
+      overrides: [
+        // Exact override at web:regular on header limit
+        { scope: webRegular, region_id: headerRegion, limit: 6 },
+        // Ancestor override at global on files visibility
+        { scope: globalScope, region_id: headerRegion, entries: [{ id: filesId, visibility: "pinned" }] },
+        // Already matches preset on goal-bar -> must be omitted from diff & ops
+        { scope: webRegular, region_id: chromeRegion, entries: [{ id: goalBarId, visibility: "hidden" }] },
+      ],
+    });
+    const plan = planPresetApply(snap, webRegular);
+    expect(plan.available).toBe(true);
+    expect(plan.presetId).toBe("compact_focus");
+    expect(plan.globalChangeCount).toBe(1);
+    expect(plan.overrideCount).toBe(2);
+
+    // goal-bar already matches preset -> excluded
+    expect(plan.changes.some((c) => c.entryId === goalBarId)).toBe(false);
+
+    // background-activity is pinned to global; every other leaf targets web:regular
+    const bgChange = plan.changes.find((c) => c.entryId === bgActivityId)!;
+    expect(bgChange).toMatchObject({
+      targetScope: globalScope,
+      isGlobalProductSwitch: true,
+      currentValue: "pinned",
+      targetValue: "hidden",
+      overwritesUserOverride: false,
+    });
+    for (const c of plan.changes.filter((item) => item.entryId !== bgActivityId)) {
+      expect(c.targetScope).toBe(webRegular);
+      expect(c.isGlobalProductSwitch).toBe(false);
+    }
+
+    // Both exact-scope limit override and ancestor-scope files override are flagged
+    expect(plan.changes.find((c) => c.regionId === headerRegion && c.leaf === "limit")?.overwritesUserOverride).toBe(true);
+    expect(plan.changes.find((c) => c.entryId === filesId)?.overwritesUserOverride).toBe(true);
+    expect(plan.changes.find((c) => c.entryId === newChatId)?.overwritesUserOverride).toBe(false);
+
+    // Atomic operations carry explicit target.scope (global for background-activity, web:regular for others)
+    expect(plan.operations.find((op) => op.op === "set_visibility" && op.target.id === bgActivityId)).toEqual({
+      op: "set_visibility",
+      target: { scope: globalScope, region_id: processRegion, id: bgActivityId },
+      visibility: "hidden",
+    });
+    expect(plan.operations.find((op) => op.op === "set_limit" && op.target.region_id === headerRegion)).toEqual({
+      op: "set_limit",
+      target: { scope: webRegular, region_id: headerRegion },
+      limit: 2,
+    });
+  });
+
+  it("returns empty operations when the current layout already matches compact_focus and supports unadopted entries + compact scope", () => {
+    const matched = presetSnapshot({
+      bgBaselineVis: "hidden",
+      overrides: compactFocusPreset.overrides.map((bucket) => ({
+        ...bucket,
+        scope: bucket.region_id === processRegion ? globalScope : webCompact,
+      })),
+    });
+    const noopPlan = planPresetApply(matched, webCompact);
+    expect(noopPlan.available).toBe(true);
+    expect(noopPlan.changes).toEqual([]);
+    expect(noopPlan.operations).toEqual([]);
+
+    // Unadopted entry prepends a single adopt_recommendation binding op before set_visibility
+    const withUnadopted = presetSnapshot({ omitNewChatFromBaseline: true });
+    const adoptPlan = planPresetApply(withUnadopted, webCompact);
+    expect(adoptPlan.operations[0]).toEqual({
+      op: "adopt_recommendation",
+      revision: "rev-p1",
+      recommendation_digest: "digest-p1",
+      confirmed: [{ target: { scope: webCompact, region_id: headerRegion, id: newChatId }, leaf: "binding" }],
+    });
+    expect(adoptPlan.operations.some((op) => op.op === "set_visibility" && op.target.id === newChatId && op.target.scope === webCompact)).toBe(true);
   });
 });
