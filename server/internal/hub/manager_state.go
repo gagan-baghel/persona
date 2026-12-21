@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/routeowner"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -269,22 +270,18 @@ func (h *Hub) extReporters() []string {
 	return append([]string{assistantwire.AssistantID}, ids...)
 }
 
-// extPrefixOwner is the manager whose extensions serve /api/v1/<prefix>/ ("": none). Several serve it: the one the
-// request names (named), else the default manager (def), else the first that reports it (the assistant first).
+func (h *Hub) extAPIReports(id string) []extwire.APIPrefix {
+	if r := h.extReportOf(id); r != nil {
+		return r.APIs
+	}
+	return nil
+}
+
+// extPrefixOwner is the manager whose extensions serve /api/v1/<prefix>/ ("": none).
 func (h *Hub) extPrefixOwner(prefix, named, def string) string {
-	serves := func(id string) bool {
-		r := h.extReportOf(id)
-		return r != nil && slices.ContainsFunc(r.APIs, func(a extwire.APIPrefix) bool { return a.Prefix == prefix })
-	}
-	for _, id := range []string{named, def} {
-		if id != "" && serves(id) {
-			return id
-		}
-	}
-	for _, id := range h.extReporters() {
-		if r := h.extReportOf(id); r != nil && slices.ContainsFunc(r.APIs, func(a extwire.APIPrefix) bool { return a.Prefix == prefix }) {
-			return id
-		}
-	}
-	return ""
+	return routeowner.PrefixOwner(named, def, h.extReporters(), h.extAPIReports, prefix)
+}
+
+func (h *Hub) extAPIOwner(prefix, method, escapedPath, named, def string) (string, *extwire.APIPrefix) {
+	return routeowner.APIOwner(named, def, h.extReporters(), h.extAPIReports, prefix, method, escapedPath)
 }

@@ -19,19 +19,24 @@ import (
 	"github.com/nwverse/persona/server/internal/extwire"
 )
 
-type recordingAPIFixture struct {
+type apiRouteFixture struct {
 	h        *Manager
+	hp       *hubExtension
 	upstream *httptest.Server
 	hits     atomic.Int32
 }
 
-func newRecordingAPIFixture(t *testing.T, apiItems string) *recordingAPIFixture {
+func newAPIRouteFixture(t *testing.T, apiItems string, respond ...http.HandlerFunc) *apiRouteFixture {
 	t.Helper()
-	fx := &recordingAPIFixture{}
+	fx := &apiRouteFixture{}
 	fx.upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fx.hits.Add(1)
+		if len(respond) > 0 && respond[0] != nil {
+			respond[0](w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "text/plain")
-		_, _ = fmt.Fprintf(w, "extension %s %s device=%s role=%s forged=%s", r.Method, r.URL.Path,
+		_, _ = fmt.Fprintf(w, "extension %s %s escaped=%s device=%s role=%s forged=%s", r.Method, r.URL.Path, r.URL.EscapedPath(),
 			r.Header.Get(extwire.HeaderDevice), r.Header.Get(extwire.HeaderRole), r.Header.Get("X-Persona-Forged"))
 	}))
 	t.Cleanup(fx.upstream.Close)
@@ -69,7 +74,6 @@ func newRecordingAPIFixture(t *testing.T, apiItems string) *recordingAPIFixture 
 	target, _ := url.Parse(fx.upstream.URL)
 	hp := &hubExtension{id: p.Record.ID, proc: &host.Proc{}, proxy: httputil.NewSingleHostReverseProxy(target)}
 	h.extensions.byID[p.Record.ID] = hp
-
 	mux := http.NewServeMux()
 	core := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
@@ -79,6 +83,7 @@ func newRecordingAPIFixture(t *testing.T, apiItems string) *recordingAPIFixture 
 	mux.HandleFunc("/api/v1/recordings/", core)
 	h.apiMux = mux
 	fx.h = h
+	fx.hp = hp
 	return fx
 }
 
@@ -93,7 +98,7 @@ func recordingAPIRequest(method, path, role string) *http.Request {
 }
 
 func TestDelegatedRecordingRoutesByMethodAndPath(t *testing.T) {
-	fx := newRecordingAPIFixture(t, `[
+	fx := newAPIRouteFixture(t, `[
 		{"id":"recordings-write","prefix":"recordings","routes":[
 			"PUT /{id}", "POST /{id}/photos", "POST /{id}/stop", "GET /{id}/audio"
 		],"receipts":[{"method":"PUT","path":"/{id}","kind":"recording_update"}]},
@@ -180,8 +185,47 @@ func TestDelegatedRecordingRoutesByMethodAndPath(t *testing.T) {
 	}
 }
 
+func TestLiteralRecordingRouteRequiresExactDeclaration(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		routes  string
+		wantDay string
+	}{
+		{"wildcard only", `["PUT /{id}"]`, "core"},
+		{"exact declaration", `["PUT /{id}","PUT /day-audio-upload"]`, "extension"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newAPIRouteFixture(t, `[{"id":"recordings-write","prefix":"recordings","routes":`+tc.routes+`}]`)
+			serve := func(path string) *httptest.ResponseRecorder {
+				w := httptest.NewRecorder()
+				fx.h.ServeHTTP(w, recordingAPIRequest(http.MethodPut, path, roleFull))
+				return w
+			}
+
+			before := fx.hits.Load()
+			w := serve("/api/v1/recordings/day-audio-upload")
+			if w.Code != http.StatusOK || !strings.HasPrefix(w.Body.String(), tc.wantDay+" ") {
+				t.Fatalf("day-audio-upload: status=%d body=%q, want %s", w.Code, w.Body.String(), tc.wantDay)
+			}
+			if tc.wantDay == "core" && fx.hits.Load() != before {
+				t.Fatal("wildcard PUT /{id} captured the literal Core route")
+			}
+
+			w = serve("/api/v1/recordings/rec-1")
+			if w.Code != http.StatusOK || !strings.HasPrefix(w.Body.String(), "extension PUT ") {
+				t.Fatalf("ordinary recording: status=%d body=%q", w.Code, w.Body.String())
+			}
+			w = serve("/api/v1/recordings/r%2F1")
+			if w.Code != http.StatusOK || !strings.HasPrefix(w.Body.String(), "extension PUT ") ||
+				!strings.Contains(w.Body.String(), "escaped=/api/v1/recordings/r%2F1") {
+				t.Fatalf("escaped recording id: status=%d body=%q", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
 func TestAudioSocketFallsBackWithoutExtension(t *testing.T) {
-	fx := newRecordingAPIFixture(t, `[{"id":"recordings-write","prefix":"recordings","routes":["GET /{id}/audio"]}]`)
+	fx := newAPIRouteFixture(t, `[{"id":"recordings-write","prefix":"recordings","routes":["GET /{id}/audio"]}]`)
 	p := fx.h.extensions.reg.GetExact("recording-api")
 	p.Record.Enabled = false
 	calls := 0

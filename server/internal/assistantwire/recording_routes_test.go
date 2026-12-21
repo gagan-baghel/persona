@@ -1,6 +1,7 @@
 package assistantwire
 
 import (
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -71,6 +72,52 @@ func TestRecordingRouteTablesCoverTheCutover(t *testing.T) {
 	}
 	if MigratableRecordingRoute("HEAD", "/api/v1/recordings/r1/audio") {
 		t.Fatal("GET audio must not silently permit HEAD")
+	}
+}
+
+func TestLiteralRecordingRoutesAndExactDelegation(t *testing.T) {
+	got := slices.Clone(literalRecordingRoutes)
+	slices.Sort(got)
+	want := []string{
+		"GET /api/v1/recordings",
+		"PUT /api/v1/recordings/day-audio-upload",
+	}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("literal recording routes = %v, want %v", got, want)
+	}
+
+	const dayAudio = "/api/v1/recordings/day-audio-upload"
+	for _, tc := range []struct {
+		name   string
+		routes []string
+		method string
+		path   string
+		want   bool
+	}{
+		{"wildcard cannot take a literal", []string{"PUT /{id}"}, http.MethodPut, dayAudio, false},
+		{"exact literal declaration", []string{"PUT /{id}", "PUT /day-audio-upload"}, http.MethodPut, dayAudio, true},
+		{"legacy whole prefix", nil, http.MethodPut, dayAudio, true},
+		{"ordinary id stays delegable", []string{"PUT /{id}"}, http.MethodPut, "/api/v1/recordings/rec-1", true},
+		{"collection root declaration", []string{"GET /"}, http.MethodGet, "/api/v1/recordings", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := RecordingRouteDelegable("recordings", tc.routes, tc.method, tc.path); got != tc.want {
+				t.Fatalf("RecordingRouteDelegable(%v, %s %s) = %v, want %v", tc.routes, tc.method, tc.path, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRecordingClassifiersKeepEscapedSlashesInOneSegment(t *testing.T) {
+	if !MigratableRecordingRoute(http.MethodPut, "/api/v1/recordings/rec%2F1") {
+		t.Fatal("PUT /api/v1/recordings/rec%2F1 must match PUT /{id}")
+	}
+	if !CoreReservedRecordingRoute(http.MethodGet, "/api/v1/recordings/rec%2F1/photos") {
+		t.Fatal("GET /api/v1/recordings/rec%2F1/photos must stay a Core reserved read")
+	}
+	if MigratableRecordingRoute(http.MethodPut, "/api/v1/recordings/%2e%2e") {
+		t.Fatal("an escaped dot segment must not match a recording route")
 	}
 }
 

@@ -388,19 +388,15 @@ func (h *Manager) BusySessions() int64 {
 	return n
 }
 
-// socketRoutes matches assistantwire.SocketRoutes, as the manager's own mux does.
-var socketRoutes = sync.OnceValue(func() *http.ServeMux {
-	mux := http.NewServeMux()
-	for _, pattern := range assistantwire.SocketRoutes {
-		mux.HandleFunc(pattern, func(http.ResponseWriter, *http.Request) {})
-	}
-	return mux
-})
-
-// isAssistantSocket says whether r is one of assistantwire.SocketRoutes.
+// isAssistantSocket says whether r is one of assistantwire.SocketRoutes. Matching the escaped path keeps an encoded
+// slash inside its segment, as it is for the Hub's route selection.
 func isAssistantSocket(r *http.Request) bool {
-	_, pattern := socketRoutes().Handler(r)
-	return pattern != ""
+	path := r.URL.EscapedPath()
+	if extwire.MatchRoutePatterns(assistantwire.SocketRoutes, r.Method, path) {
+		return true
+	}
+	// ServeMux lets GET patterns answer HEAD; preserve that for the socket table.
+	return r.Method == http.MethodHead && extwire.MatchRoutePatterns(assistantwire.SocketRoutes, http.MethodGet, path)
 }
 
 // localeWriter lets apierr translate errors after the hub has relayed the request to this process.

@@ -2,6 +2,7 @@ package assistantwire
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/extwire"
 )
@@ -54,4 +55,41 @@ var MigratableRecordingRoutes = slices.Concat(
 // MigratableRecordingRoute says whether a request is one of the recording module's transferable routes.
 func MigratableRecordingRoute(method, path string) bool {
 	return extwire.MatchRoutePatterns(MigratableRecordingRoutes, method, path)
+}
+
+// literalRecordingRoutes are the transferable Core routes with no path parameter. The table is derived from the
+// canonical route list so a future literal recording route cannot silently become capturable by a wildcard.
+var literalRecordingRoutes = func() []string {
+	var out []string
+	for _, route := range MigratableRecordingRoutes {
+		_, path, ok := strings.Cut(route, " ")
+		if ok && !strings.ContainsAny(path, "{}") {
+			out = append(out, route)
+		}
+	}
+	return out
+}()
+
+// CoreLiteralRecordingRoute says whether a request is one of the recording module's literal routes, such as
+// PUT /api/v1/recordings/day-audio-upload. ServeMux gives that registration priority over PUT /{id}; delegation must
+// preserve the same specificity.
+func CoreLiteralRecordingRoute(method, path string) bool {
+	return extwire.MatchRoutePatterns(literalRecordingRoutes, method, path)
+}
+
+// RecordingRouteDelegable says whether one API contribution may take a matched recording request. A narrowed item
+// must name a literal Core route exactly: PUT /{id} does not explicitly delegate PUT /day-audio-upload. An item with
+// no routes keeps the legacy whole-prefix behavior.
+func RecordingRouteDelegable(prefix string, routes []string, method, path string) bool {
+	if len(routes) == 0 || !CoreLiteralRecordingRoute(method, path) {
+		return true
+	}
+	relative, ok := strings.CutPrefix(path, "/api/v1/"+prefix)
+	if !ok {
+		return false
+	}
+	if relative == "" {
+		relative = "/"
+	}
+	return slices.Contains(routes, method+" "+relative)
 }
