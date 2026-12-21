@@ -239,13 +239,39 @@ func createPlanID(t *testing.T, svc *assistant.Service, tasks []map[string]any) 
 	return list.Plans[len(list.Plans)-1].ID
 }
 
+// savedEarlier saves plan id again as an earlier hub would have, its task i in a named mode its card cannot confirm,
+// and returns the copy's id.
+func savedEarlier(t *testing.T, database *db.DB, id string, i int, mode string) string {
+	t.Helper()
+	row, err := database.TaskPlan(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tasks []map[string]any
+	if err := json.Unmarshal(row.Tasks, &tasks); err != nil {
+		t.Fatal(err)
+	}
+	tasks[i]["permission"], tasks[i]["caller_permission"] = mode, mode
+	copied := *row
+	copied.ID = id + "e"
+	if copied.Tasks, err = json.Marshal(tasks); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.CreateTaskPlan(t.Context(), copied); err != nil {
+		t.Fatal(err)
+	}
+	return copied.ID
+}
+
+// The row the owner starts later is one that only turned unsupported after its plan was saved (task_plan refuses a
+// plan with one that already is): an earlier hub's plan with a Codex task in a named default.
 func TestBatchPermissionPartialStartAndResume(t *testing.T) {
 	hub := newPermTestHub(proto.Launcher{Name: "claude", Agent: "claude"}, proto.Launcher{Name: "codex", Agent: "codex"})
 	svc, database := setupPermService(t, hub)
-	planID := createPlanID(t, svc, []map[string]any{
+	planID := savedEarlier(t, database, createPlanID(t, svc, []map[string]any{
 		{"title": "Trip", "prompt": "Plan a trip", "machine": "box", "launcher": "claude", "permission": proto.ModeBypass, "workspace": "scratch"},
-		{"title": "Journal", "prompt": "Write a journal", "machine": "box", "launcher": "codex", "permission": proto.ModeDefault, "workspace": "scratch"},
-	})
+		{"title": "Journal", "prompt": "Write a journal", "machine": "box", "launcher": "codex", "permission": proto.ModeBypass, "workspace": "scratch"},
+	}), 1, proto.ModeDefault)
 
 	// Preview must be dry-run only and identify ready + unsupported tasks.
 	raw := permHTTP(t, svc, http.MethodPost, "/api/v1/task-plans/"+planID+"/permission-preview", map[string]any{}, "", http.StatusOK)

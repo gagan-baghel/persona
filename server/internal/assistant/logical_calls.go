@@ -805,7 +805,7 @@ func (s *Service) resolveLogicalSendModel(ctx context.Context, machine, session 
 			}
 			delete(p, "model")
 			purpose := s.conversationModelPurpose(ctx, machine, session)
-			if err := preservePermissionMode(p, func() error { return s.models().ApplyModel(ctx, purpose, p) }); err != nil {
+			if err := models.PreservePermissionMode(p, func() error { return s.models().ApplyModel(ctx, purpose, p) }); err != nil {
 				return true, err
 			}
 			if !inherited && askedLauncher != "" {
@@ -842,7 +842,7 @@ func (s *Service) sendOnLogicalPin(ctx context.Context, machine, sid string, p m
 	if mode, _ := p["permission_mode"].(string); mode == "" {
 		p["permission_mode"] = a.PermissionMode
 	}
-	return preservePermissionMode(p, func() error {
+	return models.PreservePermissionMode(p, func() error {
 		return s.models().ApplyAndCheckPickFor(ctx, pin.MachineID, s.conversationModelPurpose(ctx, machine, sid), p, pin)
 	})
 }
@@ -879,7 +879,7 @@ func (s *Service) fingerprintSegmentTurn(ctx context.Context, params map[string]
 	if strings.TrimSpace(model) == "" {
 		delete(params, "model")
 	}
-	err := preservePermissionMode(params, func() error { return s.models().ApplyPickedModel(ctx, params) })
+	err := models.PreservePermissionMode(params, func() error { return s.models().ApplyPickedModel(ctx, params) })
 	if _, set := params["model"]; had && !set {
 		params["model"] = "" // the launcher's own default, sent as before
 	}

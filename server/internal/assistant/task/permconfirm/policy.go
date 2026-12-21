@@ -69,9 +69,13 @@ func PermissionWorkspace(resolvedPath, resolvedMachine, taskMachine, cwd string,
 }
 
 // SupportsConfirmedMode reports whether the host/launcher/agent combination supports
-// passing and enforcing mode explicitly. Terminal Claude takes an explicit permission flag.
-// Generic runtimes can degrade auto to bypass, and terminal Codex uses local config for modes
-// other than plan and bypass.
+// passing and enforcing mode explicitly, judged by what the node's start passes for it. Terminal Claude takes an
+// explicit permission flag; agy its own flag in a pane (default is its own approval, node/workagent.go agyModeFlags),
+// and its companion applies the mode (runtime.js), but not auto, which either can turn into Allow all; terminal Cursor
+// --force for Allow all, and its own approvals for default (cursorModeFlags). Allow all is also what an Auto Accept
+// launcher always runs, and the widest mode, so a runtime engine passed it (Paseo's providers) cannot run wider.
+// Generic runtimes can degrade auto to bypass, and terminal Codex uses local config for modes other than plan and
+// bypass.
 //
 // The launcher's listed modes count only through fit.SupportsPermissionMode: a runtime's list narrows its agent, but
 // Claude Code's modes are fixed (proto.Launcher.PermissionModes, dispatchcap's profile), and its start ignores a list
@@ -84,11 +88,36 @@ func SupportsConfirmedMode(machineEngine string, launch assistantwire.ResolvedLa
 	host := cmp.Or(launch.Host, machineEngine)
 	terminal := models.IsTerminalLauncherSource(fit.Source, fit.Agent) &&
 		(host == "" || host == proto.EngineHerdrBoth || proto.IsEngineHost(host) && !proto.RuntimeEngine(host))
+	agyHost := fit.Agent == "agy" && (host == proto.HostAgy || host == "companion")
 	if mode == proto.ModeBypass {
-		return terminal && (fit.Agent == "claude" || fit.Agent == "codex" || fit.Agent == "agy") ||
-			fit.Agent == "agy" && (host == proto.HostAgy || host == "companion")
+		return fit.AutoAccept || terminal && slices.Contains([]string{"claude", "codex", "agy", "cursor"}, fit.Agent) || agyHost ||
+			proto.RuntimeEngine(host) && models.StartTakesModes(fit.Agent)
 	}
-	return fit.Agent == "claude" && !fit.AutoAccept && terminal
+	agy := fit.Agent == "agy" && mode != "auto" && (terminal || agyHost) // agy's auto can turn into Allow all (#35900)
+	return !fit.AutoAccept && (agy || terminal && (fit.Agent == "claude" || fit.Agent == "cursor" && mode == proto.ModeDefault))
+}
+
+// acceptedModes are the modes Persona can confirm a start of the resolved target in, for task_plan's refusal to name:
+// plan when its launcher holds a read-only start, then each mode SupportsConfirmedMode confirms.
+func acceptedModes(machineEngine string, r assistantwire.ResolvedLaunchWire, fit models.StartAgent) []string {
+	var out []string
+	if fit.SupportsPermissionMode(proto.ModePlan) && models.StartTakesModes(fit.Agent) {
+		out = append(out, proto.ModePlan)
+	}
+	for _, mode := range []string{proto.ModeDefault, "acceptEdits", "auto", proto.ModeBypass} {
+		if SupportsConfirmedMode(machineEngine, r, fit, mode) {
+			out = append(out, mode)
+		}
+	}
+	return out
+}
+
+// settledByHub reports whether a task's mode is only the hub's own default (Settings, Claude Code's settings on the
+// computer, a launcher's Allow all): nothing names one, neither the caller, a confirmation or decision it carries, the
+// owner's choice on the card, nor a role, space or model configuration.
+func settledByHub(capability string, callerPerm *string, r assistantwire.ResolvedLaunchWire, execDecisionID, requested string, readonly bool) bool {
+	return strings.TrimSpace(capability) == "" && !dispatchcap.ExplicitCallerPermission(callerPerm) && r.ConfiguredLegacyMode() == "" &&
+		execDecisionID == "" && requested == "" && !readonly
 }
 
 // TaskModeSource labels the configuration layer responsible for the resolved mode.
@@ -309,18 +338,33 @@ func CheckLaunchParams(execDecisionID string, p *assistantwire.TaskPermissionPre
 	return nil
 }
 
-// EvaluateResolvedPermission finishes previewTaskPermission once machine, launch, and runtime fit are resolved.
+// EvaluateResolvedPermission finishes previewTaskPermission once machine, launch, and runtime fit are resolved. A
+// support judgement (task_plan's refusal) lists, for an unsupported row, every mode the target accepts
+// (acceptedModes) rather than those the card offers within the task's capability.
 func EvaluateResolvedPermission(
 	p *assistantwire.TaskPermissionPreview,
 	machineID, machineEngine string,
 	r assistantwire.ResolvedLaunchWire,
 	fit models.StartAgent,
-	readonly, taskReadonly bool,
+	readonly, taskReadonly, support bool,
 	taskPerm, taskCap, execDecisionID, permSource, requested, defaultPerm string,
 	callerPerm *string,
 	taskPermissionFn func() string,
 	agentManagedFn func() bool,
 ) {
+	if support {
+		defer func() {
+			if p.Reason == "unsupported" {
+				p.AllowedModes = acceptedModes(machineEngine, r, fit)
+			}
+		}()
+	}
+	if !models.StartTakesModes(fit.Agent) && !dispatchcap.IsPlanCapability(taskCap) {
+		// It starts in no mode whatever the task says (task_plan saves none): its own settings decide, and a read-only
+		// task is held to reading by its first message.
+		MarkAgentManaged(p)
+		return
+	}
 	if readonly || taskReadonly || r.Capability == "readonly" || r.LegacyMode == proto.ModePlan || dispatchcap.IsPlanCapability(taskCap) {
 		p.Effective, p.Source = proto.ModePlan, "explicit"
 		if requested != "" && requested != proto.ModePlan {
@@ -350,7 +394,7 @@ func EvaluateResolvedPermission(
 	}
 	for _, candidate := range []string{proto.ModeDefault, "acceptEdits", "auto", proto.ModeBypass} {
 		if execDecisionID != "" && candidate != mode ||
-			taskCap == "workspace" && dispatchcap.ModeRequiredCeiling(candidate) == "full" {
+			strings.EqualFold(strings.TrimSpace(taskCap), "workspace") && dispatchcap.ModeRequiredCeiling(candidate) == "full" {
 			continue
 		}
 		if SupportsConfirmedMode(machineEngine, r, fit, candidate) {
@@ -358,7 +402,10 @@ func EvaluateResolvedPermission(
 		}
 	}
 	if !slices.Contains(p.AllowedModes, mode) {
-		if agentManagedFn() {
+		// A mode only the hub settled, which this launcher takes but Persona cannot confirm (Codex's own config, a
+		// runtime's), goes to the start as it would without the card: the Agent's own settings decide.
+		if agentManagedFn() || fit.SupportsPermissionMode(mode) && !SupportsConfirmedMode(machineEngine, r, fit, mode) &&
+			settledByHub(taskCap, callerPerm, r, execDecisionID, requested, readonly || taskReadonly) {
 			MarkAgentManaged(p)
 			return
 		}
@@ -370,101 +417,77 @@ func EvaluateResolvedPermission(
 
 // RefuseUnstartable is task_plan's refusal, when the plan is submitted, of a task whose resolved target can never be
 // confirmed in the mode it would run: its preview's reason is unsupported, which the owner's Start card could only
-// show as a pending item that nobody can start or clear. The error names the capabilities (with their modes) the
-// target's launcher does take, so the calling model can correct the task; nothing is downgraded for it. An unverified
-// target is not refused: the owner may still confirm it on the card.
-func RefuseUnstartable(p assistantwire.TaskPermissionPreview) error {
+// show as a pending item that nobody can start or clear. accepted (acceptedModes) is what the target does take, named
+// with the capability that asks for each so the calling model can correct the task; nothing is downgraded for it.
+// capability is the one the task named, placed that the card chose its computer. An unverified target is not refused:
+// the owner may still confirm it on the card.
+func RefuseUnstartable(p assistantwire.TaskPermissionPreview, accepted []string, capability string, placed bool) error {
 	if p.Reason != "unsupported" {
 		return nil
 	}
-	if len(p.AllowedModes) == 0 {
-		return fmt.Errorf("%s on %s runs %s, and Persona cannot confirm a start there in %s or any other mode capability=%s allows, so the plan was not saved and no Start card was made; ask for another capability, or choose another machine or launcher",
-			p.Launcher, p.Machine, models.KindName(p.Agent), p.Requested, modeCapability(p.Requested))
+	asked := p.Requested
+	if c := strings.ToLower(strings.TrimSpace(capability)); c != "" {
+		asked += " (capability=" + c + ")"
+	} else if p.Source != "" {
+		asked += " (permission source: " + p.Source + ")"
 	}
-	return fmt.Errorf("%s on %s runs %s, which cannot start this task in %s (capability=%s), so the plan was not saved and no Start card was made; that launcher takes %s: ask for one of those capabilities, or choose another machine or launcher",
-		p.Launcher, p.Machine, models.KindName(p.Agent), p.Requested, modeCapability(p.Requested), acceptedCapabilities(p.AllowedModes))
+	where := fmt.Sprintf("%s on %s runs %s", p.Launcher, p.Machine, models.KindName(p.Agent))
+	if placed {
+		where = fmt.Sprintf("no computer this task may go to can start it: %s on %s (the one it would go to) runs %s", p.Launcher, p.Machine, models.KindName(p.Agent))
+	}
+	takes := "Persona can confirm no start there, so choose another machine or launcher"
+	if len(accepted) > 0 {
+		takes = "Persona confirms a start there only with " + acceptedCapabilities(accepted) + ": ask for one of those, or choose another machine or launcher"
+	}
+	return fmt.Errorf("%s, which Persona cannot start in %s, so the plan was not saved and no Start card was made; %s", where, asked, takes)
 }
 
-// RefuseUnstartablePlan refuses a plan the owner's Start card is what would start (card) when a task in it names a
-// capability (capability(i) of its n tasks) that the card's own permission review finds it cannot start in
-// (RefuseUnstartable). Only a capability the caller named is judged: a mode the hub settled for a task that named
-// none, or a permission mode named on its own, keeps its existing paths (a runtime that starts it, the owner's
-// one-time choice on the card). The review runs only when some task names one; a review that fails refuses nothing.
-func RefuseUnstartablePlan(card bool, n int, capability func(int) string, review func() (assistantwire.PlanPermissionReview, error)) error {
-	named := make([]bool, n)
-	asked := false
-	for i := range named {
-		named[i] = dispatchcap.NamedWriteCapability(capability(i))
-		asked = asked || named[i]
-	}
-	if !card || !asked {
-		return nil
-	}
-	rev, err := review()
+// RefuseUnstartablePlan refuses a plan the owner's Start card is what would start when the card's support review of it
+// (rev, an unsupported row's allowed modes being all its target accepts) shows a task nobody can start
+// (RefuseUnstartable); task(i) is the capability task i named and whether the card chose its computer. A review that
+// failed refuses nothing: the card says what it could not check.
+func RefuseUnstartablePlan(rev assistantwire.PlanPermissionReview, err error, task func(int) (string, bool)) error {
 	if err != nil {
 		return nil
 	}
 	for i, p := range rev.Permissions {
-		if i >= n || !named[i] {
-			continue
-		}
-		if err := RefuseUnstartable(p); err != nil {
+		capability, placed := task(i)
+		if err := RefuseUnstartable(p, p.AllowedModes, capability, placed); err != nil {
 			return fmt.Errorf("task %d: %w", i+1, err)
 		}
 	}
 	return nil
 }
 
-// StartableCandidates narrows the placement of a task the owner's Start card will place (no machine named) that names
-// a capability to the computers where its card preview, preview(id) with the task placed on id, can start it: one
-// whose launcher cannot run the capability asked (unsupported) is dropped, so the card never offers it where nobody
-// can start it, and nothing is downgraded to fit. The candidates are the task's own candidate_machines, else every
-// device. pc comes back as it is for a task that names no capability, when none is dropped, or when every one would be
-// (the card then says why).
-func StartableCandidates(capability string, pc *assistantwire.PlacementConstraints, devices []assistantwire.Device, preview func(string) assistantwire.TaskPermissionPreview) *assistantwire.PlacementConstraints {
-	if !dispatchcap.NamedWriteCapability(capability) {
-		return pc
-	}
-	var ids, keep []string
-	if pc != nil {
-		ids = pc.CandidateMachines
-	}
-	if len(ids) == 0 {
-		for _, d := range devices {
-			ids = append(ids, d.ID)
+// NoComputerStarts is, for a task placement could put on no computer, the reachable computer that names why when none
+// of them can start it (reason(id), its support judgement on id, is unsupported on each): the card's row then says the
+// mode is unsupported there, which task_plan refuses. "" when one might start it, or none is reachable: the row stays
+// unverified, for the owner to start once a computer is back.
+func NoComputerStarts(devices []assistantwire.Device, reason func(id string) string) string {
+	first := ""
+	for _, d := range devices {
+		if !d.Online || !d.Reachable {
+			continue
 		}
-	}
-	for _, id := range ids {
-		if preview(id).Reason != "unsupported" {
-			keep = append(keep, id)
+		if reason(d.ID) != "unsupported" {
+			return ""
 		}
+		first = cmp.Or(first, d.ID)
 	}
-	if len(keep) == 0 || len(keep) == len(ids) {
-		return pc
-	}
-	narrowed := assistantwire.PlacementConstraints{}
-	if pc != nil {
-		narrowed = *pc
-	}
-	narrowed.CandidateMachines = keep
-	return &narrowed
+	return first
 }
 
-// modeCapability is the task_plan capability that asks for mode.
-func modeCapability(mode string) string {
-	if mode == proto.ModePlan {
-		return "readonly"
-	}
-	return dispatchcap.ModeRequiredCeiling(mode)
-}
-
-// acceptedCapabilities lists modes by the capability that asks for each, in the order given: "workspace (default,
-// acceptEdits), full (bypassPermissions)".
+// acceptedCapabilities names each mode with the capability that asks for it, in the order given:
+// "capability=readonly (plan), capability=workspace (default, acceptEdits), capability=full (bypassPermissions)".
+// plan also stands for capability=plan, which starts in it on a runtime with a plan phase.
 func acceptedCapabilities(modes []string) string {
 	var order []string
 	byCap := map[string][]string{}
 	for _, mode := range modes {
-		c := modeCapability(mode)
+		c := dispatchcap.ModeRequiredCeiling(mode)
+		if mode == proto.ModePlan {
+			c = "readonly"
+		}
 		if _, seen := byCap[c]; !seen {
 			order = append(order, c)
 		}
@@ -472,7 +495,7 @@ func acceptedCapabilities(modes []string) string {
 	}
 	parts := make([]string, len(order))
 	for i, c := range order {
-		parts[i] = c + " (" + strings.Join(byCap[c], ", ") + ")"
+		parts[i] = "capability=" + c + " (" + strings.Join(byCap[c], ", ") + ")"
 	}
 	return strings.Join(parts, ", ")
 }

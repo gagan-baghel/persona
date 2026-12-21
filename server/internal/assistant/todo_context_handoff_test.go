@@ -488,7 +488,7 @@ func TestTodoContextHandoffSafetyRefusalApprovalPermissionAndQuiescence(t *testi
 					t.Fatalf("handoff = %d stops=%d starts=%d body=%s", w.Code, len(e.f.stopped), len(e.f.starts), w.Body.String())
 				}
 				e2, todo2, _ := setupHandoffFixture(t, nil, "claude", "claude", "default", safetySess)
-				args, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{"title": "Switch after refusal", "prompt": "Continue on codex", "machine": "box", "cwd": "/code/app", "launcher": "codex", "role": "worker", "continues": todo2.ID, "continues_why": "Switch provider"}}})
+				args, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{"title": "Switch after refusal", "prompt": "Continue on another launcher", "machine": "box", "cwd": "/code/app", "launcher": "profiles-ag", "role": "worker", "continues": todo2.ID, "continues_why": "Switch provider"}}}) // Codex cannot take the inherited default
 				if _, err := e2.s.toolTaskPlan(context.Background(), "m1", args); err != nil {
 					t.Fatalf("task_plan.continues blocked safety refusal: %v", err)
 				}
@@ -869,7 +869,7 @@ func TestTodoContextHandoffPostgresWriteFailureKeepsPredecessor(t *testing.T) {
 			case "plan":
 				args, err := json.Marshal(map[string]any{"tasks": []map[string]any{{
 					"title": "Continue the task", "prompt": "Finish the remaining verification.",
-					"machine": "box", "cwd": "/code/app", "launcher": "codex", "role": "worker",
+					"machine": "box", "cwd": "/code/app", "launcher": "profiles-ag", "role": "worker", // Codex cannot take the inherited default
 					"continues": todo.ID, "continues_why": "Switch launchers to finish verification",
 				}}})
 				mustDo(t, err)

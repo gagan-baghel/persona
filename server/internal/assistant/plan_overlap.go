@@ -37,6 +37,7 @@ type planOverlapCache struct {
 }
 
 type planStartOptions struct {
+	support             bool // reviewPlanPermissions: only whether each task starts, preparing and reserving nothing (refuseUnstartableCard)
 	skipIndices         []int
 	allowOverlapIndices []int
 	shareDelegation     *devicewire.ShareDelegationRequest

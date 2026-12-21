@@ -1340,7 +1340,7 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalhistory.Logic
 		if a.Model == "" && !proto.IsExternalLauncher(a.Launcher) {
 			delete(queued.Params, "model")
 			purpose := s.conversationModelPurpose(ctx, c.MachineID, c.SessionID)
-			if err := preservePermissionMode(queued.Params, func() error { return s.models().ApplyModel(ctx, purpose, queued.Params) }); err != nil {
+			if err := models.PreservePermissionMode(queued.Params, func() error { return s.models().ApplyModel(ctx, purpose, queued.Params) }); err != nil {
 				s.logf("[%s] %s: queued input's segment model: %v", c.MachineID, short(c.SessionID), err)
 			}
 			if _, set := queued.Params["model"]; !set {

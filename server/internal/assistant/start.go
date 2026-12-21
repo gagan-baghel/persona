@@ -2184,7 +2184,7 @@ func (s *Service) resolveSendModel(ctx context.Context, machine, sid string, p m
 		if err := s.models().ApplyPickedModel(ctx, p); err != nil {
 			return err
 		}
-	} else if err := preservePermissionMode(p, func() error { return def.Apply(ctx, p) }); err != nil {
+	} else if err := models.PreservePermissionMode(p, func() error { return def.Apply(ctx, p) }); err != nil {
 		return err
 	}
 	if purpose == models.PurposeMain {
@@ -2197,21 +2197,6 @@ func (s *Service) resolveSendModel(ctx context.Context, machine, sid string, p m
 	}
 	if (hasPick || s.larkAgentConversation(ctx, machine, sid)) && (asked || picked) {
 		s.models().KeepSendPick(ctx, machine, sid, l, asked, picked, p)
-	}
-	return nil
-}
-
-// preservePermissionMode runs fn against an existing conversation's send params without letting a purpose's
-// configured permission_mode be injected into or overwrite the session's active permission mode.
-func preservePermissionMode(p map[string]any, fn func() error) error {
-	prevMode, hadMode := p["permission_mode"]
-	if err := fn(); err != nil {
-		return err
-	}
-	if hadMode {
-		p["permission_mode"] = prevMode
-	} else {
-		delete(p, "permission_mode")
 	}
 	return nil
 }
@@ -2235,7 +2220,7 @@ func (s *Service) sendOnPick(ctx context.Context, machine, sid string, p map[str
 	if err := errors.Join(s.models().OtherKindPick(ctx, machine, sid, pick.Launcher), s.models().StalePickRefusal(ctx, machine, sid, pick, lang)); err != nil {
 		return err // a pick of another kind, or one out of the session's managed profile: nothing is sent
 	}
-	return preservePermissionMode(p, func() error {
+	return models.PreservePermissionMode(p, func() error {
 		return s.models().ApplyAndCheckPickFor(ctx, machine, s.conversationModelPurpose(ctx, machine, sid), p, pick)
 	})
 }

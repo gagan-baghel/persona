@@ -53,9 +53,9 @@ var sessionIDRe = lazyre.New(`^[A-Za-z0-9._-]{1,128}$`)
 // validSessionID: id is a session id a request may name (the root's conversations.go).
 func validSessionID(id string) bool { return sessionIDRe.MatchString(id) }
 
-// preservePermissionMode runs fn against an existing conversation's send params without letting a purpose's
+// PreservePermissionMode runs fn against an existing conversation's send params without letting a purpose's
 // configured permission_mode be injected into or overwrite the session's active permission mode. The root's start.go.
-func preservePermissionMode(p map[string]any, fn func() error) error {
+func PreservePermissionMode(p map[string]any, fn func() error) error {
 	prevMode, hadMode := p["permission_mode"]
 	if err := fn(); err != nil {
 		return err

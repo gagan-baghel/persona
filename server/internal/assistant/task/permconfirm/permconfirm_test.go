@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +39,7 @@ func TestSupportsConfirmedMode(t *testing.T) {
 		{"agy", proto.HostAgy, "zshrc", false, proto.ModeBypass, true},
 		// A resolved launch names the Antigravity companion "companion" (launchadapt), with its own launcher (source agy).
 		{"agy", "companion", "agy", false, proto.ModeBypass, true},
-		{"agy", "companion", "agy", false, proto.ModeDefault, false},
+		{"agy", "companion", "agy", false, proto.ModeDefault, true}, // the companion applies it (runtime.js)
 		{"agy", "companion", "agy", false, "auto", false},
 		{"agy", proto.EngineHerdr, "agy", false, proto.ModeBypass, false},
 	} {
@@ -51,15 +52,16 @@ func TestSupportsConfirmedMode(t *testing.T) {
 }
 
 // A plan task for the Antigravity companion with Full access can start: the preview offers bypass and reports no
-// reason, as for any launch the policy supports.
+// reason, as for any launch the policy supports. The companion applies the mode it is passed (runtime.js), so the
+// owner may also pick Ask per request or Accept edits on the card, but not Auto.
 func TestEvaluateResolvedPermissionAntigravityCompanionFullAccess(t *testing.T) {
 	r := assistantwire.ResolvedLaunchWire{Runtime: "agy", Host: "companion", LegacyMode: proto.ModeBypass}
 	fit := models.StartAgent{Agent: "agy", Snapshot: "agy", Source: "agy"}
 	var p assistantwire.TaskPermissionPreview
-	permconfirm.EvaluateResolvedPermission(&p, "box", "", r, fit, false, false, proto.ModeBypass, "", "", "", "", "", nil,
+	permconfirm.EvaluateResolvedPermission(&p, "box", "", r, fit, false, false, false, proto.ModeBypass, "", "", "", "", "", nil,
 		func() string { return "" }, func() bool { return false })
-	if p.Reason != "" || p.Effective != proto.ModeBypass || len(p.AllowedModes) != 1 || p.AllowedModes[0] != proto.ModeBypass {
-		t.Fatalf("companion Full access preview = %+v, want effective %q with only it allowed and no reason", p, proto.ModeBypass)
+	if p.Reason != "" || p.Effective != proto.ModeBypass || !slices.Equal(p.AllowedModes, []string{proto.ModeDefault, "acceptEdits", proto.ModeBypass}) {
+		t.Fatalf("companion Full access preview = %+v, want effective %q among the companion's modes and no reason", p, proto.ModeBypass)
 	}
 }
 

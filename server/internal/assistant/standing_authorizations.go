@@ -559,6 +559,10 @@ func (s *Service) createStandingHoldPlan(ctx context.Context, planID, conversati
 	defer cancel()
 	holdID := cardpolicy.StandingHoldPlanID(planID, i, t.TodoID)
 	holdConv, holdTask := s.buildStandingHoldTask(wctx, conversation, t, hold.target, hold.scopes, hold.releasedWorktree, hold.sourceCwd)
+	if err := s.refuseUnstartableCard(wctx, &TaskPlan{Tasks: []PlanTask{holdTask}}); err != nil { // not a card nobody can start: the start fails, saying why
+		_, _ = s.failStartAttempt(wctx, planID, i, t, err.Error())
+		return
+	}
 	if planID != "" {
 		if err := s.patchPlanTask(wctx, planID, i, func(pt *PlanTask) {
 			if pt.TodoID == t.TodoID || pt.TodoID == "" {

@@ -58,7 +58,7 @@ func TestTaskPlanRefusesTaskItsComputerCannotStart(t *testing.T) {
 	if err == nil {
 		t.Fatalf("task_plan accepted a task its computer cannot start: %s", out)
 	}
-	for _, want := range []string{"task 2: ", "codex on box", "capability=workspace"} {
+	for _, want := range []string{"task 2: ", "codex on box", "default (capability=workspace)", "capability=full (bypassPermissions)"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("refusal %q lacks %q", err, want)
 		}

@@ -733,11 +733,10 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 			}
 		}
 	}
-	if err := permconfirm.RefuseUnstartablePlan(scope == nil && !automatic, len(p.Tasks), func(i int) string { return p.Tasks[i].Capability }, func() (assistantwire.PlanPermissionReview, error) {
-		rev, err := s.reviewPlanPermissions(ctx, p, nil, planStartOptions{}) // the review the owner's Start card shows
-		return rev.Review(), err
-	}); err != nil {
-		return "", err
+	if scope == nil && !automatic {
+		if err := s.refuseUnstartableCard(ctx, p); err != nil {
+			return "", err
+		}
 	}
 	var replacement *TaskPlan
 	if automatic && pending != nil {
@@ -845,6 +844,10 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 	}
 	started, err := s.startPlanWithReleaseOptions(ctx, p.ID, nil, false, &automaticPlanRelease{replacement: replacement, checkStanding: true}, startOpts)
 	if errors.Is(err, errStandingRequiresCard) {
+		if err := s.refuseUnstartableCard(ctx, p); err != nil { // the card it falls back to must start too
+			s.recordAutomaticStartFailure(ctx, p, nil, err)
+			return "", err
+		}
 		if existing, lerr := s.loadPlan(ctx, p.ID); lerr == nil && existing.State == planOpen {
 			p = existing
 			return waitCard()
@@ -1158,6 +1161,7 @@ func planErr(w http.ResponseWriter, err error) {
 func hasDeferredPermissions(p *TaskPlan) bool {
 	return p.State == planStarted && slices.ContainsFunc(p.Tasks, func(t PlanTask) bool { return t.PermissionDeferred })
 }
+func (t PlanTask) on(machine string) PlanTask { t.Machine = machine; return t } // t placed on machine
 func permissionWorkspace(t PlanTask) string {
 	var rp, rm string
 	if t.WorkspaceResolved != nil {
@@ -1170,7 +1174,7 @@ func (s *Service) executionOffer(ctx context.Context, todo Todo) *assistantwire.
 	if !ok || !pred.executionNeedsApproval() || pred.agent.SessionID != lastAgent(todo).SessionID {
 		return nil
 	}
-	preview := s.previewTaskPermission(ctx, PlanTask{Machine: pred.agent.MachineID, Cwd: pred.cwd(), Supervisor: supervisorOf(todo), TodoID: todo.ID}, "")
+	preview := s.previewTaskPermission(ctx, PlanTask{Machine: pred.agent.MachineID, Cwd: pred.cwd(), Supervisor: supervisorOf(todo), TodoID: todo.ID}, "", false, false)
 	var scope string
 	if brief, exists := s.briefOfTodo(todo.ID); exists {
 		scope = brief.scopeRevision().UTC().String()
@@ -1213,7 +1217,10 @@ func (s *Service) checkExecutionStart(ctx context.Context, t *PlanTask, m Device
 	return s.bindExecutionGrant(t, grant)
 }
 
-func (s *Service) previewTaskPermission(ctx context.Context, t PlanTask, requested string) (p assistantwire.TaskPermissionPreview) {
+// previewTaskPermission is t's row on the owner's Start card. support judges only whether t's launcher starts its mode,
+// before anything is prepared (task_plan's refusal, the card's placement): it resolves no workspace, and an unsupported
+// row's allowed modes are all its target accepts (permconfirm.EvaluateResolvedPermission); skipDefaults: no start defaults.
+func (s *Service) previewTaskPermission(ctx context.Context, t PlanTask, requested string, support, skipDefaults bool) (p assistantwire.TaskPermissionPreview) {
 	requested = strings.TrimSpace(requested)
 	p = assistantwire.TaskPermissionPreview{Requested: requested, Source: "device", Reason: "unverified", AllowedModes: []string{}, Machine: t.Machine, Workspace: permissionWorkspace(t), RoleHandle: t.Tier, Launcher: t.Launcher, Host: t.Host, Model: t.Model}
 	defer func() {
@@ -1243,7 +1250,7 @@ func (s *Service) previewTaskPermission(ctx context.Context, t PlanTask, request
 		p.Effective, p.Reason = proto.ModePlan, "readonly"
 		return p
 	}
-	if t.backendWorkspace() && p.Workspace == "" {
+	if t.backendWorkspace() && p.Workspace == "" && !support {
 		if err := s.resolveTaskWorkspaceForDispatch(ctx, &t, false); err != nil {
 			return p
 		}
@@ -1256,7 +1263,7 @@ func (s *Service) previewTaskPermission(ctx context.Context, t PlanTask, request
 		}
 		return permconfirm.AgentManagedPermission(ctx, s.models(), s.settings(ctx).DefaultPermissionMode, s.collaborationRolesEnabled(ctx), t.Readonly, t.ExecutionDecisionID, t.Capability, t.Permission, t.PermissionConfirmation != nil, cfg, t.Tier)
 	}
-	if t.Machine == "" || t.Pool != "" || !proto.NodeAbs(p.Workspace) {
+	if t.Machine == "" || t.Pool != "" || !support && !proto.NodeAbs(p.Workspace) {
 		if t.Pool != "" && s.taskDispatchSpace(ctx, t.Supervisor) == "" && managed() {
 			permconfirm.MarkAgentManaged(&p)
 		}
@@ -1267,11 +1274,9 @@ func (s *Service) previewTaskPermission(ctx context.Context, t PlanTask, request
 		return p
 	}
 	t.Machine, t.MachinePolicy = m.ID, machineFixed
-	if defaults, _, apply := s.taskStartDefaults(ctx, &t); apply {
-		params := map[string]any{}
-		s.applyStartPreset(ctx, &t, t.launchPick(), defaults, params)
-		if tier, _ := params["tier"].(string); tier != "" {
-			t.Tier = tier
+	if !skipDefaults {
+		if defaults, _, apply := s.taskStartDefaults(ctx, &t); apply {
+			s.applyStartPreset(ctx, &t, t.launchPick(), defaults, map[string]any{}) // sets t's tier
 		}
 	}
 	r, _, fit, _, err := s.resolvePlanTask(ctx, &t, nil, s.taskKeep(ctx, &t), &m)
@@ -1288,8 +1293,14 @@ func (s *Service) previewTaskPermission(ctx context.Context, t PlanTask, request
 		}
 		return p
 	}
-	permconfirm.EvaluateResolvedPermission(&p, m.ID, m.Engine, r, fit, readonly, t.Readonly, t.Permission, t.Capability, t.ExecutionDecisionID, t.PermissionSource, requested, s.settings(ctx).DefaultPermissionMode, t.CallerPermission, func() string { return s.taskPermission(ctx, m.ID, nil) }, managed)
+	permconfirm.EvaluateResolvedPermission(&p, m.ID, m.Engine, r, fit, readonly, t.Readonly, support, t.Permission, t.Capability, t.ExecutionDecisionID, t.PermissionSource, requested, s.settings(ctx).DefaultPermissionMode, t.CallerPermission, func() string { return s.taskPermission(ctx, m.ID, nil) }, managed)
 	return p
+}
+
+// refuseUnstartableCard refuses p when its Start card would show a task nobody can start (permconfirm.RefuseUnstartablePlan).
+func (s *Service) refuseUnstartableCard(ctx context.Context, p *TaskPlan) error {
+	rev, err := s.reviewPlanPermissions(ctx, p, nil, planStartOptions{support: true})
+	return permconfirm.RefuseUnstartablePlan(rev.Review(), err, func(i int) (string, bool) { return p.Tasks[i].Capability, p.Tasks[i].Machine == "" })
 }
 func (s *Service) previewPlanPermissions(w http.ResponseWriter, r *http.Request) {
 	permconfirm.HandlePreview[PlanTask](w, r, fullRole, ownerStart, func(ctx context.Context, id string, edits []PlanTask, skip, allow []int) (assistantwire.PlanPermissionReview, error) {
@@ -1350,19 +1361,22 @@ func (s *Service) reviewPlanPermissions(ctx context.Context, p *TaskPlan, edits 
 				stage = &st
 				s.prepareRolePlanStart(ctx, &cand, st, "")
 			}
-			if cand.Machine == "" && cand.Pool == "" && !cand.backendWorkspace() && !cand.containerWorkspace() {
-				if err := s.normalizePlacementConstraints(ctx, &cand); err == nil {
-					cand.PlacementConstraints = permconfirm.StartableCandidates(cand.Capability, cand.PlacementConstraints, s.devices(ctx), func(id string) assistantwire.TaskPermissionPreview {
-						placed := cand
-						placed.Machine = id
-						return s.previewTaskPermission(ctx, placed, requested)
-					})
-					if m, ok, _ := s.recommendPlanMachine(ctx, cand, newPlacement("auto", "enforce")); ok {
+			if cand.Machine == "" && cand.Pool == "" && !cand.backendWorkspace() && !cand.containerWorkspace() && s.normalizePlacementConstraints(ctx, &cand) == nil {
+				starts := newPlacement("auto", "enforce") // where its launcher starts its mode, else where placement would (its row then says why)
+				starts.startable = func(id string) bool {
+					return s.previewTaskPermission(ctx, cand.on(id), requested, true, true).Reason != "unsupported"
+				}
+				for _, pl := range []*placement{starts, newPlacement("auto", "enforce")} {
+					if m, ok, _ := s.recommendPlanMachine(ctx, cand, pl); ok {
 						cand.Machine = m.ID
+						break
 					}
 				}
+				if cand.Machine == "" {
+					cand.Machine = permconfirm.NoComputerStarts(s.devices(ctx), func(id string) string { return s.previewTaskPermission(ctx, cand.on(id), requested, true, true).Reason })
+				}
 			}
-			if cand.Machine != "" && cand.Pool == "" && !cand.backendWorkspace() && s.placeTask(ctx, &cand) {
+			if cand.Machine != "" && cand.Pool == "" && !cand.backendWorkspace() && !opts.support && s.placeTask(ctx, &cand) {
 				if cand.ReservedTodoID == "" {
 					cand.ReservedTodoID = firstNonEmpty(cand.ReuseTodo, cand.TodoID, "todo_"+permconfirm.Revision([]any{p.ID, i})[:16])
 				}
@@ -1370,8 +1384,11 @@ func (s *Service) reviewPlanPermissions(ctx context.Context, p *TaskPlan, edits 
 					return permconfirm.UnverifiedPreview(cand.Title, cand.Prompt, cand.Machine, cand.Cwd, cand.Workspace, cand.Launcher, taskRunDir(cand), requested, cand.RolePipeline), nil, nil
 				}
 			}
-			fresh := s.previewTaskPermission(ctx, cand, requested)
-			if fresh.Reason == "" {
+			fresh := s.previewTaskPermission(ctx, cand, requested, opts.support, opts.support)
+			if opts.support && fresh.Reason == "unsupported" { // judged again as its start will be: with its start defaults' tier
+				fresh = s.previewTaskPermission(ctx, cand, requested, true, false)
+			}
+			if fresh.Reason == "" && !opts.support {
 				p.Tasks[i].ReservedTodoID = cand.ReservedTodoID
 			}
 			if task.RolePipeline != nil {
@@ -1431,7 +1448,7 @@ func (s *Service) checkRetryPermissions(ctx context.Context, t PlanTask) error {
 	if t.PermissionConfirmation == nil {
 		return nil
 	}
-	fresh := s.previewTaskPermission(ctx, t, t.PermissionConfirmation.Effective)
+	fresh := s.previewTaskPermission(ctx, t, t.PermissionConfirmation.Effective, false, false)
 	if fresh.Reason != "" || !permconfirm.SameTarget(*t.PermissionConfirmation, fresh) {
 		return permconfirm.ErrExecutionPermissionChanged
 	}
