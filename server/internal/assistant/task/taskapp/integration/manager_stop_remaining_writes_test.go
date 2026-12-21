@@ -151,7 +151,7 @@ func createStopGateTodo(t *testing.T, s *assistant.Service, hub *stopGateHub, pa
 
 // TestManagerStopGatesSuperviseDedupRollbackAndClear proves that supervise_dedup writes (reservation, rollback on failed
 // send, delivery ACK, and reopen dedup clearing) go through Judging.Write and never overwrite Postgres
-// assistant.supervise_dedup after BusHub.Run stops.
+// assistant.supervision_dedup after BusHub.Run stops.
 func TestManagerStopGatesSuperviseDedupRollbackAndClear(t *testing.T) {
 	restore := assistant.SetSuperviseTimings(10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
 	t.Cleanup(restore)
@@ -217,14 +217,14 @@ func TestManagerStopGatesSuperviseDedupRollbackAndClear(t *testing.T) {
 			t.Fatal("Manager 1 Judging did not stop")
 		}
 		var cur map[string]json.RawMessage
-		if _, err := database.Setting(t.Context(), "assistant.supervise_dedup", &cur); err != nil {
+		if _, err := database.Setting(t.Context(), "assistant.supervision_dedup", &cur); err != nil {
 			t.Fatalf("read supervise_dedup: %v", err)
 		}
 		if cur == nil {
 			cur = map[string]json.RawMessage{}
 		}
 		cur["successor_dedup_key"] = json.RawMessage(`{"hash":"h-succ","at":"2026-12-20T14:00:00Z","permanent":true}`)
-		if err := database.PutSetting(t.Context(), "assistant.supervise_dedup", cur); err != nil {
+		if err := database.PutSetting(t.Context(), "assistant.supervision_dedup", cur); err != nil {
 			t.Fatalf("seed successor supervise_dedup: %v", err)
 		}
 
@@ -238,11 +238,11 @@ func TestManagerStopGatesSuperviseDedupRollbackAndClear(t *testing.T) {
 		s1.Close()
 
 		var after map[string]json.RawMessage
-		if ok, err := database.Setting(t.Context(), "assistant.supervise_dedup", &after); err != nil || !ok {
+		if ok, err := database.Setting(t.Context(), "assistant.supervision_dedup", &after); err != nil || !ok {
 			t.Fatalf("read supervise_dedup after stop: ok=%v err=%v", ok, err)
 		}
 		if len(after["successor_dedup_key"]) == 0 {
-			t.Fatalf("returnErr=%v: stopped Manager 1 clobbered successor_dedup_key in Postgres assistant.supervise_dedup", returnErr)
+			t.Fatalf("returnErr=%v: stopped Manager 1 clobbered successor_dedup_key in Postgres assistant.supervision_dedup", returnErr)
 		}
 	}
 
@@ -262,17 +262,17 @@ func TestManagerStopGatesSuperviseDedupRollbackAndClear(t *testing.T) {
 		}
 		s0.Close()
 
-		// Seed assistant.supervise_dedup with the task's todo_ready fingerprint and a successor entry.
+		// Seed assistant.supervision_dedup with the task's todo_ready fingerprint and a successor entry.
 		readyKey := `["` + todoID + `","todo_ready"]`
 		seed := map[string]json.RawMessage{
 			readyKey:              json.RawMessage(`{"hash":"h1","at":"2026-12-20T12:00:00Z","todo":"` + todoID + `"}`),
 			"successor_dedup_key": json.RawMessage(`{"hash":"h-succ","at":"2026-12-20T14:00:00Z"}`),
 		}
-		if err := database.PutSetting(t.Context(), "assistant.supervise_dedup", seed); err != nil {
+		if err := database.PutSetting(t.Context(), "assistant.supervision_dedup", seed); err != nil {
 			t.Fatalf("seed supervise_dedup: %v", err)
 		}
 		var postStopWrites atomic.Int64
-		counting := &putCountingStore{DB: database, key: "assistant.supervise_dedup", count: &postStopWrites}
+		counting := &putCountingStore{DB: database, key: "assistant.supervision_dedup", count: &postStopWrites}
 		s1 := newStopGateService(t, hub, counting, nil, nil)
 		stopMgr, stopped, _ := startBusHubRun(t, s1, helloHub(t))
 		stopMgr()
@@ -283,7 +283,7 @@ func TestManagerStopGatesSuperviseDedupRollbackAndClear(t *testing.T) {
 		s1.Close()
 
 		if n := postStopWrites.Load(); n > 0 {
-			t.Fatalf("stopped Manager 1 performed %d PutSetting write(s) to assistant.supervise_dedup during reopen", n)
+			t.Fatalf("stopped Manager 1 performed %d PutSetting write(s) to assistant.supervision_dedup during reopen", n)
 		}
 	})
 }
@@ -722,6 +722,14 @@ func TestManagerStopGatesCompletedTaskStops(t *testing.T) {
 		t.Fatalf("close todo: %d %s", code, body)
 	}
 	s0.Close()
+
+	// Seed an orphaned entry in assistant.completed_task_stops so stops.Prune marks dirty=true when closeDoneTaskAgents
+	// runs, ensuring defer s.saveTaskCloseStops(ctx) attempts a post-stop write even if retireAgent returns context canceled.
+	if err := database.PutSetting(t.Context(), "assistant.completed_task_stops", map[string]any{
+		"todo_old_orphan/box/old-sess": time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano),
+	}); err != nil {
+		t.Fatalf("seed completed_task_stops: %v", err)
+	}
 
 	// Make agent idle and old enough to retire immediately under TaskTimings{close_every: 15ms, close_idle: 1ms}.
 	old := time.Now().UTC().Add(-2 * time.Hour)

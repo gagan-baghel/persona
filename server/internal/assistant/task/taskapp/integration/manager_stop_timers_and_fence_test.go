@@ -891,16 +891,6 @@ func TestManagerStopDrainsPruneQuietPublishSessions(t *testing.T) {
 	rr5NodeSessions(s1, "box", working)
 	s1.TurnStarted(t.Context(), assistant.SessionRef{MachineID: "box", SessionID: parentID})
 
-	// Install Tell watcher BEFORE TurnEnded so we cannot miss the silent-turn publish.
-	var initialPublish atomic.Int64
-	hub.hookMu.Lock()
-	hub.onTell = func(event string, params any) {
-		if event == "fleet.sessions" {
-			initialPublish.Add(1)
-		}
-	}
-	hub.hookMu.Unlock()
-
 	// Silent turn: user message only, no assistant reply or tool call.
 	endAt := now.Add(20 * time.Millisecond)
 	hub.setItems(parentID,
@@ -910,9 +900,19 @@ func TestManagerStopDrainsPruneQuietPublishSessions(t *testing.T) {
 	doneRow := rr5Codex(parentID, "box", "Parent", proto.StatusIdle, proto.StateIdle, endAt, 12)
 	hub.setSessions("box", doneRow)
 	rr5NodeSessions(s1, "box", doneRow)
+
+	// Install Tell watcher AFTER rr5NodeSessions and BEFORE TurnEnded so initialPublish observes markQuietTurn's publish.
+	var initialPublish atomic.Int64
+	hub.hookMu.Lock()
+	hub.onTell = func(event string, params any) {
+		if event == "fleet.sessions" {
+			initialPublish.Add(1)
+		}
+	}
+	hub.hookMu.Unlock()
 	s1.TurnEnded(t.Context(), assistant.SessionRef{MachineID: "box", SessionID: parentID})
 
-	// Wait until the silent turn has been settled (its quiet mark is installed).
+	// Wait until the silent turn has been settled (its quiet mark is installed and markQuietTurn published).
 	if !pollUntil(5*time.Second, func() bool { return initialPublish.Load() > 0 }) {
 		t.Fatal("silent turn never marked quiet or published sessions")
 	}
@@ -936,7 +936,7 @@ func TestManagerStopDrainsPruneQuietPublishSessions(t *testing.T) {
 
 	// Stop Manager 1 while publishSessions is held: BusHub.Run must NOT return until publishSessions is released.
 	stopMgr()
-	tm := time.NewTimer(150 * time.Millisecond)
+	tm := time.NewTimer(1500 * time.Millisecond)
 	defer tm.Stop()
 	select {
 	case <-stopped:
