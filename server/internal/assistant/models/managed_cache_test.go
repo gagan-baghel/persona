@@ -805,3 +805,14 @@ func BenchmarkObserveSessionTurnPace(b *testing.B) {
 	}
 	b.ReportMetric(float64(counter.take()[LaunchersManagedKey])/float64(b.N), "managed_reads/op")
 }
+
+func TestStoreIsComparableHandlesUncomparableOverride(t *testing.T) {
+	type funcStore struct{ on func() }
+	uncomparable := platformtest.OverrideDB(nil, funcStore{on: func() {}})
+	if storeIsComparable(uncomparable) {
+		t.Fatal("DBOverride with an uncomparable any value must not claim comparability")
+	}
+	if !storeIsComparable(platformtest.OverrideDB(nil, platformtest.WaitErrStore{})) {
+		t.Fatal("comparable store was not recognized")
+	}
+}

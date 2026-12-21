@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -1333,6 +1334,7 @@ func TestAutoRetryLauncherScopePrecheckNotSentDoesNotIncrementRetryCount(t *test
 	var calls atomic.Int32
 	var cleared atomic.Bool
 	var scopeRestricted atomic.Bool
+	var svc *assistant.Service
 	st.onUpdate = func(store *autoRetryStore, _ string, _, _ string, tasks json.RawMessage) {
 		if calls.Load() == 0 {
 			return
@@ -1346,13 +1348,14 @@ func TestAutoRetryLauncherScopePrecheckNotSentDoesNotIncrementRetryCount(t *test
 		// Restrict launcher scope right after ensureStartAttempt saves the retry's new key
 		// (immediately before callNode -> s.call), so s.call rejects at LauncherScopeErr before callDevice.
 		if strings.Contains(string(tasks), `"start_attempt"`) && scopeRestricted.CompareAndSwap(false, true) {
-			if err := store.PutSetting(context.Background(), models.LaunchersManagedKey, []models.StoredLauncher{
-				{ManagedLauncher: proto.ManagedLauncher{Name: "first"}, Share: models.ShareNone},
-			}); err != nil {
-				t.Errorf("PutSetting managed launchers: %v", err)
+			// The model-config write path calls withFreshManagedSnapshot, the existing invalidation entry for the cache.
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/model-config/purposes/agent.new", strings.NewReader(`{"revision":0}`))
+			req.Header.Set(w.RoleHeader, "full")
+			rec := httptest.NewRecorder()
+			svc.ServeHTTP(rec, req)
+			if rec.Code == http.StatusInternalServerError {
+				t.Errorf("PUT model-config = %d %s", rec.Code, rec.Body.String())
 			}
-			// The direct store write bypasses the models component's cache invalidation; let its 5 s TTL pass.
-			time.Sleep(5*time.Second + 200*time.Millisecond)
 		}
 	}
 	h.onStart = func(_ *autoRetryHub, _ map[string]any) (string, error) {
@@ -1361,8 +1364,8 @@ func TestAutoRetryLauncherScopePrecheckNotSentDoesNotIncrementRetryCount(t *test
 		}
 		return "unexpected-second-call", nil
 	}
-	s := newAutoRetryService(t, h, st, []time.Duration{time.Millisecond, 2 * time.Millisecond})
-	_, todo := createAndWaitAutoRetryPlan(t, s, st, "launcher scope precheck not sent zero retries")
+	svc = newAutoRetryService(t, h, st, []time.Duration{time.Millisecond, 2 * time.Millisecond})
+	_, todo := createAndWaitAutoRetryPlan(t, svc, st, "launcher scope precheck not sent zero retries")
 	if !scopeRestricted.Load() {
 		t.Fatal("expected managed launcher scope restriction to trigger after new attempt save")
 	}

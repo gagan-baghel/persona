@@ -169,7 +169,14 @@ func storeIsComparable(st platform.Store) bool {
 	if st == nil {
 		return false
 	}
-	return reflect.TypeOf(st).Comparable()
+	return reflect.TypeOf(st).Comparable() && storeComparable(st, st)
+}
+
+// storeComparable compares two stores without panicking when a comparable shell (a struct with an any field, such
+// as DBOverride) holds an uncomparable value.
+func storeComparable(a, b platform.Store) (eq bool) {
+	defer func() { _ = recover() }()
+	return a == b
 }
 
 func (mc *managedLaunchersCache) nowLocked() time.Time {
@@ -180,7 +187,7 @@ func (mc *managedLaunchersCache) nowLocked() time.Time {
 }
 
 func (mc *managedLaunchersCache) storeMatchesLocked(st platform.Store) bool {
-	return mc.storeComparable && mc.store == st
+	return mc.storeComparable && storeComparable(mc.store, st)
 }
 
 func (mc *managedLaunchersCache) freshLocked(now time.Time) bool {
@@ -211,7 +218,7 @@ func (mc *managedLaunchersCache) loadOwned(ctx context.Context, st platform.Stor
 			mc.mu.Unlock()
 			return owned, gen, true
 		}
-		if mc.flight != nil && mc.flightComp && mc.flightStore == st && mc.flightGen == mc.gen {
+		if mc.flight != nil && mc.flightComp && storeComparable(mc.flightStore, st) && mc.flightGen == mc.gen {
 			flight := mc.flight
 			startGen := mc.flightGen
 			mc.mu.Unlock()
