@@ -241,9 +241,10 @@ type superviseSignal struct {
 	Thread *TodoThread
 	// Optional routine batching keeps these in memory only, after routing and before delivery. They are never part of
 	// a persisted relay payload: once admitted, the existing queue owns delivery.
-	batchTo    string
-	batchUntil time.Time
-	hold       supervisequeue.Hold // a put-back's wait before it is taken again; the same Key raised again keeps it
+	batchTo      string
+	batchUntil   time.Time
+	stalledShell string              // current stall identity, recomputed at final screening only
+	hold         supervisequeue.Hold // a put-back's wait before it is taken again; the same Key raised again keeps it
 	// digestUrgency is the in-memory fail-open urgency verdict for an optional digest Notice. Empty means not judged;
 	// routine permits the window, immediate releases at once. It is deliberately not persisted or sent to briefings.
 	digestUrgency string
@@ -258,7 +259,8 @@ type superviseSignal struct {
 	Outage *superviseOutage `json:"outage,omitempty"`
 	// JudgeDown: an unjudged stop because the judge itself failed (no model set up, or the service kept failing), not
 	// because it read the turn and could not tell. It is a notice (custodyClass): such stops are told together.
-	JudgeDown bool `json:"judge_down,omitempty"`
+	JudgeDown  bool `json:"judge_down,omitempty"`
+	Unfinished bool `json:"unfinished,omitempty"` // ordinary not_done judgment, never a decision or delivery failure
 	// DriftCheck carries a sanitized, read-only stage drift advisory attached during model_led supervision
 	// (supervise_drift.go), persisted on queued digests so rechecks render identically without extra model calls.
 	// DriftCheckRound and DriftCheckReopenedAt bind the advisory to the exact supervision round/reopen generation.

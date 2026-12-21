@@ -49,6 +49,9 @@ func senderOptionsAllowAutonomous(options []proto.SenderOption, defaultSender pr
 	if matched.Disabled {
 		return "outbound_sender_unavailable"
 	}
+	if proto.IsBotInviteSenderKey(matched.Key) {
+		return "outbound_bot_invite_owner_approval_required"
+	}
 	if matched.Identity != proto.OutboundIdentityBot {
 		return "outbound_user_identity_owner_approval_required"
 	}

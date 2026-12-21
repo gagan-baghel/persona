@@ -12,6 +12,7 @@ import (
 func TestMessageSendSenderAllowsAutonomous(t *testing.T) {
 	botEnabled := proto.SenderOption{Key: "larkcli:bot", Label: "Bot", Connector: "larkcli", Identity: proto.OutboundIdentityBot}
 	botDisabled := proto.SenderOption{Key: "larkcli:bot", Label: "Bot", Connector: "larkcli", Identity: proto.OutboundIdentityBot, Disabled: true}
+	botInviteEnabled := proto.SenderOption{Key: "larkcli:bot_invite", Label: "Invite bot & send as bot", Connector: "larkcli", Identity: proto.OutboundIdentityBot}
 	userEnabled := proto.SenderOption{Key: "plugone:user", Label: "Me", Connector: "plugone", Identity: proto.OutboundIdentityUser}
 	larkUserEnabled := proto.SenderOption{Key: "larkcli:user", Label: "Me", Connector: "larkcli", Identity: proto.OutboundIdentityUser}
 	unknownIdentity := proto.SenderOption{Key: "custom:sender", Label: "Custom", Connector: "custom", Identity: ""}
@@ -142,6 +143,27 @@ func TestMessageSendSenderAllowsAutonomous(t *testing.T) {
 			defaultSender: "larkcli:bot",
 			want:          false,
 		},
+		{
+			name:          "enabled_bot_invite_default_denied",
+			identity:      "bot",
+			options:       []proto.SenderOption{botDisabled, botInviteEnabled},
+			defaultSender: "larkcli:bot_invite",
+			want:          false,
+		},
+		{
+			name:          "disabled_bot_with_enabled_bot_invite_denied",
+			identity:      "bot",
+			options:       []proto.SenderOption{botDisabled, botInviteEnabled, larkUserEnabled},
+			defaultSender: "larkcli:bot",
+			want:          false,
+		},
+		{
+			name:          "bot_invite_identity_denied",
+			identity:      "bot_invite",
+			options:       []proto.SenderOption{botInviteEnabled},
+			defaultSender: "larkcli:bot_invite",
+			want:          false,
+		},
 	}
 
 	for _, tc := range cases {
@@ -160,6 +182,7 @@ func TestAllCardGatesEnforceOutboundSenderGuard(t *testing.T) {
 
 	botEnabled := proto.SenderOption{Key: "larkcli:bot", Label: "Bot", Connector: "larkcli", Identity: proto.OutboundIdentityBot}
 	botDisabled := proto.SenderOption{Key: "larkcli:bot", Label: "Bot", Connector: "larkcli", Identity: proto.OutboundIdentityBot, Disabled: true}
+	botInviteEnabled := proto.SenderOption{Key: "larkcli:bot_invite", Label: "Invite bot & send as bot", Connector: "larkcli", Identity: proto.OutboundIdentityBot}
 	userEnabled := proto.SenderOption{Key: "plugone:user", Label: "Me", Connector: "plugone", Identity: proto.OutboundIdentityUser}
 	unknownOpt := proto.SenderOption{Key: "custom:x", Label: "Custom", Connector: "custom"}
 
@@ -334,6 +357,24 @@ func TestAllCardGatesEnforceOutboundSenderGuard(t *testing.T) {
 			ix: proto.Interaction{
 				Kind: proto.IxPermission, ToolName: "message_send", OutwardWrite: true,
 				SenderOptions: []proto.SenderOption{botDisabled, botEnabled},
+				DefaultSender: "larkcli:bot",
+			},
+			wantReason: "outbound_sender_unavailable",
+		},
+		{
+			name: "message_send_enabled_bot_invite_default_denied",
+			ix: proto.Interaction{
+				Kind: proto.IxPermission, ToolName: "message_send", OutwardWrite: true,
+				SenderOptions: []proto.SenderOption{botDisabled, botInviteEnabled},
+				DefaultSender: "larkcli:bot_invite",
+			},
+			wantReason: "outbound_bot_invite_owner_approval_required",
+		},
+		{
+			name: "message_send_disabled_bot_with_enabled_bot_invite_denied",
+			ix: proto.Interaction{
+				Kind: proto.IxPermission, ToolName: "message_send", OutwardWrite: true,
+				SenderOptions: []proto.SenderOption{botDisabled, botInviteEnabled, userEnabled},
 				DefaultSender: "larkcli:bot",
 			},
 			wantReason: "outbound_sender_unavailable",
