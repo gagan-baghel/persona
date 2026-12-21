@@ -438,7 +438,7 @@ test('UI wiring, >=44vp touch targets, zero hex literals, and trilingual string 
   assert.match(adminPage, /this\.workspace\.setNextSuggestions\(this\.workspace\.capture\('\/api\/v1\/assistant'\), on\)/);
   assert.match(adminPage, /if \(on !== Wire\.bool\(this\.workspace\.assistantData, 'next_suggestions'\)\)/);
 
-  const cards = readEts('components/AssistantCards.ets');
+  const cards = readEts('components/AssistantPlanCard.ets');
   const decisionForm = readEts('components/InteractionDecisionForm.ets');
   assert.match(cards, /RuleSuggestionBar\(/);
   assert.match(decisionForm, /RuleSuggestionBar\(/);

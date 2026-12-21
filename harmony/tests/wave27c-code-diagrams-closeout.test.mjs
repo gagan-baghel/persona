@@ -68,7 +68,7 @@ const readEts = (rel) => readFile('entry/src/main/ets/' + rel);
 const readResource = (locale, file) => JSON.parse(readFile('entry/src/main/resources/' + locale + '/element/' + file));
 
 const { chatCodeLanguageLabel, chatCodeRuns } = await import('../entry/src/main/ets/core/ChatCode.ts');
-const { rewriteMathMarkdown, texFromMathUri, mathUriForTex } = await import('../entry/src/main/ets/core/MathMarkdown.ts');
+const { inlineMathSpans, rewriteMathMarkdown, texFromMathUri, mathUriForTex } = await import('../entry/src/main/ets/core/MathMarkdown.ts');
 const { parseMarkdown, markdownInlineText, markdownCodeSelection } = await import('../entry/src/main/ets/core/Markdown.ts');
 const {
   RENDER_CACHE_VERSION,
@@ -618,4 +618,35 @@ test('8. Wave 27C review regressions: Closeout found=false, transient abandonAct
   assert.match(idxSrc, /isSubagentChat/);
   const cmSrc = readEts('models/ClientModel.ets');
   assert.match(cmSrc, /canAutoRenameAgent[\s\S]*?subagent_transcript/);
+});
+
+test('MathMarkdown encodes parentheses in persona-math URIs, handles lone surrogates, and skips escaped backslashes in \\( ... \\)', () => {
+  const halfOpenRight = rewriteMathMarkdown('Range $[0, 1)$ and $\\left[0, \\infty\\right)$ here.');
+  const rightBlocks = parseMarkdown(halfOpenRight);
+  assert.equal(rightBlocks.length, 1);
+  const rightMath = rightBlocks[0].inlines.filter((n) => n.kind === 'math').map((n) => n.text);
+  assert.deepEqual(rightMath, ['[0, 1)', '\\left[0, \\infty\\right)']);
+  assert.equal(markdownInlineText(rightBlocks[0].inlines), 'Range [0, 1) and \\left[0, \\infty\\right) here.');
+
+  const halfOpenLeft = rewriteMathMarkdown('Domain $(0, 1]$ and $(-\\infty, 0]$ only.');
+  const leftBlocks = parseMarkdown(halfOpenLeft);
+  assert.equal(leftBlocks.length, 1);
+  const leftMath = leftBlocks[0].inlines.filter((n) => n.kind === 'math').map((n) => n.text);
+  assert.deepEqual(leftMath, ['(0, 1]', '(-\\infty, 0]']);
+  assert.equal(markdownInlineText(leftBlocks[0].inlines), 'Domain (0, 1] and (-\\infty, 0] only.');
+
+  const uri = mathUriForTex('[0, 1)');
+  assert.equal(uri.includes('(') || uri.includes(')'), false);
+  assert.equal(texFromMathUri(uri), '[0, 1)');
+
+  const surrogateUri = mathUriForTex('x=\uD800+1');
+  assert.equal(texFromMathUri(surrogateUri), 'x=\uFFFD+1');
+
+  const spansBreak = inlineMathSpans('Line \\(a \\\\) + b\\) end');
+  assert.equal(spansBreak.length, 1);
+  assert.equal(spansBreak[0].tex, 'a \\\\) + b');
+
+  const spansTrailingBreak = inlineMathSpans('End \\(a \\\\\\) ok');
+  assert.equal(spansTrailingBreak.length, 1);
+  assert.equal(spansTrailingBreak[0].tex, 'a \\\\');
 });

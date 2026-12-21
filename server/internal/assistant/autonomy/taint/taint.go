@@ -170,11 +170,11 @@ type handledHumanMsgEntry struct {
 //     id-less shares' and the message mark it took, whose message is remembered as run for ExternalDataTurnTTL; the
 //     message mark comes back to the head of the line instead while the queue a list last showed holds an input
 //     (queued_inputs.go): what a list shows only keeps a mark.
-//   - Owner spoke (ClearExternalDataTurnForHumanSend, ClearExternalDataTurnForUserSpoke): the marks of messages the
-//     owner's own devices shared (via: the share sheet, Siri) end, as before. The spoken message's own mark and every
-//     other message's stay, the line's and the running turn's alike, and so do the marks tools set, whether or not a
-//     turn is seen running: the session list may not show a tool's turn yet, and a side chat's tools mark its parent
-//     conversation, which may be idle.
+//   - Owner spoke (ClearExternalDataTurnForHumanSend, ClearExternalDataTurnForUserSpoke): words with no third-party
+//     content end the marks of the running turns (the ones their starts took, the node reports running, and tools
+//     set) and those of what the owner's own devices shared (via: the share sheet, Siri), but the spoken message's
+//     own; the line's other marks, whose messages have not run, stay (clearAllExternalMarksLocked). Words carrying
+//     third-party content end only the shared ones (ownerSpokeLocked).
 //   - The node reports which message its numbered turn opens with, or takes in, and when the turn ends, and when a
 //     message it held goes in (node_turns.go): the message's mark becomes that turn's, wherever it was, until the node
 //     reports that turn, or a later one of its process, over.
@@ -746,6 +746,26 @@ func (e *Tracker) ownerSpokeLocked(machine, session, keep string) {
 // (ownerSpokeLocked) when a verified owner message is accepted by SendParams, and records clientMsgID (or a text digest
 // when no client_msg_id was provided) so a delayed session.user_spoke for that same message cannot end the mark of a
 // message shared after it.
+// clearAllExternalMarksLocked clears prior session external-data turn marks when the
+// authenticated owner starts a clean new turn (preserving queued future third-party relays
+// in extDataLines that have not yet started, and preserving keep if non-empty).
+func (e *Tracker) clearAllExternalMarksLocked(machine, session, keep string) {
+	ends := func(m externalDataMark) bool { return keep == "" || m.id != keep }
+	for _, marks := range []map[externalDataKey]externalDataMark{e.extDataShares, e.extDataTaken, e.extDataTurns} {
+		forTurnKeys(marks, machine, session, func(k externalDataKey, m externalDataMark) {
+			if ends(m) {
+				delete(marks, k)
+			}
+		})
+	}
+	if line := e.extDataLines[session]; len(line) > 0 {
+		e.setLineLocked(session, slices.DeleteFunc(line, func(m externalDataMark) bool {
+			return m.on(machine) && m.reason == reasonShareVia && ends(m)
+		}), e.nowUTC())
+	}
+	e.nodeTaintsLocked(machine, session, e.nowUTC(), ends) // the marks of the turns the node reports running (node_turns.go)
+}
+
 func (e *Tracker) ClearExternalDataTurnForHumanSend(machine, session, clientMsgID, text string, now time.Time) {
 	if e == nil {
 		return
@@ -758,9 +778,11 @@ func (e *Tracker) ClearExternalDataTurnForHumanSend(machine, session, clientMsgI
 	machine = strings.TrimSpace(machine)
 	token := handledHumanToken(clientMsgID, text)
 	e.mu.Lock()
-	e.ownerSpokeLocked(machine, session, "")
 	if DetectExternalDataTurn(text, nil, false) == "" {
+		e.clearAllExternalMarksLocked(machine, session, "")
 		e.clearSessionContentTaintLocked(machine, session, now)
+	} else {
+		e.ownerSpokeLocked(machine, session, "")
 	}
 	e.placeInputLocked(machine, session, token, now) // it may wait behind a turn (queued_inputs.go)
 	if token != "" {
@@ -826,9 +848,11 @@ func (e *Tracker) ClearExternalDataTurnForUserSpoke(ctx context.Context, machine
 	if indirect {
 		return
 	}
-	e.ownerSpokeLocked(machine, session, strings.TrimSpace(clientMsgID))
 	if DetectExternalDataTurn(text, nil, false) == "" {
+		e.clearAllExternalMarksLocked(machine, session, strings.TrimSpace(clientMsgID))
 		e.clearSessionContentTaintLocked(machine, session, now)
+	} else {
+		e.ownerSpokeLocked(machine, session, strings.TrimSpace(clientMsgID))
 	}
 }
 

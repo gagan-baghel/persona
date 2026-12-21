@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -29,9 +30,11 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/hub/upgradetest"
+	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+	"github.com/nwverse/persona/server/internal/update"
 )
 
 func TestConversationPinsForwarding(t *testing.T) {
@@ -842,5 +845,19 @@ func TestCallBusHandoverAbortBypassesActiveHold(t *testing.T) {
 		},
 		&h.bus.handover,
 		func(ctx context.Context, m string, p, out any) error { return h.callBus(ctx, busAssistant, m, p, out) },
+	)
+}
+
+func TestChildModeProbationExitHaltsRespawnAndRollsBackImmediately(t *testing.T) {
+	h := newTestHub(t)
+	h.cfg, h.bus.idents = &Config{Listen: "127.0.0.1:0"}, &memIdents{}
+	upgradetest.RunChildProbationFailFastScenario(t,
+		func(slot *hubedge.Slot, dir string) { h.slot, h.upd = slot, newUpdater(h); h.upd.dir = dir },
+		func(fn func(context.Context) (*exec.Cmd, error)) func() {
+			prev := assistantCommand
+			assistantCommand = fn
+			return func() { assistantCommand = prev }
+		},
+		h.superviseAssistant, func(ctx context.Context, p update.Pending) { h.upd.confirm(ctx, p) }, func() bool { return h.bus.handover.IsHolding(busAssistant) },
 	)
 }

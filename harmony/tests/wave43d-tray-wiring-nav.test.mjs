@@ -269,7 +269,7 @@ test('Wave43D Area 1: Live ConversationTray wiring in AssistantFeed, AssistantCa
   assert.deepEqual(archiveMarks, [['m1', 'chat-a', true], ['m1', 'chat-a', false]]);
 
   // Static verification of AssistantCards & ClientModel wiring
-  const cardsSrc = readEts('components/AssistantCards.ets');
+  const cardsSrc = readEts('components/AssistantCards.ets') + '\n' + readEts('components/AssistantPlanCard.ets');
   assert.match(cardsSrc, /parseConversationTray\(/);
   assert.match(cardsSrc, /acceptConversationTray\(/);
   assert.match(cardsSrc, /keptServerTray/);
@@ -553,6 +553,7 @@ test('Wave43D Area 4: BotMux timestamp wiring + remaining 5.8 TimeRule call site
   const ownedUiFiles = [
     'models/AssistantFeed.ets',
     'components/AssistantCards.ets',
+    'components/AssistantPlanCard.ets',
     'models/ClientModel.ets',
     'models/SessionArchive.ets',
     'components/Conversation.ets',

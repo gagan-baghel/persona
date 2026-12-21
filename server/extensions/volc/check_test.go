@@ -10,7 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/coder/websocket"
 
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -406,4 +410,190 @@ func TestCheckSettingsVoiceChangeWhileReadAnswersOffDoesNotReuseOldTTS(t *testin
 	if r := restarted.checkSettings(context.Background(), reEnable, "good-key", restarted.client); r.Ok {
 		t.Fatalf("re-enabling read_answers skipped TTS probe for untested voice %s: %+v", Voices[2], r)
 	}
+}
+
+func TestMidflightCancelPreservesStatusBoardAndCooldown(t *testing.T) {
+	t.Run("statusAction canceled mid-probe preserves board and cooldown", func(t *testing.T) {
+		fast(t)
+		fv := fake(t)
+		dir := t.TempDir()
+
+		pl := testPlugin(t, settingsForm{}, "good-key")
+		pl.board.load(dir, fingerprint(pl.cred, pl.form))
+		if r := pl.checkSettings(context.Background(), settingsForm{}, "good-key", pl.client); !r.Ok {
+			t.Fatalf("seed checkSettings: %+v", r)
+		}
+
+		// Block the next ASR dial and TTS request until canceled.
+		origDial := asrDial
+		entered := make(chan struct{})
+		var enterOnce sync.Once
+		block := true
+		var blockMu sync.Mutex
+		asrDial = func(ctx context.Context, url string, h http.Header) (*websocket.Conn, *http.Response, error) {
+			blockMu.Lock()
+			b := block
+			blockMu.Unlock()
+			if b {
+				enterOnce.Do(func() { close(entered) })
+				<-ctx.Done()
+				return nil, nil, ctx.Err()
+			}
+			return origDial(ctx, url, h)
+		}
+		t.Cleanup(func() { asrDial = origDial })
+
+		origTTS := ttsURL
+		ttsQuit := make(chan struct{})
+		hangTTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+			case <-ttsQuit:
+			}
+		}))
+		t.Cleanup(func() {
+			ttsURL = origTTS
+			close(ttsQuit)
+			hangTTS.Close()
+		})
+		ttsURL = hangTTS.URL
+
+		ctx, cancel := context.WithCancel(context.Background())
+		uiReq := &ext.UIRequest{UIParams: wire.UIParams{Contribution: StatusPage, Action: "test", Locale: "en"}}
+		done := make(chan error, 1)
+		go func() {
+			_, err := pl.statusAction(ctx, uiReq)
+			done <- err
+		}()
+		select {
+		case <-entered:
+		case <-time.After(3 * time.Second):
+			cancel()
+			t.Fatal("probe did not start ASR dial")
+		}
+		cancel()
+
+		if err := <-done; err != context.Canceled {
+			t.Fatalf("statusAction err = %v, want context.Canceled", err)
+		}
+
+		// Both in-memory board and persisted status.json must retain healthy ASR and TTS.
+		if asr, tts := pl.board.get(); asr == nil || !asr.OK || tts == nil || !tts.OK {
+			t.Fatalf("in-memory board poisoned by mid-flight cancel: asr=%+v tts=%+v", asr, tts)
+		}
+		reloaded := testPlugin(t, settingsForm{}, "good-key")
+		reloaded.board.load(dir, fingerprint(reloaded.cred, reloaded.form))
+		if asr, tts := reloaded.board.get(); asr == nil || !asr.OK || tts == nil || !tts.OK {
+			t.Fatalf("status.json poisoned by mid-flight cancel: asr=%+v tts=%+v", asr, tts)
+		}
+
+		// Unblock upstream and verify the canceled test did not burn testInterval cooldown.
+		blockMu.Lock()
+		block = false
+		blockMu.Unlock()
+		ttsURL = origTTS
+		before := fv.Count()
+		if _, err := pl.statusAction(context.Background(), uiReq); err != nil {
+			t.Fatalf("follow-up statusAction: %v", err)
+		}
+		if fv.Count() != before+1 {
+			t.Fatalf("mid-flight canceled statusAction burned testInterval cooldown: sessions=%d, want %d", fv.Count(), before+1)
+		}
+	})
+
+	t.Run("checkSettings canceled mid-probe does not poison active board", func(t *testing.T) {
+		fast(t)
+		_ = fake(t)
+		dir := t.TempDir()
+
+		off := false
+		pl := testPlugin(t, settingsForm{ReadAnswers: &off}, "good-key")
+		pl.board.load(dir, fingerprint(pl.cred, pl.form))
+		pl.board.set(serviceASR, nil, 0, sourceTest)
+
+		entered := make(chan struct{})
+		var enterOnce sync.Once
+		origTTS := ttsURL
+		ttsQuit := make(chan struct{})
+		hangTTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			enterOnce.Do(func() { close(entered) })
+			select {
+			case <-r.Context().Done():
+			case <-ttsQuit:
+			}
+		}))
+		t.Cleanup(func() {
+			ttsURL = origTTS
+			close(ttsQuit)
+			hangTTS.Close()
+		})
+		ttsURL = hangTTS.URL
+
+		ctx, cancel := context.WithCancel(context.Background())
+		on := true
+		done := make(chan wire.SettingsCheckResult, 1)
+		go func() {
+			done <- pl.checkSettings(ctx, settingsForm{ReadAnswers: &on}, "good-key", pl.client)
+		}()
+		select {
+		case <-entered:
+		case <-time.After(3 * time.Second):
+			cancel()
+			t.Fatal("checkSettings did not start TTS probe")
+		}
+		cancel()
+		<-done
+
+		if asr, tts := pl.board.get(); asr == nil || !asr.OK || tts != nil {
+			t.Fatalf("active board poisoned by canceled checkSettings: asr=%+v tts=%+v", asr, tts)
+		}
+		reloaded := testPlugin(t, settingsForm{ReadAnswers: &off}, "good-key")
+		reloaded.board.load(dir, fingerprint(reloaded.cred, reloaded.form))
+		if asr, tts := reloaded.board.get(); asr == nil || !asr.OK || tts != nil {
+			t.Fatalf("status.json poisoned by canceled checkSettings: asr=%+v tts=%+v", asr, tts)
+		}
+	})
+
+	t.Run("statusAction upstream timeout still records failure", func(t *testing.T) {
+		fast(t)
+		_ = fake(t)
+		oldCheckMost := checkMost
+		checkMost = 60 * time.Millisecond
+		t.Cleanup(func() { checkMost = oldCheckMost })
+
+		origDial := asrDial
+		asrDial = func(ctx context.Context, url string, h http.Header) (*websocket.Conn, *http.Response, error) {
+			<-ctx.Done()
+			return nil, nil, ctx.Err()
+		}
+		t.Cleanup(func() { asrDial = origDial })
+
+		origTTS := ttsURL
+		ttsQuit := make(chan struct{})
+		hangTTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+			case <-ttsQuit:
+			}
+		}))
+		t.Cleanup(func() {
+			ttsURL = origTTS
+			close(ttsQuit)
+			hangTTS.Close()
+		})
+		ttsURL = hangTTS.URL
+
+		pl := testPlugin(t, settingsForm{}, "good-key")
+		uiReq := &ext.UIRequest{UIParams: wire.UIParams{Contribution: StatusPage, Action: "test", Locale: "en"}}
+		res, err := pl.statusAction(context.Background(), uiReq)
+		if err != nil {
+			t.Fatalf("timeout statusAction returned error: %v", err)
+		}
+		if res == nil || res.View == nil {
+			t.Fatalf("expected status view on timeout, got %+v", res)
+		}
+		if asr, tts := pl.board.get(); asr == nil || asr.OK || asr.Kind != failNetwork || tts == nil || tts.OK || tts.Kind != failNetwork {
+			t.Fatalf("expected failNetwork recorded on upstream timeout, got asr=%+v tts=%+v", asr, tts)
+		}
+	})
 }

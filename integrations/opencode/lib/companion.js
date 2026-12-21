@@ -1254,13 +1254,32 @@ export function createOpencodeCompanion(options = {}) {
       case 'tool_call': {
         rt.streamEnd(id); flushLiveText(s)
         const cid = upd.toolCallId || `call_${now()}`, name = acpToolRawName(upd)
-        const item = appendLiveItem(s, { role: 'assistant', kind: 'tool_use', tool_name: toolName(name), tool_use_id: cid, tool_input: toolInput(name, upd.rawInput) })
-        s.activeTools.set(cid, { item, name, c: Array.isArray(upd.content) ? upd.content : [], r: upd.rawOutput })
+        const rawInput = upd.rawInput && typeof upd.rawInput === 'object' && !Array.isArray(upd.rawInput) && Object.keys(upd.rawInput).length > 0 ? upd.rawInput : undefined
+        const item = appendLiveItem(s, { role: 'assistant', kind: 'tool_use', tool_name: toolName(name), tool_use_id: cid, tool_input: toolInput(name, rawInput) })
+        s.activeTools.set(cid, { item, name, kind: upd.kind, title: upd.title, rawInput, c: Array.isArray(upd.content) ? upd.content : [], r: upd.rawOutput })
         pushLiveSnapshot(s); break
       }
       case 'tool_call_update': {
         const cid = upd.toolCallId, t = (cid && s.activeTools.get(cid)) || { c: [] }
-        if (t.item && upd.rawInput && typeof upd.rawInput === 'object') { t.item.tool_input = toolInput(t.name, upd.rawInput); pushLiveUpdate(s, t.item) }
+        if (t.item) {
+          const hasKind = typeof upd.kind === 'string' && Boolean(upd.kind.trim())
+          const hasInput = Boolean(upd.rawInput && typeof upd.rawInput === 'object' && !Array.isArray(upd.rawInput) && Object.keys(upd.rawInput).length > 0)
+          if (hasKind) t.kind = upd.kind
+          if (!t.title && typeof upd.title === 'string' && upd.title.trim()) t.title = upd.title
+          if (hasInput) t.rawInput = upd.rawInput
+          const nextName = (hasKind || hasInput || t.name === 'tool') ? acpToolRawName({ kind: t.kind, title: t.title, rawInput: t.rawInput }) : t.name
+          const nameChanged = nextName !== t.name
+          if (nameChanged) {
+            t.name = nextName
+            t.item.tool_name = toolName(nextName)
+          }
+          if (hasInput || (nameChanged && t.rawInput)) {
+            t.item.tool_input = toolInput(t.name, t.rawInput)
+            pushLiveUpdate(s, t.item)
+          } else if (nameChanged) {
+            pushLiveUpdate(s, t.item)
+          }
+        }
         if (Array.isArray(upd.content) && upd.content.length) t.c = upd.content
         if (upd.rawOutput != null) t.r = upd.rawOutput
         const err = upd.status === 'failed' || upd.status === 'error'

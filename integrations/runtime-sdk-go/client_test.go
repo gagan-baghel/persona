@@ -1,12 +1,14 @@
 package runtimesdk
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -1560,6 +1562,388 @@ func TestClientPublishDescriptorConcurrentMatchesFinalWireOrder(t *testing.T) {
 		if lastEvent.Descriptor.DisplayName != got.Descriptor.DisplayName {
 			t.Fatalf("round %d wire/state mismatch: last driver.descriptor.changed=%q, driver.descriptor=%q",
 				round, lastEvent.Descriptor.DisplayName, got.Descriptor.DisplayName)
+		}
+	}
+}
+
+func TestClientPostHelloHubDuringOnHelloPreservesOrder(t *testing.T) {
+	ctx := testCtx(t)
+	hubDown := false
+	node := startFakeNode(t, fakeNodeOptions{
+		HubConnected: &hubDown,
+	})
+
+	helloEntered := make(chan struct{})
+	releaseHello := make(chan struct{})
+	hubEventSeen := make(chan struct{}, 1)
+
+	var (
+		mu          sync.Mutex
+		helloExited bool
+		hubDuring   bool
+		hubHistory  []bool
+	)
+	hubDone := make(chan struct{}, 4)
+
+	client, err := NewClient(Config{
+		Runtime:    "post-hello-order",
+		SocketPath: node.socketPath,
+		OnHello: func(_ HelloResponse) {
+			close(helloEntered)
+			<-releaseHello
+			mu.Lock()
+			helloExited = true
+			mu.Unlock()
+		},
+		OnHub: func(connected bool) {
+			mu.Lock()
+			if !helloExited {
+				hubDuring = true
+			}
+			hubHistory = append(hubHistory, connected)
+			mu.Unlock()
+			select {
+			case hubDone <- struct{}{}:
+			default:
+			}
+		},
+		OnEvent: func(event string, _ json.RawMessage) {
+			if event == EventRuntimeHub {
+				select {
+				case hubEventSeen <- struct{}{}:
+				default:
+				}
+			}
+		},
+		BaseRetry: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+
+	if err := client.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	select {
+	case <-helloEntered:
+	case <-ctx.Done():
+		t.Fatal("OnHello was not invoked")
+	}
+
+	// Send runtime.hub(true) while OnHello is still running.
+	hubUp := true
+	if err := node.NotifyClient(EventRuntimeHub, RuntimeHubEvent{Connected: &hubUp}); err != nil {
+		close(releaseHello)
+		t.Fatalf("NotifyClient(runtime.hub): %v", err)
+	}
+	select {
+	case <-hubEventSeen:
+	case <-ctx.Done():
+		close(releaseHello)
+		t.Fatal("runtime.hub event was not processed during OnHello")
+	}
+	close(releaseHello)
+
+	// Wait until both initial false and post-hello true callbacks have been delivered.
+	for range 2 {
+		select {
+		case <-hubDone:
+		case <-ctx.Done():
+			mu.Lock()
+			got := append([]bool(nil), hubHistory...)
+			mu.Unlock()
+			t.Fatalf("timed out waiting for OnHub callbacks; got=%v", got)
+		}
+	}
+
+	mu.Lock()
+	gotHistory := append([]bool(nil), hubHistory...)
+	gotDuring := hubDuring
+	mu.Unlock()
+
+	if gotDuring {
+		t.Fatalf("OnHub fired before OnHello completed; history=%v", gotHistory)
+	}
+	if !reflect.DeepEqual(gotHistory, []bool{false, true}) {
+		t.Fatalf("OnHub history = %v, want [false true]", gotHistory)
+	}
+	if !client.HubConnected() {
+		t.Fatal("HubConnected() = false, want true")
+	}
+}
+
+func TestClientPostHelloBurstDoesNotClobberHubOrKeepSessions(t *testing.T) {
+	for round := range 8 {
+		ctx := testCtx(t)
+
+		serverDone := make(chan struct{})
+		dialed := false
+		var dialMu sync.Mutex
+
+		var (
+			mu         sync.Mutex
+			helloDone  bool
+			hubBefore  bool
+			hubHistory []bool
+		)
+		hubReceived := make(chan bool, 4)
+		keepSeen := make(chan struct{}, 1)
+
+		client, err := NewClient(Config{
+			Runtime: "post-hello-burst",
+			Dial: func(dialCtx context.Context, _ string) (net.Conn, error) {
+				dialMu.Lock()
+				already := dialed
+				dialed = true
+				dialMu.Unlock()
+				if already {
+					<-dialCtx.Done()
+					return nil, dialCtx.Err()
+				}
+				cConn, sConn := net.Pipe()
+				go func() {
+					defer close(serverDone)
+					defer sConn.Close()
+					r := bufio.NewReader(sConn)
+					line, err := r.ReadBytes('\n')
+					if err != nil {
+						return
+					}
+					var req wireFrame
+					if err := json.Unmarshal(line, &req); err != nil {
+						return
+					}
+					// Write hello reply plus queued runtime.hub and runtime.keep
+					// notifications in a single buffer, mirroring rpc.AfterReply.
+					burst := fmt.Sprintf(
+						`{"id":%q,"result":{"protocol":1,"hub":false,"features":["prefer_running","keep_sessions"],"keep_sessions":["s-old"]}}`+"\n"+
+							`{"event":"runtime.hub","params":{"connected":true}}`+"\n"+
+							`{"event":"runtime.keep","params":{"sessions":["s-new-1","s-new-2"]}}`+"\n",
+						req.ID,
+					)
+					if _, err := sConn.Write([]byte(burst)); err != nil {
+						return
+					}
+					// Keep the pipe open until client closes.
+					_, _ = r.ReadByte()
+				}()
+				return cConn, nil
+			},
+			OnHello: func(_ HelloResponse) {
+				mu.Lock()
+				helloDone = true
+				mu.Unlock()
+			},
+			OnHub: func(connected bool) {
+				mu.Lock()
+				if !helloDone {
+					hubBefore = true
+				}
+				hubHistory = append(hubHistory, connected)
+				mu.Unlock()
+				select {
+				case hubReceived <- connected:
+				default:
+				}
+			},
+			OnEvent: func(event string, _ json.RawMessage) {
+				if event == EventRuntimeKeep {
+					select {
+					case keepSeen <- struct{}{}:
+					default:
+					}
+				}
+			},
+			BaseRetry: 20 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("round %d NewClient: %v", round, err)
+		}
+
+		if err := client.Start(ctx); err != nil {
+			_ = client.Close()
+			t.Fatalf("round %d Start: %v", round, err)
+		}
+		if _, err := client.WaitReady(ctx); err != nil {
+			_ = client.Close()
+			t.Fatalf("round %d WaitReady: %v", round, err)
+		}
+		select {
+		case <-keepSeen:
+		case <-ctx.Done():
+			_ = client.Close()
+			t.Fatalf("round %d timed out waiting for runtime.keep event", round)
+		}
+
+		// Wait until OnHub reports true (after either [true] or [false, true]).
+		gotTrue := false
+		for !gotTrue {
+			select {
+			case v := <-hubReceived:
+				if v {
+					gotTrue = true
+				}
+			case <-ctx.Done():
+				_ = client.Close()
+				mu.Lock()
+				hist := append([]bool(nil), hubHistory...)
+				mu.Unlock()
+				t.Fatalf("round %d timed out waiting for OnHub(true); history=%v hubConnected=%v kept=%v",
+					round, hist, client.HubConnected(), client.KeptSessions())
+			}
+		}
+
+		hubConnected := client.HubConnected()
+		keptSessions := client.KeptSessions()
+
+		if err := client.Close(); err != nil {
+			t.Fatalf("round %d Close: %v", round, err)
+		}
+		<-serverDone
+
+		mu.Lock()
+		hist := append([]bool(nil), hubHistory...)
+		before := hubBefore
+		mu.Unlock()
+
+		if before {
+			t.Fatalf("round %d OnHub fired before OnHello completed: history=%v", round, hist)
+		}
+		if len(hist) == 0 || !hist[len(hist)-1] {
+			t.Fatalf("round %d final OnHub state = %v, want true", round, hist)
+		}
+		if !hubConnected {
+			t.Fatalf("round %d HubConnected() = false, want true (history=%v)", round, hist)
+		}
+		if !reflect.DeepEqual(keptSessions, []string{"s-new-1", "s-new-2"}) {
+			t.Fatalf("round %d KeptSessions() = %v, want [s-new-1 s-new-2]", round, keptSessions)
+		}
+	}
+}
+
+func TestClientReResolvesDefaultSocketPathAcrossStartupAndRotation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	node1 := startFakeNode(t, fakeNodeOptions{})
+	node2 := startFakeNode(t, fakeNodeOptions{})
+	missingPath := filepath.Join(t.TempDir(), "missing-runtime.sock")
+
+	// Phase 1: runtime starts before personad publishes its endpoint.
+	t.Setenv("PERSONA_RUNTIME_SOCKET", missingPath)
+
+	firstDialSeen := make(chan string, 1)
+	allowFirstDialFail := make(chan struct{})
+	var firstOnce sync.Once
+
+	var dialedMu sync.Mutex
+	var dialedAddrs []string
+
+	client, err := NewClient(Config{
+		Runtime:   "dynamic-endpoint",
+		BaseRetry: 10 * time.Millisecond,
+		MaxRetry:  20 * time.Millisecond,
+		Dial: func(dialCtx context.Context, addr string) (net.Conn, error) {
+			dialedMu.Lock()
+			dialedAddrs = append(dialedAddrs, addr)
+			dialedMu.Unlock()
+			if addr == missingPath {
+				firstOnce.Do(func() {
+					firstDialSeen <- addr
+					<-allowFirstDialFail
+				})
+			}
+			return dialDefault(dialCtx, addr)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+
+	if err := client.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	select {
+	case addr := <-firstDialSeen:
+		if addr != missingPath {
+			close(allowFirstDialFail)
+			t.Fatalf("first dialed addr = %q, want %q", addr, missingPath)
+		}
+	case <-ctx.Done():
+		close(allowFirstDialFail)
+		t.Fatal("timed out waiting for initial dial attempt")
+	}
+
+	// Simulate personad publishing its endpoint after the runtime already started.
+	t.Setenv("PERSONA_RUNTIME_SOCKET", node1.socketPath)
+	close(allowFirstDialFail)
+
+	if _, err := client.WaitReady(ctx); err != nil {
+		dialedMu.Lock()
+		got := append([]string(nil), dialedAddrs...)
+		dialedMu.Unlock()
+		t.Fatalf("client never picked up published endpoint after startup: %v (dialed=%v)", err, got)
+	}
+
+	// Phase 2: simulate personad restarting with a rotated endpoint (as on Windows runtime.pipe).
+	t.Setenv("PERSONA_RUNTIME_SOCKET", node2.socketPath)
+	node1.Close()
+
+	select {
+	case <-node2.helloCh:
+	case <-ctx.Done():
+		dialedMu.Lock()
+		got := append([]string(nil), dialedAddrs...)
+		dialedMu.Unlock()
+		t.Fatalf("client never reconnected to rotated endpoint %q (dialed=%v)", node2.socketPath, got)
+	}
+}
+
+func TestClientExplicitSocketPathStaysFixed(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	node1 := startFakeNode(t, fakeNodeOptions{})
+	node2 := startFakeNode(t, fakeNodeOptions{})
+	t.Setenv("PERSONA_RUNTIME_SOCKET", node2.socketPath)
+
+	var dialedMu sync.Mutex
+	var dialedAddrs []string
+
+	client, err := NewClient(Config{
+		Runtime:    "explicit-endpoint",
+		SocketPath: node1.socketPath,
+		BaseRetry:  10 * time.Millisecond,
+		MaxRetry:   20 * time.Millisecond,
+		Dial: func(dialCtx context.Context, addr string) (net.Conn, error) {
+			dialedMu.Lock()
+			dialedAddrs = append(dialedAddrs, addr)
+			dialedMu.Unlock()
+			return dialDefault(dialCtx, addr)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+
+	if err := client.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if _, err := client.WaitReady(ctx); err != nil {
+		t.Fatalf("WaitReady: %v", err)
+	}
+
+	dialedMu.Lock()
+	got := append([]string(nil), dialedAddrs...)
+	dialedMu.Unlock()
+	for _, addr := range got {
+		if addr != node1.socketPath {
+			t.Fatalf("explicit SocketPath dialed %q, want only %q", addr, node1.socketPath)
 		}
 	}
 }

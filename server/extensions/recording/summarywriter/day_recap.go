@@ -64,7 +64,7 @@ func (s *Service) WriteDayRecaps(ctx context.Context, max int) (int, error) {
 		if !exists || m.Kind != KindDay || m.Trimmed() {
 			continue
 		}
-		if m.RecapDue != nil && m.RecapDue.Revision >= m.Revision &&
+		if m.RecapDue != nil && m.RecapDue.Base == m.Base &&
 			(recapTargetFailed(m.RecapDue) || recapWaiting(m.RecapDue, now)) {
 			continue
 		}
@@ -103,24 +103,24 @@ func (s *Service) AskDayRecap(ctx context.Context, id string, silent bool) (*Day
 	if err != nil {
 		return nil, err
 	}
-	m, _, exists, err := s.loadMeta(ctx, did)
-	if err != nil {
-		return nil, err
-	}
-	if !exists {
-		return nil, ErrNotFound
-	}
-	if m.Trimmed() {
-		return nil, ErrTranscriptExpired
-	}
-	if m.Kind != KindDay {
-		return nil, errors.New("not an all-day recording")
-	}
-	if m.Chars == 0 {
-		return nil, ErrRecordingIncomplete
-	}
 	now := s.clock()
-	if _, err := s.commitMeta(ctx, did, func(cur *Meta) {
+	if _, err := s.commit(ctx, "", func(attempt int) (kbdoc.Commit, error) {
+		cur, curRev, exists, rerr := s.loadMeta(ctx, did)
+		if rerr != nil {
+			return kbdoc.Commit{}, rerr
+		}
+		if !exists {
+			return kbdoc.Commit{}, ErrNotFound
+		}
+		if cur.Trimmed() {
+			return kbdoc.Commit{}, ErrTranscriptExpired
+		}
+		if cur.Kind != KindDay {
+			return kbdoc.Commit{}, errors.New("not an all-day recording")
+		}
+		if cur.Chars == 0 {
+			return kbdoc.Commit{}, ErrRecordingIncomplete
+		}
 		targetSilent := silent && (cur.RecapDue == nil || cur.RecapDue.Silent)
 		cur.RecapAsks++
 		cur.RecapTargets++
@@ -129,6 +129,15 @@ func (s *Service) AskDayRecap(ctx context.Context, id string, silent bool) (*Day
 			To: coverageTo(cur), At: now, Silent: targetSilent,
 		}
 		planRecap(cur)
+		rawMeta, err := encodeMeta(cur)
+		if err != nil {
+			return kbdoc.Commit{}, err
+		}
+		return kbdoc.Commit{
+			DomainID:     did,
+			BaseRevision: curRev,
+			Docs:         []kbdoc.DocPart{{Kind: kbdoc.DocMeta, Content: rawMeta}},
+		}, nil
 	}); err != nil {
 		return nil, err
 	}
@@ -321,6 +330,7 @@ func (s *Service) runDayRecap(ctx context.Context, did kbdoc.DomainID) (*dayReca
 
 	var doc *recapDoc
 	var silent bool
+	var waitPush bool
 	_, err = s.commit(ctx, "", func(attempt int) (kbdoc.Commit, error) {
 		cur, curRev, exists, rerr := s.loadMeta(ctx, did)
 		if rerr != nil {
@@ -333,6 +343,7 @@ func (s *Service) runDayRecap(ctx context.Context, did kbdoc.DomainID) (*dayReca
 			return kbdoc.Commit{}, ErrTranscriptExpired
 		}
 		silent = cur.RecapDue != nil && cur.RecapDue.Silent
+		waitPush = cur.RecapWait
 		nextVersion := max(version, cur.RecapVersion+1)
 		rcCopy := *rc
 		rcCopy.Actions = append([]recapalgo.Action(nil), rc.Actions...)
@@ -380,8 +391,8 @@ func (s *Service) runDayRecap(ctx context.Context, did kbdoc.DomainID) (*dayReca
 	}
 
 	// Arm delivery to channels not yet receipted unless this run served a silent
-	// historical refresh.
-	if !silent && len(s.pushChannels) > 0 {
+	// historical refresh without an already-waiting evening push.
+	if (!silent || waitPush) && len(s.pushChannels) > 0 {
 		if err := s.armRecapPush(ctx, did); err != nil {
 			return nil, err
 		}
@@ -499,9 +510,16 @@ func (s *Service) recordRecapFailure(ctx context.Context, did kbdoc.DomainID, er
 	reason, timeout := classifyMinutesError(err)
 	becameFailed := false
 	_, commitErr := s.commitMeta(ctx, did, func(cur *Meta) {
-		if cur.RecapDue == nil || cur.RecapDue.Revision < cur.Revision {
-			cur.RecapDue = &RecapTarget{N: cur.RecapTargets + 1, Reason: "asked", Base: cur.Base, Revision: cur.Revision, At: now}
+		if cur.RecapDue == nil || cur.RecapDue.Base != cur.Base {
+			silent := cur.RecapDue != nil && cur.RecapDue.Silent
 			cur.RecapTargets++
+			cur.RecapDue = &RecapTarget{
+				N: cur.RecapTargets, Reason: "asked", Base: cur.Base,
+				Revision: cur.Revision, To: coverageTo(cur), At: now, Silent: silent,
+			}
+		} else if cur.RecapDue.Revision < cur.Revision {
+			cur.RecapDue.Revision = cur.Revision
+			cur.RecapDue.To = coverageTo(cur)
 		}
 		prev := cur.RecapState
 		cur.RecapDue.RetryAt = time.Time{}

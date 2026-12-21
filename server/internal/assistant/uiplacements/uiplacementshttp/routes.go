@@ -328,6 +328,14 @@ func (h handler) patch(w http.ResponseWriter, r *http.Request, st Store, owner a
 		reject(w, assistantwire.UIPlacementRejection{Code: assistantwire.UIPlacementRejectCodeInvalidOperation})
 		return
 	}
+	// The settings-row bridge can stage the canonical profile fold in the same checked transaction as the layout.
+	// Other Store implementations keep the historical single-row path below.
+	if owner.Kind == assistantwire.UIPlacementOwnerKindHubPublic && h.backgroundActivity.commitsProfileRow() {
+		if checked, ok := st.(checkedSettingsStore); ok {
+			h.patchChecked(w, r.Context(), checked, owner, view, req)
+			return
+		}
+	}
 	var result uiplacementsadapt.Record
 	var beforeRaw json.RawMessage
 	_, err = st.UpdateSetting(r.Context(), settingKey(owner), func(current json.RawMessage) (json.RawMessage, error) {

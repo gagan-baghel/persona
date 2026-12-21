@@ -3250,7 +3250,7 @@
   },
   {
     "name": "conversation_read",
-    "description": "Read messages (`id` from conversations_list or 8-char prefix; `turns` 2, max 10). If cut, page by `offset`.",
+    "description": "Read or search.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -3273,6 +3273,15 @@
         },
         "include_tools": {
           "type": "boolean"
+        },
+        "include_segments": {
+          "type": "boolean"
+        },
+        "segment": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
         },
         "max_bytes": {
           "type": "integer"
@@ -3436,7 +3445,7 @@
   },
   {
     "name": "conversation_new",
-    "description": "Open a requested chat; get ID and preset. For an explicitly requested new independent task, set task: true: its own managed task is bound before execution and it retains applicable shared memory. Reports via conversation_send; failure or silence leaves one notice. Honor read-only refusals.",
+    "description": "Open requested chat. Return ID/preset. Report via conversation_send, notify once on failure/silence. Honor read-only.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -3445,34 +3454,33 @@
       "properties": {
         "task": {
           "type": "boolean",
-          "description": "Create a managed task with independent working history and scoped shared memory; default false"
+          "description": "Only if requested: bind independent task with shared memory (default false)"
         },
         "text": {
           "type": "string",
-          "description": "Self-contained first message"
+          "description": "Standalone first message"
         },
         "machine_id": {
-          "type": "string",
-          "description": "Target computer"
+          "type": "string"
         },
         "tags": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "Only if asked; max 10 tags, 32 chars each"
+          "description": "If asked, max 10 of 32 chars"
         },
         "tier": {
           "type": "string",
-          "description": "Active preset or alias; unknown/incompatible refused"
+          "description": "Active preset/alias"
         },
         "pin": {
           "type": "boolean",
-          "description": "Request direction approval after turn one"
+          "description": "Seek direction approval after turn one"
         },
         "quote": {
           "type": "string",
-          "description": "“latest”, a message ID or the owner’s exact words"
+          "description": "latest, message ID or exact user quote"
         }
       }
     },
@@ -3557,6 +3565,22 @@
               "why"
             ],
             "properties": {
+              "task_type": {
+                "type": "string",
+                "enum": [
+                  "architecture",
+                  "complex_plan",
+                  "plan",
+                  "research",
+                  "development",
+                  "frontend",
+                  "review",
+                  "visual",
+                  "diagnose",
+                  "unknown"
+                ],
+                "description": "Kind."
+              },
               "read_scopes": {
                 "type": "object",
                 "description": "New worker MCP reads only. Use connector:id, ext:id or group:id. No DMs or local scripts.",
@@ -3884,7 +3908,7 @@
                   "research",
                   "coordinate"
                 ],
-                "description": "research to check another PR (no delivery_pr)"
+                "description": "Research only."
               },
               "completion_mode": {
                 "type": "string",
@@ -3938,7 +3962,7 @@
               },
               "continues": {
                 "type": "string",
-                "description": "prior todo+continues_why"
+                "description": "Prior todo"
               },
               "scope_revision": {
                 "type": "string"
@@ -3988,18 +4012,18 @@
               },
               "audience": {
                 "type": "string",
-                "description": "autonomous=caller; human=owner",
                 "enum": [
                   "human",
                   "autonomous"
-                ]
+                ],
+                "description": "Caller/owner."
               },
               "direction_id": {
                 "type": "string"
               },
               "part_of": {
                 "type": "string",
-                "description": "matter root; own acceptance"
+                "description": "Matter root"
               },
               "after": {
                 "type": "array",
@@ -4010,7 +4034,7 @@
               },
               "todo_id": {
                 "type": "string",
-                "description": "own todo, no live Agent"
+                "description": "Own todo"
               },
               "inbox_item": {
                 "type": "string",
@@ -4026,8 +4050,7 @@
                   "standard",
                   "fast",
                   "ultrafast"
-                ],
-                "description": "standard/fast/ultrafast speed"
+                ]
               },
               "effort": {
                 "type": "string"
@@ -5677,7 +5700,7 @@
   },
   {
     "name": "direction_name",
-    "description": "Name a direction (a leader conversation, one of assistant.leaders, current or ended): main conversation only. The name is what the app and the work-log extension show for the direction, so make it short and plain, the way the user calls that line of work (「Persona 产品」「基建」), never a conversation title with a date or kind in it. An empty name takes yours away: the direction then shows its knowledge-base project's name, else its conversation title without the date and kind. Whoever names it last, the user in the app or you, that name shows.",
+    "description": "Main only: name a current or ended direction for the app and work log. Use the owner’s short name without date or kind. Last edit wins. Clear to show the project name or cleaned chat title.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -6498,6 +6521,19 @@
               }
             }
           }
+        }
+      }
+    },
+    "defer_loading": true
+  },
+  {
+    "name": "direction_get",
+    "description": "Read direction settings, sessions, open tasks, deliveries and routines. Main supplies id. Directions can only read themselves.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
         }
       }
     },

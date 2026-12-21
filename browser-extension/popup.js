@@ -652,11 +652,13 @@ if (pickElementRetry) {
 }
 
 let urlRulesSaveTimer = null;
+let urlRulesSavedTimer = null;
 function flashUrlRulesSaved() {
   if (!urlRulesSaved) return;
   urlRulesSaved.hidden = false;
-  clearTimeout(urlRulesSaveTimer);
-  urlRulesSaveTimer = setTimeout(() => {
+  clearTimeout(urlRulesSavedTimer);
+  urlRulesSavedTimer = setTimeout(() => {
+    urlRulesSavedTimer = null;
     urlRulesSaved.hidden = true;
   }, 1400);
 }
@@ -670,6 +672,7 @@ urlRulesList.addEventListener("input", () => {
   renderRuleChips(urlRulesList.value);
   clearTimeout(urlRulesSaveTimer);
   urlRulesSaveTimer = setTimeout(async () => {
+    urlRulesSaveTimer = null;
     await saveUrlRules({ rulesText: urlRulesList.value });
     flashUrlRulesSaved();
   }, 350);

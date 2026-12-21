@@ -67,6 +67,9 @@ func (d *Default) resolve(ctx context.Context) (assistantwire.ModelBinding, erro
 	if !d.resolved {
 		d.resolved = true
 		if d.purpose, d.err = d.c.ModelPurposeDef(ctx, d.id); d.err == nil {
+			if m := poolMachine(ctx); m != "" {
+				d.purpose.MachineID = m
+			}
 			d.binding, d.speed, d.err = d.c.purposeBinding(ctx, d.id, d.purpose, true)
 		}
 	}

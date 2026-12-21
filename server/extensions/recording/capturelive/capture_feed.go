@@ -81,7 +81,14 @@ func (s *Service) handleFeed(w http.ResponseWriter, r *http.Request, id string) 
 
 	// The feed starts with the ready frame carrying the resume offset. The
 	// Core client treats "ready" as the first event and updates its position.
-	from := s.feedResumeFrom(id)
+	// Seed pos from the same sample offset so the first resumed binary frame
+	// is appended at N rather than at zero. Keeping the sample offset separate
+	// avoids a seconds→samples round trip after feedResumePosition divides by
+	// audioRate; the Core readLoop rounds ev.From*AudioRate to the same N.
+	resumePos, from := s.feedResumePosition(id)
+	f.mu.Lock()
+	f.pos = resumePos
+	f.mu.Unlock()
 	gaps := s.feedGaps(id, from)
 	if gaps == nil {
 		gaps = [][2]float64{}
@@ -262,22 +269,29 @@ func (f *feedConn) writeJSONFrame(v any) error {
 	if err := f.conn.Write(ctx, websocket.MessageText, raw); err != nil {
 		return err
 	}
-	if ev, ok := v.(feedEvent); ok {
-		if ev.Type == "line" {
-			f.mu.Lock()
-			f.lineCursor++
-			f.mu.Unlock()
-		}
-		if f.s.eventSink != nil {
-			f.s.eventSink(f.id, ev)
-		}
+	if ev, ok := v.(feedEvent); ok && ev.Type == "line" {
+		f.mu.Lock()
+		f.lineCursor++
+		f.mu.Unlock()
 	}
 	return nil
 }
 
-// writeEvent sends one typed feed event and updates line-cursor/sink bookkeeping.
+// writeEvent sends one unicast feed event and reports it exactly once to the
+// sink. Broadcasts write through writeJSONFrame directly and emit once for the
+// whole fan-out, so k connections never cause k+1 sink callbacks.
 func (f *feedConn) writeEvent(ev feedEvent) error {
-	return f.writeJSONFrame(ev)
+	if err := f.writeJSONFrame(ev); err != nil {
+		return err
+	}
+	f.s.emitEventSink(f.id, ev)
+	return nil
+}
+
+func (s *Service) emitEventSink(id string, ev feedEvent) {
+	if s.eventSink != nil {
+		s.eventSink(id, ev)
+	}
 }
 
 // hasActiveFeed reports whether id has an open feed connection.
@@ -292,22 +306,21 @@ func (s *Service) hasActiveFeed(id string) bool {
 	return false
 }
 
-func (s *Service) feedResumeFrom(id string) float64 {
+// feedResumePosition returns the next sample offset for id and its seconds
+// representation for the ready frame. Both AudioStore.confirmedTo and
+// recordingState.audioPos are sample counts at audioRate.
+func (s *Service) feedResumePosition(id string) (int64, float64) {
+	var pos int64
 	if s.audio == nil {
 		s.recMu.RLock()
-		st := s.recs[id]
-		pos := int64(0)
-		if st != nil {
+		if st := s.recs[id]; st != nil {
 			pos = st.audioPos
 		}
 		s.recMu.RUnlock()
-		return float64(pos) / audioRate
+	} else if st, err := s.audio.State(context.Background(), id); err == nil {
+		pos = st.confirmedTo
 	}
-	st, err := s.audio.State(context.Background(), id)
-	if err != nil {
-		return 0
-	}
-	return float64(st.confirmedTo) / audioRate
+	return pos, float64(pos) / audioRate
 }
 
 func (s *Service) feedGaps(id string, from float64) [][2]float64 {

@@ -194,6 +194,11 @@ func assessTurnResume(items []proto.Item, ownerID string, wantHash []byte, settl
 	continuationAnswered := false
 	for _, it := range items[ownerIndex+1:] {
 		if it.Kind == proto.KindNotice && it.Text == InterruptedNotice {
+			if ownerAnswered || continuationAnswered {
+				// A short-circuit cancel/interrupt emitted after a completed silent
+				// supervision_finish or final answer does not undo the completed turn.
+				continue
+			}
 			// Only the normalized user-Stop notice is terminal here. API/network
 			// errors may quote "interrupted" and are exactly the killed-request
 			// case this feature resumes; the durable Stop generation is separate.

@@ -167,16 +167,29 @@ func (s *Service) ActiveCount(kind Kind) int {
 	return n
 }
 
-// SnapshotActive returns the active recording ids for a kind filter.
+// SnapshotActive returns the active recording ids for a kind filter. An
+// activity with no projection state yet is not known to be terminal and stays
+// visible; once state exists, the same live predicate as GET /capture/active
+// removes stopped, complete, and ended recordings.
 func (s *Service) SnapshotActive(kind Kind) []string {
 	s.activeMu.Lock()
-	out := make([]string, 0, len(s.active))
+	ids := make([]string, 0, len(s.active))
 	for a := range s.active {
 		if kind == "" || a.kind == kind {
-			out = append(out, a.id)
+			ids = append(ids, a.id)
 		}
 	}
 	s.activeMu.Unlock()
+
+	s.recMu.RLock()
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if st := s.recs[id]; st != nil && !st.active() {
+			continue
+		}
+		out = append(out, id)
+	}
+	s.recMu.RUnlock()
 	return out
 }
 

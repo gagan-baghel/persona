@@ -16,13 +16,15 @@
 // mainland China, while this site is not (the Hong Kong entry). Only the icon_url the catalog names for that id is
 // fetched, only image types come back, and the response cannot run anything on this origin.
 
-// The page shows the public official market and nothing else: the catalog must say it was generated from this
-// repository, and every source link points into it.
+// The page shows the public official market and nothing else: the catalog must say it was generated from the
+// distribution repository, while source links point into the monorepo's extensions/ directory.
 export const MARKET_REPO = "nwverse/persona-extensions";
+export const SOURCE_REPO = "nwverse/persona";
 export const CATALOG_URL = `https://raw.githubusercontent.com/${MARKET_REPO}/main/persona-extensions.json`;
-const SOURCE_ROOT = `https://github.com/${MARKET_REPO}/`;
-// Bump when the slim shape changes, so no edge keeps serving the old shape.
-const CACHE_KEY = "https://extensions-catalog.invalid/v2";
+const MARKET_SOURCE_ROOT = `https://github.com/${MARKET_REPO}/`;
+const SOURCE_ROOT = `https://github.com/${SOURCE_REPO}/`;
+// Bump when the slim shape or canonical source URLs change, so no edge keeps serving stale links.
+const CACHE_KEY = "https://extensions-catalog.invalid/v3";
 export const FRESH_MS = 10 * 60 * 1000;
 const KEEP_SECONDS = 30 * 24 * 3600;
 const FETCH_TIMEOUT_MS = 8000;
@@ -65,8 +67,17 @@ export function slim(index) {
       description: str(m.description),
       version: str(m.version, 40),
       publisher: str(m.publisher, 80),
-      // Many manifests declare no homepage; every official extension's source is extensions/<id> in the repository.
-      source: httpsURL(m.homepage).startsWith(SOURCE_ROOT) ? httpsURL(m.homepage) : `${SOURCE_ROOT}tree/main/extensions/${encodeURIComponent(id)}`,
+      // Many manifests declare no homepage (or still carry the legacy market repo URL); map official extension
+      // source links to nwverse/persona/tree/main/extensions/<id> while keeping in-monorepo custom homepages.
+      source: (() => {
+        const hp = httpsURL(m.homepage);
+        if (hp.startsWith(SOURCE_ROOT)) return hp;
+        if (hp.startsWith(MARKET_SOURCE_ROOT)) {
+          const rest = hp.slice(MARKET_SOURCE_ROOT.length);
+          if (/^(?:tree|blob)\/main\/extensions\//.test(rest)) return SOURCE_ROOT + rest;
+        }
+        return `${SOURCE_ROOT}tree/main/extensions/${encodeURIComponent(id)}`;
+      })(),
       tags: (Array.isArray(entry.tags) ? entry.tags : []).map((t) => str(t, 40)).filter(Boolean).slice(0, 12),
       categories: [...new Set(categories)],
       pack: Array.isArray(m.extension_pack) && m.extension_pack.length > 0,

@@ -77,6 +77,62 @@ func TestLiveTranscriptionMapsFrames(t *testing.T) {
 	}
 }
 
+// TestBroadcastNotifiesEventSinkExactlyOnce pins the fan-out contract: each
+// broadcast is one source event for the sink, regardless of how many feeds
+// receive it, and a broadcast with no feeds still reaches the sink once.
+func TestBroadcastNotifiesEventSinkExactlyOnce(t *testing.T) {
+	sinkCh := make(chan feedEvent, 32)
+	s, _, _ := newTestService(t, WithLiveEventSink(func(_ string, ev feedEvent) {
+		sinkCh <- ev
+	}))
+
+	assertSinkEvent := func(want feedEvent) {
+		t.Helper()
+		select {
+		case got := <-sinkCh:
+			if got.Type != want.Type || got.Code != want.Code || got.N != want.N || got.Text != want.Text {
+				t.Fatalf("sink event = %+v, want %+v", got, want)
+			}
+		default:
+			t.Fatalf("sink missing %s event", want.Type)
+		}
+		// broadcast invokes its callbacks synchronously before returning, so
+		// any k+1 duplicate is already queued here.
+		select {
+		case extra := <-sinkCh:
+			t.Fatalf("sink received duplicate after %s: %+v", want.Type, extra)
+		default:
+		}
+	}
+
+	noFeed := feedEvent{Type: "problem", Code: "no_feed"}
+	s.broadcast("rec-broadcast", noFeed)
+	assertSinkEvent(noFeed)
+
+	c1 := dialFeed(t, s, "rec-broadcast")
+	c2 := dialFeed(t, s, "rec-broadcast")
+	// ready is written only after the feed is registered, so receiving both
+	// frames guarantees the two-connection fan-out is observable.
+	_ = readFeedEvent(t, c1)
+	_ = readFeedEvent(t, c2)
+
+	events := []feedEvent{
+		{Type: "line", N: 1, Start: 0, End: 1, Text: "hello"},
+		{Type: "interim", Start: 1, Text: "hel"},
+		{Type: "problem", Code: "session_dropped"},
+	}
+	for _, want := range events {
+		s.broadcast("rec-broadcast", want)
+		assertSinkEvent(want)
+		for i, c := range []*wsClient{c1, c2} {
+			got := readFeedEvent(t, c)
+			if got.Type != want.Type || got.Code != want.Code || got.N != want.N || got.Text != want.Text {
+				t.Fatalf("feed %d event = %+v, want %+v", i+1, got, want)
+			}
+		}
+	}
+}
+
 // TestLiveTranscriptionDialFailure verifies a dial error is classified.
 func TestLiveTranscriptionDialFailure(t *testing.T) {
 	s, _, _ := newTestService(t)

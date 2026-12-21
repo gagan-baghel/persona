@@ -102,3 +102,22 @@ func TestExtractSummaryExtractsAgentMessageItemPreview(t *testing.T) {
 		})
 	}
 }
+
+func TestExtractSummaryExtractsHistoryMutationDisplayCompletionsPreview(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	body := "" +
+		`{"timestamp":"2026-12-21T09:00:00Z","type":"session_meta","payload":{"id":"44444444-5555-4666-8777-888888888888","cwd":"/work"}}` + "\n" +
+		`{"timestamp":"2026-12-21T09:00:01Z","type":"history_mutation","payload":{"version":1,"turn_id":"t-1","items":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"raw model context should not leak"}]}],"display_completions":[{"item":{"type":"UserMessage","id":"u-1","content":[{"type":"text","text":"check status"}]}},{"item":{"type":"Reasoning","id":"r-1","summary":[{"type":"summary_text","text":"thinking"}]}},{"item":{"type":"AgentMessage","id":"a-1","content":[{"type":"Text","text":"Checking repo first."}]}},{"item":{"type":"AgentMessage","id":"a-2","content":[{"type":"Text","text":"Final mutation reply."}]}},{"item":{"type":"AgentMessage","id":"a-3","status":"in_progress","text":"streaming draft"}}]}}` + "\n" +
+		`{"timestamp":"2026-12-21T09:00:02Z","type":"history_mutation","payload":{"version":1,"turn_id":"t-2","items":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"later raw context only"}]}]}}` + "\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sum, err := extractSummary(path)
+	if err != nil {
+		t.Fatalf("extractSummary: %v", err)
+	}
+	if sum.LastText != "Final mutation reply." {
+		t.Fatalf("LastText = %q, want %q", sum.LastText, "Final mutation reply.")
+	}
+}

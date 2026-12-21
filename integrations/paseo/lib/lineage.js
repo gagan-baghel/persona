@@ -47,8 +47,9 @@ export function readHead(path, id) {
       }
     })
     if (!records[0]) return undefined
-    const from = records[0].forkedFrom?.sessionId
-    const parent = typeof from === 'string' && CLAUDE_ID.test(from) && from !== id ? from : undefined
+    const parent = records
+      .map((r) => r?.forkedFrom?.sessionId)
+      .find((from) => typeof from === 'string' && CLAUDE_ID.test(from) && from !== id)
     const startedAt = records.map((r) => Date.parse(r?.timestamp)).find((t) => Number.isFinite(t))
     return { parent, startedAt }
   } catch {

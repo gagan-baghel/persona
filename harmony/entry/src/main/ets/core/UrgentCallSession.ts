@@ -787,6 +787,7 @@ export class UrgentCallStateMachine {
   startRinging(info: UrgentCallInfo): void {
     this.info = info;
     this.phase = 'ringing';
+    this.card = undefined;
     this.pending = undefined;
     this.lines = [];
     this.muted = false;
@@ -798,7 +799,25 @@ export class UrgentCallStateMachine {
   }
 
   attachCard(card: UrgentCallCardInput | undefined): void {
-    this.card = card && card.answerableHere ? card : undefined;
+    if (this.phase === 'ended') {
+      this.card = undefined;
+      this.pending = undefined;
+      return;
+    }
+    const nextCard = card && card.answerableHere ? card : undefined;
+    const sameCard = !!nextCard &&
+      !!this.card &&
+      nextCard.id === this.card.id &&
+      nextCard.kind === this.card.kind &&
+      nextCard.summary === this.card.summary &&
+      nextCard.question === this.card.question;
+    this.card = nextCard;
+    if (!sameCard && this.pending) {
+      this.pending = undefined;
+      if (this.phase === 'confirming') {
+        this.phase = 'listening';
+      }
+    }
   }
 
   answer(nowMs: number): void {
@@ -845,6 +864,10 @@ export class UrgentCallStateMachine {
    * Never resolves immediately — requires an explicit `confirm` read-back step.
    */
   offerDecision(reply: UrgentCallReply, fromTap: boolean = false): UrgentCallTurnOutcome {
+    if (this.phase === 'ended') {
+      this.pending = undefined;
+      return { kind: 'noop', prompt: '', forwardedText: '', resolvedCardId: '', resolvedSaid: '' };
+    }
     const card = this.card;
     if (!card || !card.answerableHere) {
       this.pending = undefined;
@@ -919,11 +942,17 @@ export class UrgentCallStateMachine {
    * Handles read-back confirmation (either spoken text or explicit Confirm/Cancel tap).
    */
   handleReadBack(said: string, explicitConfirm?: boolean): UrgentCallTurnOutcome {
+    if (this.phase === 'ended') {
+      this.pending = undefined;
+      return { kind: 'noop', prompt: '', forwardedText: '', resolvedCardId: '', resolvedSaid: '' };
+    }
     const pending = this.pending;
     const card = this.card;
-    if (!pending || !card || !card.answerableHere) {
+    if (!pending || !card || !card.answerableHere || pending.cardId !== card.id || pending.cardKind !== card.kind) {
       this.pending = undefined;
-      this.phase = 'listening';
+      if (this.phase === 'confirming') {
+        this.phase = 'listening';
+      }
       return { kind: 'noop', prompt: '', forwardedText: '', resolvedCardId: '', resolvedSaid: '' };
     }
     const strictMedium = this.threeTierPolicy && explicitConfirm === undefined &&
@@ -995,6 +1024,7 @@ export class UrgentCallStateMachine {
 
   end(nowMs: number, youLabel: string = 'You'): Record<string, Object> {
     this.phase = 'ended';
+    this.card = undefined;
     this.pending = undefined;
     const elapsedSec = this.answeredAtMs > 0
       ? Math.max(0, Math.floor((nowMs - this.answeredAtMs) / 1000))

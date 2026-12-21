@@ -100,6 +100,9 @@ func (s *Service) handleActive(w http.ResponseWriter, r *http.Request) {
 	s.recMu.RLock()
 	out := make([]activeCaptureWire, 0, len(s.recs))
 	for _, st := range s.recs {
+		if !st.active() {
+			continue
+		}
 		if kind != "" && st.capture.Kind != string(kind) {
 			continue
 		}

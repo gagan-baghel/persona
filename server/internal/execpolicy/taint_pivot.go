@@ -866,7 +866,7 @@ func (in *taintShellInspector) inspectWords(words []string, scope *shellVarScope
 
 	// Inline script runners (python/node/ruby/perl -c / -e / -E / --eval or heredoc/herestring/piped stdin).
 	if isScriptRunner(prog) {
-		if code, ok := extractInlineCode(args); ok {
+		if code, ok := extractInlineCode(prog, args); ok {
 			rc, sn := in.inspectInlineCode(prog, code)
 			return rc, sn, ""
 		}
@@ -1209,29 +1209,115 @@ func isScriptRunner(prog string) bool {
 	}
 }
 
-func extractInlineCode(args []string) (string, bool) {
+func extractInlineCode(prog string, args []string) (string, bool) {
+	switch prog {
+	case "python", "python3", "python2":
+		return extractPythonInlineCode(args)
+	case "node", "nodejs":
+		return extractNodeInlineCode(args)
+	case "ruby":
+		return extractClusteredInlineCode(args, "e", "rICEKF")
+	case "perl":
+		return extractClusteredInlineCode(args, "eE", "MmIF")
+	default:
+		return "", false
+	}
+}
+
+func extractPythonInlineCode(args []string) (string, bool) {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if a == "--" {
+		if a == "--" || a == "-" || !strings.HasPrefix(a, "-") {
 			return "", false
 		}
-		if a == "-c" || a == "-e" || a == "-E" || a == "--eval" || a == "-p" || a == "--print" {
-			if i+1 < len(args) {
-				return args[i+1], true
+		if strings.HasPrefix(a, "--") {
+			continue
+		}
+		opts := a[1:]
+		for j := 0; j < len(opts); j++ {
+			switch opts[j] {
+			case 'c':
+				if j+1 < len(opts) {
+					return opts[j+1:], true
+				}
+				if i+1 < len(args) {
+					return args[i+1], true
+				}
+				return "", false
+			case 'm':
+				return "", false
+			case 'W', 'X', 'Q':
+				if j+1 < len(opts) {
+					j = len(opts)
+				} else {
+					i++
+				}
 			}
-			return "", false
-		}
-		if strings.HasPrefix(a, "--eval=") {
-			return strings.TrimPrefix(a, "--eval="), true
-		}
-		if strings.HasPrefix(a, "--print=") {
-			return strings.TrimPrefix(a, "--print="), true
-		}
-		if len(a) > 2 && (strings.HasPrefix(a, "-c") || strings.HasPrefix(a, "-e") || strings.HasPrefix(a, "-E")) {
-			return a[2:], true
 		}
 	}
 	return "", false
+}
+
+func extractNodeInlineCode(args []string) (string, bool) {
+	var parts []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" || a == "-" || !strings.HasPrefix(a, "-") {
+			break
+		}
+		switch {
+		case a == "-e" || a == "--eval" || a == "-p" || a == "--print":
+			if i+1 < len(args) {
+				i++
+				parts = append(parts, args[i])
+			}
+		case strings.HasPrefix(a, "--eval="):
+			parts = append(parts, strings.TrimPrefix(a, "--eval="))
+		case strings.HasPrefix(a, "--print="):
+			parts = append(parts, strings.TrimPrefix(a, "--print="))
+		case len(a) > 2 && (strings.HasPrefix(a, "-e") || strings.HasPrefix(a, "-p")):
+			parts = append(parts, a[2:])
+		case a == "-r" || a == "--require" || a == "--import" || a == "--loader" || a == "--input-type" || a == "--conditions" || a == "-C" || a == "--env-file":
+			i++
+		}
+	}
+	return strings.Join(parts, "\n"), len(parts) > 0
+}
+
+// extractClusteredInlineCode collects all inline code fragments from repeatable short options
+// (codeFlags, e.g. "e" for ruby or "eE" for perl), skipping runner-specific value options (valFlags)
+// and handling bundled short flags such as `perl -pe '...'` or `ruby -ne '...'`.
+func extractClusteredInlineCode(args []string, codeFlags, valFlags string) (string, bool) {
+	var parts []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" || a == "-" || !strings.HasPrefix(a, "-") {
+			break
+		}
+		if strings.HasPrefix(a, "--") {
+			continue
+		}
+		opts := a[1:]
+		for j := 0; j < len(opts); j++ {
+			ch := opts[j]
+			if strings.IndexByte(codeFlags, ch) >= 0 {
+				if j+1 < len(opts) {
+					parts = append(parts, opts[j+1:])
+				} else if i+1 < len(args) {
+					i++
+					parts = append(parts, args[i])
+				}
+				break
+			}
+			if strings.IndexByte(valFlags, ch) >= 0 {
+				if j+1 >= len(opts) {
+					i++
+				}
+				break
+			}
+		}
+	}
+	return strings.Join(parts, "\n"), len(parts) > 0
 }
 
 func (in *taintShellInspector) inspectInlineCode(prog, code string) (readsCred, sendsNet bool) {

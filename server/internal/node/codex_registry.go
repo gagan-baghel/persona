@@ -872,7 +872,8 @@ type codexListPass struct {
 	guests           *guestDirMemo
 	// runtimes is the runtime session each Codex thread is listed as (thread → session, runtimecodex.go): the list
 	// has that session's row, so the thread's own is left out and its subagents hang off the session.
-	runtimes map[string]codexClaim
+	runtimes    map[string]codexClaim
+	runtimeRows map[string]*proto.Session
 	// paginated is codexPaginatedThreads by Codex home: each call globs the home for the App's databases and stats
 	// them, which every row's codexAppHistoryPath did (#5970).
 	paginated map[string]map[string]codexAppThread
@@ -1422,6 +1423,20 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *codexListPass) []prot
 		}
 	}
 	suppressed := map[string]bool{}
+	type runtimePlanSource struct {
+		id  string
+		src codexSource
+	}
+	runtimePlans := map[string]runtimePlanSource{}
+	noteRuntimePlan := func(session, id string, src codexSource) {
+		if pass.runtimeRows[session] == nil {
+			return
+		}
+		if _, duplicate := runtimePlans[session]; duplicate {
+			id = ""
+		}
+		runtimePlans[session] = runtimePlanSource{id, src}
+	}
 	for id, src := range sources {
 		if n.codexDirBlockedIn(src.home, pass) {
 			continue
@@ -1456,6 +1471,7 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *codexListPass) []prot
 		// A runtime's session is this thread: the conversation is listed once, as that session. While the session
 		// runs, always; once it does not, unless another program has the thread (elsewhere, below).
 		if claim.live {
+			noteRuntimePlan(claim.session, id, src)
 			suppressed[id] = true
 			continue
 		}
@@ -1562,6 +1578,7 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *codexListPass) []prot
 		}
 		observation.apply(&s, m)
 		if c, t, err := n.codexOwner(id); err == nil {
+			t.checklist.apply(&s, m.codexPlanAt)
 			elsewhere = true
 			s.SourceKind, s.SourceInstanceID, s.Status, s.Attached = "codex_app_server", c.spec.ID, t.status, t.joined
 			s.Capabilities.QueueEdit, s.Capabilities.QueueSendNow = ownerQueueControls(c, t)
@@ -1701,6 +1718,7 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *codexListPass) []prot
 		}
 		if claim.session != "" {
 			if !elsewhere {
+				noteRuntimePlan(claim.session, id, src)
 				suppressed[id] = true
 				continue // nothing else has the thread: the runtime's session, though not running, is the conversation
 			}
@@ -1769,6 +1787,11 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *codexListPass) []prot
 		}
 		seen[id] = true
 		out = append(out, s)
+	}
+	for session, source := range runtimePlans {
+		if source.id != "" {
+			n.runtimeCodexChecklist(pass.runtimeRows[session], source.id, source.src, pass)
+		}
 	}
 	// A subagent of a thread a runtime's session is (codex_thread): that session is its parent and its root, in place
 	// of the thread's own row, which is not listed.

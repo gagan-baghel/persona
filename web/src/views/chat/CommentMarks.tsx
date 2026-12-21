@@ -360,21 +360,26 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
         read(true);
       } else soon();
     };
+    // A scroll or a resize makes no selection: with no bar, pin or menu open it has nothing to move, and reading the
+    // selection lays the page out (Selection.isCollapsed), once more after every switch of chat scrolled to its end (#37406).
+    const soonIfOpen = () => {
+      if (draftRef.current || editingPinRef.current || menuOpen.current) soon();
+    };
     const el = scroller.current;
     document.addEventListener("selectionchange", soon);
     document.addEventListener("pointerdown", down, true);
     document.addEventListener("pointerup", up, true);
     document.addEventListener("pointercancel", up, true);
-    el?.addEventListener("scroll", soon, { passive: true });
-    window.addEventListener("resize", soon);
+    el?.addEventListener("scroll", soonIfOpen, { passive: true });
+    window.addEventListener("resize", soonIfOpen);
     return () => {
       cancelAnimationFrame(frame);
       document.removeEventListener("selectionchange", soon);
       document.removeEventListener("pointerdown", down, true);
       document.removeEventListener("pointerup", up, true);
       document.removeEventListener("pointercancel", up, true);
-      el?.removeEventListener("scroll", soon);
-      window.removeEventListener("resize", soon);
+      el?.removeEventListener("scroll", soonIfOpen);
+      window.removeEventListener("resize", soonIfOpen);
     };
   }, [can, read, scroller]);
 

@@ -29,7 +29,7 @@ func eventsToItems(events []*rollout.Event) []runtimesdk.SessionItem {
 // record. The physical line offset is the primary discriminator; the turn id
 // namespaces it when present. Records without any position signal (synthetic
 // callers) return "" so the book falls back to a content fingerprint.
-func legacyAgentMessageID(ev *rollout.Event) string {
+func legacyRoleMessageID(prefix string, ev *rollout.Event) string {
 	if ev.Offset <= 0 && ev.Ordinal <= 0 {
 		return ""
 	}
@@ -38,9 +38,13 @@ func legacyAgentMessageID(ev *rollout.Event) string {
 		pos = "ord" + strconv.FormatInt(ev.Ordinal, 10)
 	}
 	if ev.Message != nil && ev.Message.TurnID != "" {
-		return "agentmsg:" + ev.Message.TurnID + "@" + pos
+		return prefix + ":" + ev.Message.TurnID + "@" + pos
 	}
-	return "agentmsg@" + pos
+	return prefix + "@" + pos
+}
+
+func legacyAgentMessageID(ev *rollout.Event) string {
+	return legacyRoleMessageID("agentmsg", ev)
 }
 
 func eventToItems(ev *rollout.Event, seq int64) []runtimesdk.SessionItem {
@@ -75,6 +79,21 @@ func eventToItems(ev *rollout.Event, seq int64) []runtimesdk.SessionItem {
 		}}
 	}
 
+	if ev.PayloadType == "user_message" && ev.Message != nil {
+		text := strings.TrimSpace(ev.Message.Message)
+		if text == "" {
+			return nil
+		}
+		return []runtimesdk.SessionItem{{
+			ID:        legacyRoleMessageID("usermsg", ev),
+			Seq:       seq,
+			Kind:      "text",
+			Role:      "user",
+			Text:      text,
+			Timestamp: ts,
+		}}
+	}
+
 	if ev.PayloadType == rollout.PayloadItemStarted {
 		return nil
 	}
@@ -101,7 +120,7 @@ func eventToItems(ev *rollout.Event, seq int64) []runtimesdk.SessionItem {
 			return []runtimesdk.SessionItem{{
 				ID: it.ID, Seq: seq, Kind: "text", Role: role, Text: text, Timestamp: ts,
 			}}
-		case "UserMessage", "userMessage":
+		case "UserMessage", "userMessage", "user_message":
 			text := strings.TrimSpace(itemText(it))
 			if text == "" {
 				return nil
@@ -109,7 +128,7 @@ func eventToItems(ev *rollout.Event, seq int64) []runtimesdk.SessionItem {
 			return []runtimesdk.SessionItem{{
 				ID: it.ID, Seq: seq, Kind: "text", Role: "user", Text: text, Timestamp: ts,
 			}}
-		case "AgentMessage", "agentMessage":
+		case "AgentMessage", "agentMessage", rollout.PayloadAgentMessage:
 			text := strings.TrimSpace(itemText(it))
 			if text == "" {
 				return nil
@@ -247,9 +266,21 @@ func eventToItems(ev *rollout.Event, seq int64) []runtimesdk.SessionItem {
 			if ev.Message.TurnID != "" {
 				id = "turn:" + ev.Message.TurnID
 			}
-			return []runtimesdk.SessionItem{{
-				ID: id, Seq: seq, Kind: "turn_end", Role: "system", Text: text, Timestamp: ts,
-			}}
+			out := make([]runtimesdk.SessionItem, 0, 2)
+			if errText := taskCompleteError(ev.Message.Error); errText != "" {
+				errID := ""
+				if id != "" {
+					errID = id + ":error"
+				}
+				out = append(out, runtimesdk.SessionItem{
+					ID: errID, Seq: seq, Kind: "text", Role: "assistant",
+					Text: errText, IsError: true, Timestamp: ts,
+				})
+			}
+			out = append(out, runtimesdk.SessionItem{
+				ID: id, Seq: seq + int64(len(out)), Kind: "turn_end", Role: "system", Text: text, Timestamp: ts,
+			})
+			return out
 		case rollout.PayloadTurnAborted:
 			id := ""
 			if ev.Message.TurnID != "" {
@@ -341,4 +372,66 @@ func mcpItemError(ev *rollout.Event) string {
 		return ""
 	}
 	return s
+}
+
+const apiErrorLocalizedPrefix = "API \u9519\u8bef\uff1a"
+
+func taskCompleteError(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var plain string
+	if json.Unmarshal(raw, &plain) == nil {
+		if s := strings.TrimSpace(plain); s != "" {
+			return formatTurnError(s)
+		}
+		return formatTurnError("Turn failed")
+	}
+	var obj struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(raw, &obj) == nil {
+		if s := strings.TrimSpace(obj.Message); s != "" {
+			return formatTurnError(s)
+		}
+	}
+	return formatTurnError("Turn failed")
+}
+
+// formatTurnError mirrors server/internal/transcript.formatCodexTurnError so
+// client APIErrorCard renderers recognize task_complete failures without
+// duplicating existing API error prefixes or sealed compaction messages.
+func formatTurnError(msg string) string {
+	trimmed := strings.TrimSpace(msg)
+	if trimmed == "" {
+		return ""
+	}
+	if hasAPIErrorCardPrefix(trimmed) {
+		return trimmed
+	}
+	return "API Error: " + trimmed
+}
+
+func hasAPIErrorCardPrefix(trimmed string) bool {
+	if strings.HasPrefix(trimmed, "API Error:") || strings.HasPrefix(trimmed, apiErrorLocalizedPrefix) {
+		return true
+	}
+	const sealedPrefix = "this conversation was compacted natively by "
+	if len(trimmed) < len(sealedPrefix) || !strings.EqualFold(trimmed[:len(sealedPrefix)], sealedPrefix) {
+		return false
+	}
+	return containsFoldASCII(trimmed, "compacted natively") &&
+		containsFoldASCII(trimmed, "compaction is sealed") &&
+		containsFoldASCII(trimmed, "to that account")
+}
+
+func containsFoldASCII(text, marker string) bool {
+	for i := 0; i+len(marker) <= len(text); i++ {
+		if (text[i] == marker[0] || text[i] == marker[0]-('a'-'A')) &&
+			strings.EqualFold(text[i:i+len(marker)], marker) {
+			return true
+		}
+	}
+	return false
 }

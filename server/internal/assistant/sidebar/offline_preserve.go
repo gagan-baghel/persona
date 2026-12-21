@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -476,11 +477,42 @@ func (p *OfflinePreserver) lookupMeta(ctx context.Context, machine, id string, s
 	return meta
 }
 
+func relatedSpaceIDs(logical []db.LogicalConversation, ids ...string) ([]string, bool) {
+	out := slices.Clone(ids)
+	hasLogical := false
+	for i := range logical {
+		c := &logical[i]
+		related := slices.Contains(ids, c.SessionID)
+		if !related {
+			for _, seg := range c.Segments {
+				if slices.Contains(ids, seg.SessionID) {
+					related = true
+					break
+				}
+			}
+		}
+		if related {
+			hasLogical = true
+			out = logicalrow.ConversationSpaceIDs(c, out...)
+		}
+	}
+	return out, hasLogical
+}
+
 func (p *OfflinePreserver) isExcluded(ctx context.Context, machine, id string, same func(a, b string) bool) bool {
 	if p.excludedOverride != nil {
 		return p.excludedOverride(machine, id)
 	}
-	if (p.isArchived != nil && p.isArchived(id)) || p.notedSpaces[id] != "" {
+	if p.isArchived != nil && p.isArchived(id) {
+		return true
+	}
+	ids, hasLogical := relatedSpaceIDs(p.logical, id)
+	if hasLogical {
+		space, known := logicalrow.ChooseSpace(ids, "", p.notedSpaces, func(string) int { return 0 })
+		if !known || space != "" {
+			return true
+		}
+	} else if p.notedSpaces[id] != "" {
 		return true
 	}
 	for _, row := range p.deleted {

@@ -1012,6 +1012,11 @@ func TestScrubIPv6EmbeddedIPv4AndLeadingDoubleColon(t *testing.T) {
 			want: "peer <ip> refused",
 		},
 		{
+			name: "ipv4_embedded_leading_double_colon_after_word_chars",
+			in:   "host::ffff:1.2.3.4 x::ffff:0:1.2.3.4 x::198.51.100.20",
+			want: "host<ip> x<ip> x<ip>",
+		},
+		{
 			name: "leading_double_colon_bracketed_with_port",
 			in:   "dial tcp [::2001:db8:1]:443: connection refused",
 			want: "dial tcp <ip>:443: connection refused",

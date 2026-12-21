@@ -172,13 +172,14 @@ func outsidePlaceholders(v string, f func(string) string) string {
 	return b.String()
 }
 
-// scrubIPv6 replaces IPv6 literals with <ip>, skipping unbracketed leading-:: matches directly after a word character or
-// colon so C++/Rust scope paths such as foo::1 or foo::dead:beef stay intact.
+// scrubIPv6 replaces IPv6 literals with <ip>, skipping unbracketed leading-:: pure-hex matches directly after a word
+// character or colon so C++/Rust scope paths such as foo::1 or foo::dead:beef stay intact while IPv4-embedded
+// literals such as host::ffff:1.2.3.4 are still scrubbed.
 func scrubIPv6(v string) string {
 	var b strings.Builder
 	last := 0
 	for _, m := range ipv6.FindAllStringIndex(v, -1) {
-		if m[0] > 0 && v[m[0]] == ':' {
+		if m[0] > 0 && v[m[0]] == ':' && strings.IndexByte(v[m[0]:m[1]], '.') < 0 {
 			prev := v[m[0]-1]
 			if prev >= 'a' && prev <= 'z' || prev >= 'A' && prev <= 'Z' || prev >= '0' && prev <= '9' || prev == '_' || prev == ':' {
 				continue

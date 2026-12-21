@@ -92,6 +92,7 @@ type remoteThread struct {
 	revision  uint64
 	files     map[string][]string
 	plan      *remotePlan
+	checklist codexChecklist
 }
 
 type remoteAsk struct {
@@ -770,6 +771,7 @@ dispatch:
 		if old, ok := c.threads[raw]; ok {
 			t.personaTurn, t.startingPersonaTurn, t.externalTurn = old.personaTurn, old.startingPersonaTurn, old.externalTurn
 			t.plan = old.plan
+			t.checklist = old.checklist
 			if old.revision != seenRevision[raw] || old.provisional {
 				t.joined, t.archived, t.turn, t.partial, t.files, t.status, t.revision, t.buffer, t.lastDelta = old.joined, old.archived, old.turn, old.partial, old.files, old.status, old.revision, old.buffer, old.lastDelta
 				t.failure, t.failureKind, t.ended, t.interrupted = old.failure, old.failureKind, old.ended, old.interrupted
@@ -1659,9 +1661,8 @@ func (c *codexRemote) message(m codexMessage) {
 			Effort      string          `json:"effort"`
 			ServiceTier json.RawMessage `json:"serviceTier"`
 		} `json:"threadSettings"`
-		Status     remoteThreadStatus              `json:"status"`
-		ThreadName *string                         `json:"threadName"`
-		Plan       []struct{ Step, Status string } `json:"plan"`
+		Status     remoteThreadStatus `json:"status"`
+		ThreadName *string            `json:"threadName"`
 	}
 	if json.Unmarshal(m.Params, &ev) != nil {
 		return
@@ -1742,9 +1743,14 @@ func (c *codexRemote) message(m codexMessage) {
 		refresh = true
 		refreshQueue = true // project the queue for Web rows (#21867)
 	case "turn/plan/updated":
+		if !codexChecklistTurn(ev.TurnID, t.turn, t.ended) || !t.checklist.update(m.Params) {
+			c.mu.Unlock()
+			return
+		}
 		refresh = true
 	case "thread/reverted":
 		invalidateCodexPaginated(c.spec.Home)
+		t.checklist = codexChecklist{}
 		t.partial, t.failure, t.failureKind, t.interrupted = "", "", "", false
 		t.buffer = nil
 		emit, refresh = true, true

@@ -48,6 +48,15 @@ func poolAdmissionGroupName(id proto.ExecutionPoolID) string {
 	return "pool:" + id.String()
 }
 
+// PoolID returns the canonical id of the pool poolRef (an id or alias) names.
+func (s *Service) PoolID(ctx context.Context, poolRef string) (string, bool) {
+	ep, ok := s.lookupEffectivePool(ctx, poolRef)
+	if !ok || ep.config.ID == "" {
+		return "", false
+	}
+	return ep.config.ID.String(), true
+}
+
 // ensureReservationsRestored lazily reloads active reservations from Postgres once via non-lock-holding
 // bounded singleflight. Strictly read-only (SELECT only, never DELETE; W5-1 Hook #9) and retryable on failure.
 func (s *Service) ensureReservationsRestored(ctx context.Context) error {
@@ -222,6 +231,21 @@ func (s *Service) releaseExecutionPoolSlot(id assistantwire.ExecutionPoolReserva
 	return s.releaseExecutionPoolSlotCtx(context.Background(), id)
 }
 
+// releaseStartedPoolSlot releases a reservation whose start made the session machineID/sessionID: the core then
+// counts that session against the reserving pool's cap only, never against another pool on the same launcher.
+func (s *Service) releaseStartedPoolSlot(ctx context.Context, id assistantwire.ExecutionPoolReservationID, machineID, sessionID string) bool {
+	machineID, sessionID = strings.TrimSpace(machineID), strings.TrimSpace(sessionID)
+	if id != "" && machineID != "" && sessionID != "" && s.h != nil && s.ensureReservationsRestored(ctx) == nil {
+		s.resMu.Lock()
+		r, ok := s.reservations[id]
+		s.resMu.Unlock()
+		if pool, named := strings.CutPrefix(r.groupName, "pool:"); ok && named && pool != "" {
+			s.h.NotePoolSession(ctx, machineID, sessionID, pool)
+		}
+	}
+	return s.releaseExecutionPoolSlotCtx(ctx, id)
+}
+
 func (s *Service) releaseExecutionPoolSlotCtx(ctx context.Context, id assistantwire.ExecutionPoolReservationID) bool {
 	if id == "" || s.ensureReservationsRestored(ctx) != nil {
 		return false // never run bare DELETE while restore failed/in-flight (avoids orphaning restored claims)
@@ -394,7 +418,7 @@ func (s *Service) HandleBus(ctx context.Context, method string, decode func(any)
 		if err := decode(&p); err != nil {
 			return nil, err
 		}
-		return assistantwire.ExecutionPoolReleaseResult{Released: s.releaseExecutionPoolSlotCtx(ctx, p.ReservationID)}, nil
+		return assistantwire.ExecutionPoolReleaseResult{Released: s.releaseStartedPoolSlot(ctx, p.ReservationID, p.MachineID, p.SessionID)}, nil
 	}
 	return nil, fmt.Errorf("unknown execution pool bus method %q", method)
 }
@@ -504,11 +528,13 @@ func resolvePoolCandidateVerdict(decl execDecl, cand proto.ExecutionPoolCandidat
 	return candidateVerdict{base: v, launcher: cand.Launcher}
 }
 
-// countPoolActiveTasks counts currently working sessions across the pool's member scope and launchers.
+// countPoolActiveTasks counts currently working sessions across the pool's member scope and launchers, leaving out
+// sessions another pool started: two pools that share a launcher never fill each other's cap.
 func (s *Service) countPoolActiveTasks(ctx context.Context, p proto.ExecutionPoolConfig) int {
 	if p.Kind != proto.ExecutionPoolNode || s.h == nil {
 		return 0
 	}
+	ownerOf := s.h.PoolOwner(ctx)
 	cands := poolCandidates(p)
 	launchers := map[string]bool{}
 	runtimes := map[string]bool{}
@@ -557,6 +583,11 @@ func (s *Service) countPoolActiveTasks(ctx context.Context, p proto.ExecutionPoo
 		for _, sess := range sessions {
 			if sess.State != proto.StateWorking {
 				continue
+			}
+			if ownerOf != nil {
+				if owner := ownerOf(mID, sess.SessionID); owner != "" && owner != p.ID.String() {
+					continue // another pool started it: that pool's slot, not this one's
+				}
 			}
 			matched := false
 			if sess.Launcher != "" {

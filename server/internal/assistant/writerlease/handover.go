@@ -312,7 +312,8 @@ func (r *HandoverRegistry) CaptureAndSaveWithTokens(ctx context.Context, store H
 
 // RestoreLatest reads assistant.handover from store, verifies SHA-256 (falling back to Previous if Current
 // fails verification), skips already-confirmed or expired (> HandoverMaxAge) generations, and restores every
-// registered participant present while ignoring unknown entries.
+// registered participant present while ignoring unknown entries. If any registered participant's Restore returns
+// an error, RestoreLatest returns (0, err) so callers never treat a partial restore as a completed generation.
 func (r *HandoverRegistry) RestoreLatest(ctx context.Context, store HandoverStore, logf func(string, ...any)) (int64, error) {
 	if r == nil || store == nil {
 		return 0, nil
@@ -374,7 +375,10 @@ func (r *HandoverRegistry) RestoreLatest(ctx context.Context, store HandoverStor
 			errs = append(errs, fmt.Errorf("%s: %w", name, perr))
 		}
 	}
-	return chosen.Generation, errors.Join(errs...)
+	if len(errs) > 0 {
+		return 0, errors.Join(errs...)
+	}
+	return chosen.Generation, nil
 }
 
 // ConfirmGeneration marks generation gen confirmed, clears one-time handover tokens, and drops the retained previous generation.

@@ -97,6 +97,42 @@ func TestFeedBinaryAudioPersistsAndAcks(t *testing.T) {
 	}
 }
 
+// TestFeedResumeContinuesAtConfirmedSampleOffset reproduces the reconnect
+// defect: ready advertises N samples and the Core client resumes there, so the
+// server's first binary append and ack must also use N, not zero.
+func TestFeedResumeContinuesAtConfirmedSampleOffset(t *testing.T) {
+	s, audio, _ := newTestService(t)
+	const resumeSamples = int64(16000)
+	if _, err := audio.Append(context.Background(), "rec-resume", 0, make([]byte, resumeSamples*2)); err != nil {
+		t.Fatalf("seed audio: %v", err)
+	}
+
+	c := dialFeed(t, s, "rec-resume")
+	ready := readFeedEvent(t, c)
+	wantFrom := float64(resumeSamples) / audioRate
+	if ready.Type != "ready" || ready.From != wantFrom {
+		t.Fatalf("ready = %+v, want type=ready from=%v", ready, wantFrom)
+	}
+
+	pcm := []byte{1, 0, 2, 0, 3, 0}
+	c.writeBinary(pcm)
+	ack := readFeedEvent(t, c)
+	wantPos := resumeSamples + int64(len(pcm)/2)
+	if ack.Type != "ack" || ack.At != float64(wantPos)/audioRate {
+		t.Fatalf("ack = %+v, want type=ack at=%v", ack, float64(wantPos)/audioRate)
+	}
+	call, ok := audio.lastAppend("rec-resume")
+	if !ok {
+		t.Fatal("no audio append recorded")
+	}
+	if call.from != resumeSamples {
+		t.Fatalf("append from = %d, want resume offset %d", call.from, resumeSamples)
+	}
+	if len(call.pcm) != len(pcm) {
+		t.Fatalf("append pcm bytes = %d, want %d", len(call.pcm), len(pcm))
+	}
+}
+
 // TestFeedBadAudioFrameCloses1008 verifies odd/oversize binary on the feed.
 func TestFeedBadAudioFrameCloses1008(t *testing.T) {
 	s, _, _ := newTestService(t)

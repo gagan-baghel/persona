@@ -164,8 +164,8 @@ func (s *Store) SearchUserItemsBetween(_ context.Context, from, to time.Time, li
 	return out, nil
 }
 
-// ConversationItemsPresent reports which item ids the indexed conversation holds. ItemsError simulates a failed read.
-func (s *Store) ConversationItemsPresent(_ context.Context, machine, session string, items []string) (map[string]bool, error) {
+// ConversationItemBodies reports every indexed body of item ids the conversation holds. ItemsError simulates a failed read.
+func (s *Store) ConversationItemBodies(_ context.Context, machine, session string, items []string) (map[string][]string, error) {
 	s.ItemReads++
 	if s.ItemsError != nil {
 		return nil, s.ItemsError
@@ -174,10 +174,10 @@ func (s *Store) ConversationItemsPresent(_ context.Context, machine, session str
 	for _, item := range items {
 		wanted[item] = true
 	}
-	out := map[string]bool{}
+	out := map[string][]string{}
 	for _, l := range s.Lines {
 		if l.MachineID == machine && l.SessionID == session && wanted[l.ItemID] {
-			out[l.ItemID] = true
+			out[l.ItemID] = append(out[l.ItemID], l.Body)
 		}
 	}
 	return out, nil

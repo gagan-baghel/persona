@@ -91,6 +91,8 @@ export function stripAnsiEscapes(input: string): string {
         }
         i++;
       }
+    } else if (next === '(' || next === ')' || next === '*' || next === '+') {
+      i = Math.min(input.length, i + 2);
     } else {
       i++;
     }
@@ -99,7 +101,11 @@ export function stripAnsiEscapes(input: string): string {
 }
 
 export function stripNotebookHtmlToText(html: string): string {
-  let s = html.replace(/<br\s*\/?>|<\/(p|div|tr|h[1-6]|li)>/gi, '\n');
+  let s = html
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '');
+  s = s.replace(/<br\s*\/?>|<\/(p|div|tr|h[1-6]|li)>/gi, '\n');
   s = s.replace(/<\/t[dh]>/gi, '\t');
   s = s.replace(/<[^>]+>/g, '');
   s = s
@@ -133,7 +139,7 @@ export function foldNotebookOutputLines(text: string, maxLines: number = NOTEBOO
 export function buildNotebookHtmlSnippet(html: string, dark: boolean): string {
   const colorScheme = dark ? 'dark' : 'light';
   const textColor = dark ? '#F2F4F7' : '#111827';
-  const csp = "default-src 'none'; style-src 'unsafe-inline'; img-src data:;";
+  const csp = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none';";
   return [
     '<!doctype html>',
     '<html><head><meta charset="utf-8">',
