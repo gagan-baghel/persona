@@ -103,7 +103,10 @@ func TestNoTreeApprovalRequiresScreenSignature(t *testing.T) {
 			h.f.fail("screenshot", errors.New("capture failed"))
 		}
 		resp, r := h.do(`{"steps":[{"action":"tap","target":{"x":100,"y":200}}]}`)
-		if resp.NeedsApproval || resp.ApprovalID != "" || r.Steps[0].Delivery != DeliveryNotSent || h.f.count("tap") != 0 {
+		if st := r.Steps[0]; st.Waiting || len(st.Needs) != 0 || st.Delivery != DeliveryNotSent {
+			t.Fatalf("unexpected approval state: %+v", st)
+		}
+		if resp.NeedsApproval || resp.ApprovalID != "" || h.f.count("tap") != 0 {
 			t.Fatalf("screenshot available=%v: %+v", available, resp)
 		}
 	}

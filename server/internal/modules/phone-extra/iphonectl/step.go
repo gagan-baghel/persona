@@ -302,7 +302,6 @@ func (c *Controller) step(ctx context.Context, cl *call, i int, st Step, resume 
 		print := fingerprint(st, tg, touch, scr, needs)
 		switch {
 		case approved == "":
-			r.Needs, r.Waiting = needs, true
 			a := newApproval(i, st, tg.target, scr, Verdict{Needs: needs, Evidence: v.Evidence})
 			a.At = tg.at
 			if slices.Contains(needs, Confirm) {
@@ -322,6 +321,7 @@ func (c *Controller) step(ctx context.Context, cl *call, i int, st Step, resume 
 					return fail(DeliveryNotSent, "not sent: could not capture the screen for approval; look again")
 				}
 			}
+			r.Needs, r.Waiting = needs, true
 			r.Delivery = DeliveryNotSent
 			r.Detail = "waits for the owner's approval (" + joinNeeds(needs) + "); nothing of it was sent"
 			return r, w
