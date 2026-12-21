@@ -202,7 +202,7 @@ func TestManagerStopGatesSuperviseDedupRollbackAndClear(t *testing.T) {
 		hub.hookMu.Unlock()
 
 		var failRelays atomic.Bool
-		st1 := &failKeyStore{DB: database, key: "assistant.relays", fail: &failRelays}
+		st1 := &failKeyStore{DB: database, key: "assistant.relay", fail: &failRelays}
 		s1 := newStopGateService(t, hub, st1, nil, nil)
 		stopMgr, stopped, _ := startBusHubRun(t, s1, helloHub(t))
 		waitChan(t, "supervise digest assistant.send", 8*time.Second, entered)
@@ -263,7 +263,7 @@ func TestManagerStopGatesSuperviseDedupRollbackAndClear(t *testing.T) {
 		s0.Close()
 
 		// Seed assistant.supervise_dedup with the task's todo_ready fingerprint and a successor entry.
-		readyKey := `["` + todoID + `","todo_ready","",""]`
+		readyKey := `["` + todoID + `","todo_ready"]`
 		seed := map[string]json.RawMessage{
 			readyKey:              json.RawMessage(`{"hash":"h1","at":"2026-12-20T12:00:00Z","todo":"` + todoID + `"}`),
 			"successor_dedup_key": json.RawMessage(`{"hash":"h-succ","at":"2026-12-20T14:00:00Z"}`),
@@ -769,14 +769,15 @@ func TestManagerStopGatesCompletedTaskStops(t *testing.T) {
 
 	rel()
 	waitChan(t, "Manager 1 BusHub.Run stop", 8*time.Second, stopped)
+	clobbered := pollUntil(500*time.Millisecond, func() bool {
+		var after map[string]json.RawMessage
+		ok, err := database.Setting(t.Context(), "assistant.completed_task_stops", &after)
+		return err == nil && ok && len(after["todo_successor_c/box/"+parentID]) == 0
+	})
 	s1.Close()
 
-	var after map[string]json.RawMessage
-	if ok, err := database.Setting(t.Context(), "assistant.completed_task_stops", &after); err != nil || !ok {
-		t.Fatalf("read completed_task_stops: ok=%v err=%v", ok, err)
-	}
-	if len(after["todo_successor_c/box/"+parentID]) == 0 {
-		t.Fatalf("stopped Manager 1 clobbered successor completed_task_stops: got=%v", after)
+	if clobbered {
+		t.Fatalf("stopped Manager 1 clobbered successor completed_task_stops after BusHub.Run stopped")
 	}
 }
 

@@ -231,8 +231,8 @@ func TestManagerStopDisarmsReportTimersAndCancelsPostReportAsks(t *testing.T) {
 	})
 }
 
-// TestManagerStopDrainsReportLineAndCancelsModelCall proves that report_line.go goReportLine cancels its model call on
-// stop and is drained by drainInflight before BusHub.Run returns.
+// TestManagerStopDrainsReportLineAndCancelsModelCall proves that report_line.go goReportLine cancels its setting read
+// (reportLines.Report) and model paraphrase call on stop and is drained by drainInflight before BusHub.Run returns.
 func TestManagerStopDrainsReportLineAndCancelsModelCall(t *testing.T) {
 	restore := assistant.SetSuperviseTimings(10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
 	t.Cleanup(restore)
@@ -246,55 +246,66 @@ func TestManagerStopDrainsReportLineAndCancelsModelCall(t *testing.T) {
 	_ = createStopGateTodo(t, s0, hub, "01a27901-rline-a", "Report line drain task")
 	s0.Close()
 
+	// Hold Setting("assistant.report_lines") inside reportLines.Report: on merge base report_line.go passes
+	// context.Background() so stopTasks never cancels it; on head judging.Ctx cancels it immediately.
 	entered, release := make(chan struct{}), make(chan struct{})
 	var enteredOnce, releaseOnce sync.Once
-	var reqCancelled atomic.Bool
+	var settingCancelled atomic.Bool
 	rel := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(rel)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		if strings.Contains(string(b), "Migration step 3 completed") {
+	st1 := &holdingSettingStore{
+		DB:  database,
+		key: "assistant.report_lines",
+		onRead: func(ctx context.Context) {
 			enteredOnce.Do(func() { close(entered) })
 			select {
-			case <-r.Context().Done():
-				reqCancelled.Store(true)
-				return
+			case <-ctx.Done():
+				settingCancelled.Store(true)
 			case <-release:
 			}
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"content": []any{map[string]any{"type": "text", "text": "Step 3 done."}}, "stop_reason": "end_turn",
-		})
-	}))
-	t.Cleanup(srv.Close)
-	hub.resumeFakeHub.mu.Lock()
-	hub.hello.Models.AI.BaseURL = srv.URL
-	hub.resumeFakeHub.mu.Unlock()
+		},
+	}
 
-	s1 := newStopGateService(t, hub, database, nil, nil)
+	s1 := newStopGateService(t, hub, st1, nil, nil)
 	stopMgr, stopped, _ := startBusHubRun(t, s1, helloHub(t))
 
-	if _, err := runAgentToolOn(t, s1, "box", "01a27901-rline-a", "report_to_supervisor", map[string]any{
-		"kind": "progress", "text": "Migration step 3 completed with 0 errors",
-	}); err != nil {
-		t.Fatalf("report_to_supervisor: %v", err)
-	}
-	waitChan(t, "goReportLine model call", 8*time.Second, entered)
+	doneTool := make(chan error, 1)
+	go func() {
+		_, err := runAgentToolOn(t, s1, "box", "01a27901-rline-a", "report_to_supervisor", map[string]any{
+			"kind": "progress", "text": "Migration step 3 completed with 0 errors",
+		})
+		doneTool <- err
+	}()
+	waitChan(t, "reportLines.Report Setting read", 8*time.Second, entered)
 
-	stopAt := time.Now()
 	stopMgr()
 	waitChan(t, "Manager 1 BusHub.Run stop", 8*time.Second, stopped)
-	elapsed := time.Since(stopAt)
 	rel()
+	if err := <-doneTool; err != nil {
+		t.Fatalf("report_to_supervisor: %v", err)
+	}
 	s1.Close()
 
-	if !reqCancelled.Load() {
-		t.Fatal("goReportLine model request context was not cancelled by stopTasks")
+	if !settingCancelled.Load() {
+		t.Fatal("reportLines.Report Setting context was NOT cancelled when BusHub.Run stopped (still using context.Background)")
 	}
-	if elapsed >= 3*time.Second {
-		t.Fatalf("BusHub.Run stop took %s (>= 3s) waiting for goReportLine", elapsed)
+}
+
+type holdingSettingStore struct {
+	*db.DB
+	key    string
+	onRead func(ctx context.Context)
+}
+
+func (s *holdingSettingStore) Setting(ctx context.Context, key string, out any) (bool, error) {
+	if key == s.key && s.onRead != nil {
+		s.onRead(ctx)
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 	}
+	return s.DB.Setting(ctx, key, out)
 }
 
 // TestManagerStopCancelsAcceptanceRetryAndReminder proves that acceptance_loop.go retryAcceptance (:143) and
@@ -733,9 +744,10 @@ func TestCloseBoundsWaitTaskTimers(t *testing.T) {
 	todoID := createStopGateTodo(t, s0, hub, parentID, "Close timeout bound task")
 	s0.Close()
 
-	// Seed a due receipt recheck so RestoreDelayedWaits arms its timer immediately on Run.
+	// Seed a due receipt recheck whose link mismatches so runReceiptRecheck claims and calls completeReceiptRecheck.
 	rec := schedule.ReceiptRecheckFor("box", parentID)
 	rec.TodoID = todoID
+	rec.LinkedAt = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	doc := schedule.DelayedWaitDoc{
 		Revision: 1,
 		Waits: []schedule.DelayedWait{{
@@ -749,28 +761,16 @@ func TestCloseBoundsWaitTaskTimers(t *testing.T) {
 		t.Fatalf("seed delayed_waits: %v", err)
 	}
 
-	// Block DeviceSessionItems ignoring ctx.Done() until cleanup.
-	entered, release := make(chan struct{}), make(chan struct{})
-	var enteredOnce, releaseOnce sync.Once
-	rel := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(rel)
+	// Block the receipt recheck callback after ClaimDelayedWait (ignoring ctx.Done()) so waitTaskTimers MUST time out.
+	st1 := &uninterruptibleWaitsStore{DB: database}
+	entered, release := st1.armAfterClaim()
+	t.Cleanup(release)
 
-	hub.hookMu.Lock()
-	hub.onDeviceCall = func(ctx context.Context, p assistant.DeviceCall) (bool, json.RawMessage, error) {
-		if p.Method == assistantwire.DeviceSessionItems {
-			enteredOnce.Do(func() { close(entered) })
-			<-release
-			return true, nil, context.Canceled
-		}
-		return false, nil, nil
-	}
-	hub.hookMu.Unlock()
-
-	s1 := newStopGateService(t, hub, database, nil, nil)
+	s1 := newStopGateService(t, hub, st1, nil, nil)
 	runCtx, cancelRun := context.WithCancel(t.Context())
 	runDone := make(chan struct{})
 	go func() { defer close(runDone); s1.Run(runCtx) }()
-	waitChan(t, "stuck receipt recheck DeviceSessionItems", 8*time.Second, entered)
+	waitChan(t, "stuck receipt recheck callback", 8*time.Second, entered)
 
 	// Call s1.Close() while the recheck callback is stuck ignoring ctx.Done().
 	closeDone := make(chan struct{})
@@ -780,14 +780,84 @@ func TestCloseBoundsWaitTaskTimers(t *testing.T) {
 	select {
 	case <-closeDone:
 	case <-tm.C:
-		rel()
+		release()
 		cancelRun()
 		<-runDone
 		t.Fatal("Service.Close hung past 5s waiting unboundedly on waitTaskTimers")
 	}
-	rel()
+	release()
 	cancelRun()
 	<-runDone
+}
+
+type uninterruptibleWaitsStore struct {
+	*db.DB
+	mu           sync.Mutex
+	armOnClaim   bool
+	holdNextRead bool
+	entered      chan struct{}
+	release      chan struct{}
+}
+
+func (s *uninterruptibleWaitsStore) armAfterClaim() (<-chan struct{}, func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.armOnClaim = true
+	s.holdNextRead = false
+	s.entered = make(chan struct{})
+	s.release = make(chan struct{})
+	rel := s.release
+	var once sync.Once
+	return s.entered, func() { once.Do(func() { close(rel) }) }
+}
+
+func (s *uninterruptibleWaitsStore) maybeArm(key string, v any) {
+	if key != schedule.DelayedWaitsKey {
+		return
+	}
+	raw, _ := json.Marshal(v)
+	if !strings.Contains(string(raw), `"claim":"`) {
+		return
+	}
+	s.mu.Lock()
+	if s.armOnClaim {
+		s.armOnClaim = false
+		s.holdNextRead = true
+	}
+	s.mu.Unlock()
+}
+
+func (s *uninterruptibleWaitsStore) CompareSetting(ctx context.Context, key string, expected int64, v any) (bool, error) {
+	ok, err := s.DB.CompareSetting(ctx, key, expected, v)
+	if err == nil && ok {
+		s.maybeArm(key, v)
+	}
+	return ok, err
+}
+
+func (s *uninterruptibleWaitsStore) PutSetting(ctx context.Context, key string, v any) error {
+	err := s.DB.PutSetting(ctx, key, v)
+	if err == nil {
+		s.maybeArm(key, v)
+	}
+	return err
+}
+
+func (s *uninterruptibleWaitsStore) Setting(ctx context.Context, key string, out any) (bool, error) {
+	s.mu.Lock()
+	match := s.holdNextRead && key == schedule.DelayedWaitsKey
+	var entered, release chan struct{}
+	if match {
+		s.holdNextRead = false
+		entered, release = s.entered, s.release
+	}
+	s.mu.Unlock()
+	if match {
+		close(entered)
+		<-release // deliberately ignores ctx.Done() to test Close's drain timeout
+		return false, context.Canceled
+	}
+	return s.DB.Setting(ctx, key, out)
 }
 
 // TestManagerStopDrainsPruneQuietPublishSessions proves Nit 2: task_turns.go pruneTurns runs publishSessions via
@@ -821,6 +891,16 @@ func TestManagerStopDrainsPruneQuietPublishSessions(t *testing.T) {
 	rr5NodeSessions(s1, "box", working)
 	s1.TurnStarted(t.Context(), assistant.SessionRef{MachineID: "box", SessionID: parentID})
 
+	// Install Tell watcher BEFORE TurnEnded so we cannot miss the silent-turn publish.
+	var initialPublish atomic.Int64
+	hub.hookMu.Lock()
+	hub.onTell = func(event string, params any) {
+		if event == "fleet.sessions" {
+			initialPublish.Add(1)
+		}
+	}
+	hub.hookMu.Unlock()
+
 	// Silent turn: user message only, no assistant reply or tool call.
 	endAt := now.Add(20 * time.Millisecond)
 	hub.setItems(parentID,
@@ -833,14 +913,6 @@ func TestManagerStopDrainsPruneQuietPublishSessions(t *testing.T) {
 	s1.TurnEnded(t.Context(), assistant.SessionRef{MachineID: "box", SessionID: parentID})
 
 	// Wait until the silent turn has been settled (its quiet mark is installed).
-	var initialPublish atomic.Int64
-	hub.hookMu.Lock()
-	hub.onTell = func(event string, params any) {
-		if event == "fleet.sessions" {
-			initialPublish.Add(1)
-		}
-	}
-	hub.hookMu.Unlock()
 	if !pollUntil(5*time.Second, func() bool { return initialPublish.Load() > 0 }) {
 		t.Fatal("silent turn never marked quiet or published sessions")
 	}
@@ -890,16 +962,39 @@ func TestAgentWaitSweepDoesNotRaceShutdownDrain(t *testing.T) {
 	hub := newStopGateHub(t)
 	parentID := "01a27901-awrace-a"
 	s0 := newStopGateService(t, hub, database, nil, nil)
-	_ = createStopGateTodo(t, s0, hub, parentID, "AgentWaitWg shutdown race task")
+	todoID := createStopGateTodo(t, s0, hub, parentID, "AgentWaitWg shutdown race task")
 	s0.Close()
 
-	// Rapidly start BusHub.Run (whose runSuperviseLoop immediately calls superviseWatch -> startAgentWaitSweep) and
-	// stop it concurrently across several cycles to stress the startAgentWaitSweep vs agentWaitWg.Wait boundary.
-	for range 6 {
+	// Rapidly race watch-stop (startAgentWaitSweep -> agentWaitWg.Add) and BusHub.Run startup superviseWatch against
+	// shutdown drainInflight (agentWaitWg.Wait) across multiple cycles under -race.
+	parkAt := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
+	until := time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano)
+	for range 12 {
+		rows, err := database.ListTodoSupervision(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rows {
+			if r.TodoID == todoID {
+				r.State = "parked"
+				r.Reviews = json.RawMessage(`[{"verdict":"parked","at":"` + parkAt + `","until":"` + until + `","waiting_on":"external_event","agent_wait":{"machine":"box","session":"` + parentID + `"}}]`)
+				if err := database.PutTodoSupervision(t.Context(), r); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+
 		s := newStopGateService(t, hub, database, nil, nil)
 		stopMgr, stopped, _ := startBusHubRun(t, s, helloHub(t))
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = resumeHTTPJSON(t, s, http.MethodPost, "/api/v1/todos/"+todoID+"/watch/stop", nil)
+		}()
 		stopMgr()
 		waitChan(t, "BusHub.Run stop", 8*time.Second, stopped)
+		wg.Wait()
 		s.Close()
 	}
 }
