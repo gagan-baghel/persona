@@ -24,7 +24,7 @@ func (s *Service) goReportLine(t Todo, at time.Time, kind, text string) {
 		return
 	}
 	s.supervise.reportLines.Report(rctx, s.store(), t.ID, func() {
-		ctx, leave, ok := s.tasks.turns.judging.TrackTimeout(context.Background(), t.ID, reportline.Timeout)
+		ctx, leave, ok := s.tasks.turns.judging.TrackTimeout(context.Background(), "", reportline.Timeout)
 		if !ok {
 			return
 		}
