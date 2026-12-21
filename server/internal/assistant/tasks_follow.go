@@ -73,11 +73,6 @@ func (s *Service) reachBounds() (int, time.Duration, time.Duration) {
 		cmp.Or(max(s.tasks.reachMax, 0), agentReachMax)
 }
 
-func (s *Service) sessionsReached(ctx context.Context, machine string) ([]proto.Session, bool) {
-	list, reached, _ := s.sessionsReachedState(ctx, machine)
-	return list, reached
-}
-
 func (s *Service) machineFresh(machine string) bool {
 	return logicalhistory.CurrentConnectionFresh(s.devs, machine)
 }

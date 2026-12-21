@@ -56,10 +56,6 @@ func wirePushGradingEffective(cfg pushGradingEffective) assistantwire.PushGradin
 	return pushburst.WireGradingEffective(cfg)
 }
 
-func pushGradingDecisionSource(cfg pushGradingEffective, outcome pushGradingOutcome) string {
-	return pushburst.DecisionSource(cfg, outcome)
-}
-
 func evaluatePushGradingDecision(
 	now time.Time,
 	cfg pushGradingEffective,

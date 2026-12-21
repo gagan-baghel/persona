@@ -561,11 +561,6 @@ func (s *Service) admissionRefused(ctx context.Context, task *PlanTask, directio
 	}
 }
 
-func (s *Service) checkAgentStartInPool(ctx context.Context, machineID, launcher, pool string) error {
-	_, err := s.placeStart(ctx, &PlanTask{Machine: machineID, Launcher: launcher, Pool: pool}, placementPreflight)
-	return err
-}
-
 // admitAgentStart re-checks the (possibly rerouted) target and atomically reserves its machine slot. The release runs
 // when the tool call ends, after the start attempt. A full launcher group refuses it at once: a tool call cannot wait in the admission queue.
 func (s *Service) admitAgentStart(ctx context.Context, machineID, launcher string) (func(), error) {

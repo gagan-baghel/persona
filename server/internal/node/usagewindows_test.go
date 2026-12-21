@@ -19,15 +19,6 @@ func init() {
 	agyLocalUserStatus = func() (agyUserIdentity, bool) { return agyUserIdentity{}, false }
 }
 
-func usageFixture(t *testing.T, name string) []byte {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join("testdata", "usagewindows", name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
-}
-
 // rolloutAt writes a rollout of a Codex home for today, with the given lines.
 func rolloutAt(t *testing.T, home string, mtime time.Time, id string, lines ...string) {
 	t.Helper()
