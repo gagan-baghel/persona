@@ -81,8 +81,8 @@ func (e *Tracker) TrackInputQueued(machine string, p map[string]any, res json.Ra
 		e.pendingLocked(ranKey{session: session, id: key}, now) // the send is answered: not pending any more
 	case i >= 0:
 		line[i].tried = true
-	case queued && !slices.ContainsFunc(line, func(m externalDataMark) bool { return m.reason == "" && m.id == key && m.on(machine) }):
-		line = e.placeQueuedLocked(machine, session, key, line, now)
+	case queued && (!strings.HasPrefix(key, "id:") || !slices.ContainsFunc(line, func(m externalDataMark) bool { return m.reason == "" && m.id == key && m.on(machine) })):
+		line = e.placeQueuedLocked(machine, session, key, line, now) // a text sent again is another input
 	default:
 		e.pendingLocked(ranKey{session: session, id: key}, now) // answered: the send is not pending any more
 	}
@@ -98,21 +98,25 @@ func (e *Tracker) InputQueued(machine, session, clientMsgID, text string, now ti
 }
 
 // placeQueuedLocked gives the input key on machine that the node answered queued, which has no place in line, one:
-// where its send went while no turn was seen running (ahead of the messages sent after it), else at the end. At the
-// head of the machine's line it waits out the start the entry behind it waited out: a turn not seen yet runs ahead of
-// both.
+// where its send went while no turn was seen running (ahead of the messages sent after it); with no such send known (a
+// picture with no words, a send the manager heard of late), ahead of the line's first mark, failing closed; else at
+// the end. At the head of the machine's line it waits out the start the entry behind it waited out: a turn not seen
+// yet runs ahead of both.
 func (e *Tracker) placeQueuedLocked(machine, session, key string, line []externalDataMark, now time.Time) []externalDataMark {
 	_, running := e.extDataRunning[session]
 	e.extDataSeq++
 	m := externalDataMark{id: key, machine: machine, wait: markWait(len(line), running), tried: true, at: now, sent: e.extDataSeq}
 	at := len(line)
-	if sent, ok := e.pendingLocked(ranKey{session: session, id: key}, now); ok {
+	sent, pending := e.pendingLocked(ranKey{session: session, id: key}, now)
+	if pending {
 		m.sent = sent
-		if j := slices.IndexFunc(line, func(o externalDataMark) bool { return o.on(machine) && o.sent > sent }); j >= 0 {
-			at, m.wait = j, 0
-			if slices.IndexFunc(line, func(o externalDataMark) bool { return o.on(machine) }) == j {
-				m.wait, line[j].wait = line[j].wait, 0
-			}
+	}
+	if j := slices.IndexFunc(line, func(o externalDataMark) bool {
+		return o.on(machine) && (pending && o.sent > sent || !pending && o.reason != "")
+	}); j >= 0 {
+		at, m.wait = j, 0
+		if slices.IndexFunc(line, func(o externalDataMark) bool { return o.on(machine) }) == j {
+			m.wait, line[j].wait = line[j].wait, 0
 		}
 	}
 	return slices.Insert(line, at, m)

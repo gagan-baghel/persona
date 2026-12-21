@@ -346,3 +346,90 @@ func TestAHeldMessageGoingInGetsItsMarkBack(t *testing.T) {
 		t.Fatal("the held message's mark outlived its own turn")
 	}
 }
+
+// A clean send of an owner-only conversation (a scheduled wake) made while a turn runs takes a place, which carries no
+// content taint: the send and the ones after it go with none, as with no place.
+func TestACleanSendWhileATurnRunsCarriesNoContentTaint(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	svc, hub, _, _ := relayService(t, relayAnswers{})
+	listedQueue(svc, hub, proto.StatusIdle)
+	listedQueue(svc, hub, proto.StatusWorking)
+	for _, id := range []string{"wake-1", "wake-2"} {
+		res, err := svc.SendParams(ctx, assistant.SendParams{MachineID: "server", SessionID: "main-sess",
+			Params: map[string]any{"client_msg_id": id, "text": "Run the scheduled health check"}})
+		if ct, ok := res[proto.ParamContentTaint]; err != nil || ok {
+			t.Fatalf("the clean send %s carried content taint %+v (err %v)", id, ct, err)
+		}
+	}
+}
+
+// queueSendHub answers every send to the conversation as a node whose runtime queued it behind a turn.
+type queueSendHub struct{ *autonomyTestHub }
+
+func (h queueSendHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) (json.RawMessage, error) {
+	if call.Method == assistant.DeviceSessionSendOnce || call.Method == assistant.DeviceSessionSend {
+		return json.RawMessage(`{"ok":true,"queued":true}`), nil
+	}
+	return h.autonomyTestHub.DeviceCall(ctx, call)
+}
+
+// Two inputs with the same text and no id ("Continue"), sent while no turn is seen running and both answered queued,
+// are two inputs: each takes a place, and a third-party message sent after them keeps its mark for its own turn.
+func TestTheSameTextAnsweredQueuedTwiceTakesTwoPlaces(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	svc, hub, _ := seedPGServiceWith(t, settings.OrchestrationAutonomous, nil, nil,
+		func(h *autonomyTestHub) assistant.Hub { return queueSendHub{h} })
+	listedQueue(svc, hub, proto.StatusIdle)
+	for range 2 {
+		if err := svc.SendTrackMessage(ctx, proto.Session{MachineID: "server", SessionID: "main-sess"}, "Continue", ""); err != nil {
+			t.Fatalf("SendTrackMessage: %v", err)
+		}
+	}
+	sendQuote(t, ctx, svc, "quote-1")
+	for i, want := range []bool{true, true, true, true, false} { // the turn ahead, the two inputs', the message's own, the next
+		if got := turnAsks(t, ctx, svc, hub, fmt.Sprintf("ix_same_text_%d", i)); got != want {
+			t.Fatalf("turn %d (the turn ahead, the two inputs', the message's own, the next) asked the owner: %v, want %v", i, got, want)
+		}
+	}
+}
+
+// The node reports an input queued that the manager knows no send of (a picture with no words, a send it heard of
+// late): its place goes ahead of the third-party message's mark, failing closed, so the input's turn does not take the
+// mark and the message's own turn asks the owner.
+func TestAQueuedReportWithNoSendKnownGoesAheadOfTheMark(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	svc, hub, _, _ := relayService(t, relayAnswers{})
+	listedQueue(svc, hub, proto.StatusIdle)
+	sendQuote(t, ctx, svc, "quote-1")
+	svc.NodeEvent("server", "session.turn", json.RawMessage(`{"session_id":"main-sess","client_msg_id":"app-picture-1","queued":true}`))
+	for i, want := range []bool{true, true, true, false} { // the turn ahead, the picture's, the message's own, the next
+		if got := turnAsks(t, ctx, svc, hub, fmt.Sprintf("ix_no_send_%d", i)); got != want {
+			t.Fatalf("turn %d (the turn ahead, the picture's, the message's own, the next) asked the owner: %v, want %v", i, got, want)
+		}
+	}
+}
+
+// The hub tells the manager of an app's message the node answered queued, with its words, as the node's own report (a
+// node too old to report it does not): the message, sent while no turn is seen running, with or without an id, takes
+// its place ahead of a third-party message sent after it, which keeps its mark for its own turn.
+func TestAnAppMessageTheHubReportsQueuedKeepsTheMarkBehindIt(t *testing.T) {
+	for _, id := range []string{"", "app-1"} {
+		t.Run("id="+id, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			svc, hub, _, _ := relayService(t, relayAnswers{})
+			listedQueue(svc, hub, proto.StatusIdle)
+			sendOwnerText(t, ctx, svc, id, "Please also run the tests")
+			sendQuote(t, ctx, svc, "quote-1")
+			svc.NodeEvent("server", "session.turn", json.RawMessage(`{"session_id":"main-sess","client_msg_id":"`+id+`","text":"Please also run the tests","queued":true}`))
+			for i, want := range []bool{true, true, true, false} { // the turn ahead, the owner's, the message's own, the next
+				if got := turnAsks(t, ctx, svc, hub, fmt.Sprintf("ix_hub_report_%d", i)); got != want {
+					t.Fatalf("turn %d (the turn ahead, the owner's, the message's own, the next) asked the owner: %v, want %v", i, got, want)
+				}
+			}
+		})
+	}
+}

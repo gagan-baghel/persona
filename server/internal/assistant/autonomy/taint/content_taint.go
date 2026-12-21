@@ -300,28 +300,33 @@ func (e *Tracker) ContentTaintFor(machine, session string, now time.Time) *proto
 	if merged.Active() {
 		return merged
 	}
-	// Fallback to active turn/line external-data marks when newer than the last interactive owner clear.
+	// Fallback to active turn/line external-data marks when newer than the last interactive owner clear. A mark the
+	// running turn holds counts from that turn's start too (a message queued before the clear runs after it), as one a
+	// turn the node reported runs counts from that turn's start (node_turns.go); a queued input's place marks nothing.
 	cleared := e.sessionClearedAtLocked(machine, session)
+	add := func(m externalDataMark, since time.Time) {
+		if m.reason != "" && (cleared.IsZero() || m.at.After(cleared) || since.After(cleared)) {
+			merged = proto.MergeContentTaint(merged, proto.NewContentTaint(proto.TaintSourceClassFromReason(m.reason), m.reason, "", 1, false, m.at))
+		}
+	}
 	for _, marks := range []map[externalDataKey]externalDataMark{e.extDataTurns, e.extDataShares, e.extDataTaken} {
 		forTurnKeys(marks, machine, session, func(k externalDataKey, m externalDataMark) {
 			if m.expired(now) {
 				delete(marks, k)
 				return
 			}
-			if !cleared.IsZero() && !m.at.After(cleared) {
-				return
-			}
-			merged = proto.MergeContentTaint(merged, proto.NewContentTaint(proto.TaintSourceClassFromReason(m.reason), m.reason, "", 1, false, m.at))
+			add(m, e.extDataRunning[session])
 		})
 	}
+	for k, m := range e.extDataNode {
+		if k.session == session && (machine == "" || k.machine == machine) && !m.expired(now) {
+			add(m, time.Time{})
+		}
+	}
 	for _, m := range e.extDataLines[session] {
-		if m.expired(now) || !m.on(machine) {
-			continue
+		if !m.expired(now) && m.on(machine) {
+			add(m, time.Time{})
 		}
-		if !cleared.IsZero() && !m.at.After(cleared) {
-			continue
-		}
-		merged = proto.MergeContentTaint(merged, proto.NewContentTaint(proto.TaintSourceClassFromReason(m.reason), m.reason, "", 1, false, m.at))
 	}
 	return merged
 }
