@@ -103,6 +103,22 @@
     {
       "name": "phone_pair_scan_info",
       "value": "Scan the QR code shown during hub setup. You can also get a code on a connected HarmonyOS device under Settings › Devices › Devices & Pairing › Connect Another Device."
+    },
+    {
+      "name": "phone_pair_system_scan",
+      "value": "Full-Screen Scanner"
+    },
+    {
+      "name": "phone_pair_camera_unavailable",
+      "value": "Inline camera preview isn't available here. Use Full-Screen Scanner or Choose from Photos."
+    },
+    {
+      "name": "phone_pair_computer_link",
+      "value": "This QR code is for adding a computer (Persona Link), not connecting a phone."
+    },
+    {
+      "name": "phone_pair_qr_unrecognized",
+      "value": "Not a Persona hub pairing QR code."
     }
   ]
 }

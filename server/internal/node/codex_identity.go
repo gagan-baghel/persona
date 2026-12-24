@@ -3,6 +3,7 @@ package node
 import (
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdaemon"
 	"github.com/nwverse/persona/server/internal/proto"
 	"slices"
 	"strings"
@@ -103,7 +104,7 @@ func (n *Node) otherProduct(id string) bool {
 	a, live := n.agents[id]
 	path := n.paths[id]
 	n.mu.Unlock()
-	return (file || (live && a.Agent != "codex") || strings.Contains(path, "/projects/")) && !n.ownedAssistantSource(id)
+	return codexdaemon.OtherProduct(file, live && a.Agent != "codex", strings.Contains(path, "/projects/"), n.ownedAssistantSource(id))
 }
 
 func markCodexConflict(s *proto.Session) {
@@ -130,21 +131,15 @@ func (n *Node) codexPaneHome(pane string) string {
 // after the start begins. Check the pane's observed home first and include other homes for remote launchers.
 func (n *Node) codexRolloutHomes(pane string) []string {
 	local := n.codexHome()
-	homes := []string{local}
+	observed := ""
+	var configured []string
 	if r := n.codices; r != nil {
 		r.mu.Lock()
-		defer r.mu.Unlock()
-		observed := r.byPane[pane]
-		if observed != "" && observed != local {
-			homes = []string{observed, local}
-		}
-		for _, home := range r.config.Homes {
-			if home != local && home != observed {
-				homes = append(homes, home)
-			}
-		}
+		observed = r.byPane[pane]
+		configured = slices.Clone(r.config.Homes)
+		r.mu.Unlock()
 	}
-	return homes
+	return codexdaemon.RolloutHomes(local, observed, configured)
 }
 
 func (n *Node) codexPublicID(home, raw string) string {

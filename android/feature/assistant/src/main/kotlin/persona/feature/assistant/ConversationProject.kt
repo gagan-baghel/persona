@@ -208,6 +208,25 @@ internal data class ConversationNotesUiState(
     val conflict: ConversationNotesConflict? = null,
 )
 
+/** In-memory unsaved standing-notes drafts keyed by conversation id so accidental dismiss or reopen never drops edits. */
+internal object ConversationNotesDraftStore {
+    private val drafts = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun get(conversationId: String): String? = drafts[conversationId]
+
+    fun put(conversationId: String, draft: String) {
+        drafts[conversationId] = draft
+    }
+
+    fun remove(conversationId: String) {
+        drafts.remove(conversationId)
+    }
+
+    fun clear() {
+        drafts.clear()
+    }
+}
+
 /**
  * Picker sheet for binding an assistant conversation to an optional knowledge-base project and editing its standing
  * notes (#31854, #40579, aligned with Web `ConversationProjectDialog.tsx`). Loads the conversation's binding/suggestions,
@@ -222,6 +241,7 @@ internal fun ConversationProjectDialog(
     onDismiss: () -> Unit,
     onSaved: (ConversationProject, String) -> Unit,
     onNotesSaved: (String) -> Unit = {},
+    onProjectNotice: (String) -> Unit = {},
     managerId: String? = null,
 ) {
     val resources = LocalResources.current
@@ -246,7 +266,10 @@ internal fun ConversationProjectDialog(
     var busyTarget by remember(session, management) { mutableStateOf<String?>(null) }
     var saveError by remember(session, management) { mutableStateOf<String?>(null) }
     var saveJob by remember(session, management) { mutableStateOf<Job?>(null) }
-    var notesState by remember(session, management) { mutableStateOf(ConversationNotesUiState()) }
+    var notesState by remember(session, management) {
+        val cached = ConversationNotesDraftStore.get(session.sessionId).orEmpty()
+        mutableStateOf(ConversationNotesUiState(text = cached))
+    }
     var notesJob by remember(session, management) { mutableStateOf<Job?>(null) }
 
     DisposableEffect(session, management) {
@@ -265,7 +288,8 @@ internal fun ConversationProjectDialog(
         query = ""
         busyTarget = null
         saveError = null
-        notesState = ConversationNotesUiState(loading = true)
+        val initialDraft = ConversationNotesDraftStore.get(session.sessionId).orEmpty()
+        notesState = ConversationNotesUiState(loading = true, text = initialDraft)
 
         launch {
             val next = try {
@@ -285,18 +309,26 @@ internal fun ConversationProjectDialog(
         launch {
             val nextNotes = try {
                 val loaded = management.directionNotes(session.sessionId)
+                val baseText = loaded?.notes.orEmpty()
+                val cached = ConversationNotesDraftStore.get(session.sessionId)
+                val restoredText = if (cached != null && cached != baseText) cached else {
+                    ConversationNotesDraftStore.remove(session.sessionId)
+                    baseText
+                }
                 ConversationNotesUiState(
                     loading = false,
-                    base = loaded?.notes.orEmpty(),
-                    text = loaded?.notes.orEmpty(),
+                    base = baseText,
+                    text = restoredText,
                     notesAt = loaded?.notesAt,
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: UnsupportedOperationException) {
-                ConversationNotesUiState(loading = false)
+                val cached = ConversationNotesDraftStore.get(session.sessionId).orEmpty()
+                ConversationNotesUiState(loading = false, text = cached)
             } catch (error: Exception) {
-                ConversationNotesUiState(loading = false, error = conversationProjectErrorText(error, resources))
+                val cached = ConversationNotesDraftStore.get(session.sessionId).orEmpty()
+                ConversationNotesUiState(loading = false, text = cached, error = conversationProjectErrorText(error, resources))
             }
             if (currentSession == session && currentManagement === management) {
                 notesState = nextNotes
@@ -345,7 +377,12 @@ internal fun ConversationProjectDialog(
                     resources.getString(R.string.assistant_conversation_project_cleared)
                 }
                 busyTarget = null
-                onSaved(updated, notice)
+                // Keep the sheet open when standing notes have unsaved edits so saving/removing a project never drops the draft.
+                if (notesState.text != notesState.base) {
+                    onProjectNotice(notice)
+                } else {
+                    onSaved(updated, notice)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -369,10 +406,16 @@ internal fun ConversationProjectDialog(
             try {
                 val saved = targetManagement.updateDirectionNotes(targetSession.sessionId, submitted, expectedAt)
                 if (currentSession != targetSession || currentManagement !== targetManagement) return@launch
+                val nextText = if (notesState.text == submitted) saved.notes else notesState.text
+                if (nextText == saved.notes) {
+                    ConversationNotesDraftStore.remove(targetSession.sessionId)
+                } else {
+                    ConversationNotesDraftStore.put(targetSession.sessionId, nextText)
+                }
                 notesState = notesState.copy(
                     saving = false,
                     base = saved.notes,
-                    text = if (notesState.text == submitted) saved.notes else notesState.text,
+                    text = nextText,
                     notesAt = saved.notesAt,
                     conflict = null,
                     error = null,
@@ -416,10 +459,15 @@ internal fun ConversationProjectDialog(
         onRemove = { submit("", "") },
         onDismiss = onDismiss,
         notesState = notesState,
-        onNotesChange = { next -> notesState = notesState.copy(text = next, error = null) },
+        onNotesChange = { next ->
+            if (next == notesState.base) ConversationNotesDraftStore.remove(session.sessionId)
+            else ConversationNotesDraftStore.put(session.sessionId, next)
+            notesState = notesState.copy(text = next, error = null)
+        },
         onConfirm = { submitNotes(notesState.conflict?.notesAt ?: notesState.notesAt) },
         onRestore = {
             notesState.conflict?.let { conflict ->
+                ConversationNotesDraftStore.remove(session.sessionId)
                 notesState = notesState.copy(
                     base = conflict.notes,
                     text = conflict.notes,

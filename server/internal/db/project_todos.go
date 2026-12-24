@@ -14,13 +14,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
 // Project-todo roles and scope states.
@@ -100,10 +101,10 @@ type ProjectTodoCredential struct {
 }
 
 var (
-	reSourceKey = regexp.MustCompile(`^ledger-issue:[1-9][0-9]{0,8}$`)
-	reHex64     = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	reOpID      = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	reInstance  = regexp.MustCompile(`^pti_[0-9a-f]{16,64}$`)
+	reSourceKey = lazyre.New(`^ledger-issue:[1-9][0-9]{0,8}$`)
+	reHex64     = lazyre.New(`^[0-9a-f]{64}$`)
+	reOpID      = lazyre.New(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	reInstance  = lazyre.New(`^pti_[0-9a-f]{16,64}$`)
 )
 
 // ValidSourceKey says whether k is ledger-issue:<n> with n in ^[1-9][0-9]{0,8}$.

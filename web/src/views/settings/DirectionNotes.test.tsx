@@ -146,6 +146,47 @@ describe("DirectionNotes", () => {
     });
   });
 
+  it("blocks saving on transient 500/network pinned-note read errors and recovers via Retry", async () => {
+    const { ApiError } = await import("../../lib/api");
+    let failOnce = true;
+    const fake = (async (path: string, init?: { method?: string; json?: unknown }) => {
+      if (path === "/assistant/leaders") return { leaders: [] };
+      if (path === "/assistant") {
+        return {
+          main: "main-1",
+          pinned_conversations: [{ conversation_id: "pin_500", machine_id: "hub" }],
+          conversations: [{ session_id: "pin_500", machine_id: "hub", title: "Production ops", status: "idle", assistant: true }],
+        };
+      }
+      if (path === "/assistant/directions/pin_500") {
+        if (failOnce) {
+          failOnce = false;
+          throw new ApiError(500, "database timeout", {});
+        }
+        return { name: "Production ops", notes: "Never skip canary", notes_at: "2026-12-25T01:00:00Z" };
+      }
+      if (path.endsWith("/notes") && init?.method === "PUT") return { notes: String((init.json as { notes?: string })?.notes ?? "") };
+      throw new ApiError(404, "not found", {});
+    }) as unknown as Parameters<typeof directionNotesDeps>[0];
+
+    const deps = directionNotesDeps(fake);
+    await mount(deps);
+
+    // On 500 failure, the row shows an inline error alert, omits the editable textarea/save button, and offers Retry.
+    const errEl = host.querySelector('[data-direction-load-error="pin_500"]');
+    expect(errEl).not.toBeNull();
+    expect(errEl!.textContent).toContain("database timeout");
+    expect(host.querySelector('[data-direction="pin_500"] textarea')).toBeNull();
+
+    const retryBtn = host.querySelector<HTMLButtonElement>('[data-direction-retry="pin_500"]')!;
+    expect(retryBtn).not.toBeNull();
+    await act(async () => { retryBtn.click(); });
+
+    expect(host.querySelector('[data-direction-load-error="pin_500"]')).toBeNull();
+    expect(area("pin_500").value).toBe("Never skip canary");
+    expect(button("pin_500", t("common.save")).disabled).toBe(true);
+  });
+
   it("changes and reverts direction auto_review_policy on save failure", async () => {
     const savePolicy = vi.fn(async (_id: string, policy: "" | "off" | "on_demand" | "before_leader") => policy);
     await mount({

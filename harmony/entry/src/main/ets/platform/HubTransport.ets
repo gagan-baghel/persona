@@ -114,6 +114,8 @@ export class EndpointConfig {
   readonly activeUrl: string;
   readonly activeIsVia: boolean;
   readonly hubName: string;
+  readonly tlsPort: number;
+  readonly viaPins: Record<string, string>;
   readonly proxy: TransportProxy | undefined;
   readonly access: HubAccess | undefined;
   constructor(
@@ -128,7 +130,9 @@ export class EndpointConfig {
     viaUrls: string[] = [],
     activeUrl: string = '',
     activeIsVia: boolean = false,
-    hubName: string = ''
+    hubName: string = '',
+    tlsPort: number = 0,
+    viaPins?: Record<string, string>
   ) {
     // URL parsers can canonicalize aliases such as 127.1 to 127.0.0.1. Check the input too.
     this.literalLoopback = isDebugLoopbackMockUrl(baseUrl, true);
@@ -160,6 +164,17 @@ export class EndpointConfig {
     this.activeUrl = activeUrl ? normalizeBaseUrl(activeUrl) : this.baseUrl;
     this.activeIsVia = activeIsVia;
     this.hubName = (hubName || '').trim();
+    this.tlsPort = tlsPort > 0 ? tlsPort : 0;
+    const clonedViaPins: Record<string, string> = {};
+    if (viaPins) {
+      const keys = Object.keys(viaPins);
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        const v = viaPins[k];
+        if (typeof v === 'string' && v.trim()) clonedViaPins[k] = v.trim();
+      }
+    }
+    this.viaPins = clonedViaPins;
   }
 }
 

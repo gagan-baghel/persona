@@ -12,6 +12,7 @@ import { ProjectCatalog, ProjectWorktree } from '../models/ProjectCatalog';
 import { NavigationContext } from '../models/NavigationContext';
 import { AgentReconnectRetryCoordinator, AgentStartBlocker, resolveDefaultAgentFolder } from '../core/NewAgentStart';
 import { Pairing, PairingTarget } from '../platform/Pairing';
+import { classifyUnrecognizedPairQr, phonePairScanner } from '../platform/PhonePairScanner';
 import { PairingSsh } from '../models/PairingSsh';
 import { phonePasswordLogin } from '../platform/PhonePasswordLogin';
 import { isPairingAddress } from '../core/WireCompatibility';
@@ -633,13 +634,28 @@ export function runIndexConfirmScannedPairing(host: IndexPairingHost, value: str
   });
 }
 
-export async function runIndexChoosePairingPhoto(host: IndexPairingHost): Promise<void> {
+export async function runIndexChoosePairingPhoto(host: IndexPairingHost, useSystemScan: boolean = false): Promise<void> {
   if (host.getScanning() || host.model.busy) return;
   const revision = host.nextScanRevision();
   const active = (): boolean => host.isPhotoActive(revision);
   host.setScanning(true);
   host.model.error = '';
   try {
+    if (useSystemScan) {
+      const abilityCtx = host.uiContext.getHostContext() as common.UIAbilityContext;
+      if (!abilityCtx) return;
+      const raw = await phonePairScanner.scanWithSystemUI(abilityCtx);
+      if (!active() || !raw) return;
+      try {
+        Pairing.parse(raw);
+      } catch (_) {
+        host.model.error = classifyUnrecognizedPairQr(raw);
+        return;
+      }
+      host.setScanning(false);
+      runIndexConfirmScannedPairing(host, raw);
+      return;
+    }
     const options = new photoAccessHelper.PhotoSelectOptions();
     options.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
     options.maxSelectNumber = 1;
@@ -647,12 +663,21 @@ export async function runIndexChoosePairingPhoto(host: IndexPairingHost): Promis
     if (!active() || !selected.photoUris.length) return;
     const found = await detectBarcode.decode({ uri: selected.photoUris[0] }, { scanTypes: [scanCore.ScanType.QR_CODE] });
     if (!active()) return;
-    const codes = Array.from(new Set<string>(found.map((item: scanBarcode.ScanResult) => item.originalValue)));
+    const codes = Array.from(new Set<string>(found.map((item: scanBarcode.ScanResult) => item.originalValue).filter((v: string) => !!v)));
     if (codes.length !== 1) throw new Error('phone_pair_photo_invalid');
+    try {
+      Pairing.parse(codes[0]);
+    } catch (_) {
+      throw new Error(classifyUnrecognizedPairQr(codes[0]));
+    }
     host.setScanning(false);
     runIndexConfirmScannedPairing(host, codes[0]);
   } catch (err) {
-    if (active() && (err as BusinessError).code !== 13900012) host.model.error = 'phone_pair_photo_invalid';
+    const code = (err as BusinessError).code;
+    const msg = (err as Error).message;
+    if (active() && code !== 13900012 && code !== 1000500002) {
+      host.model.error = msg === 'phone_pair_computer_link' ? msg : (useSystemScan ? 'phone_pair_qr_unrecognized' : 'phone_pair_photo_invalid');
+    }
   } finally {
     if (revision === host.getScanRevision()) host.setScanning(false);
   }

@@ -929,7 +929,7 @@ it("loads backup contents lazily only when opened and supports inspecting a sele
 });
 
 function foldGroup(anchor: string): HTMLElement {
-  const group = anchor === "hub-channel"
+  const group = anchor === "hub-channel" || anchor === "hub-check-interval"
     ? host.querySelector('select[aria-label="Update source"]')?.closest<HTMLElement>("section[data-settings-advanced]")
     : host.querySelector<HTMLElement>(`[data-settings-group="${anchor}"]`);
   expect(group, anchor).toBeTruthy();
@@ -996,7 +996,7 @@ it("reveals failed history and an offline computer", async () => {
   expectFold("hub-nodes", true);
 });
 
-it.each(["hub-channel", "hub-history", "hub-nodes"])("reveals the folded group for a direct #%s link", async anchor => {
+it.each(["hub-channel", "hub-check-interval", "hub-history", "hub-nodes"])("reveals the folded group for a direct #%s link", async anchor => {
   await mountDefaultFolds(`#${anchor}`);
   expectFold(anchor, true);
   expect(foldGroup(anchor).querySelector(".rounded-card")!.closest("[inert]")).toBeNull();

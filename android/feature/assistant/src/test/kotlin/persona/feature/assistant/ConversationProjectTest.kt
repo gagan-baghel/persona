@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -515,5 +516,97 @@ class ConversationProjectTest {
         rule.onNodeWithText("Japan trip").assertIsDisplayed()
         rule.onNodeWithText("Suggested").assertIsDisplayed()
         rule.onNodeWithTag("conversation-notes-field").assertExists()
+    }
+
+    @Test fun dialogPreservesUnsavedNotesAcrossProjectSaveAndReopenUntilSaved() {
+        ConversationNotesDraftStore.clear()
+        try {
+            var serverNotes = "Existing rule"
+            val management = FakeManagement(
+                getHandler = {
+                    ConversationProject(
+                        conversationId = it.sessionId,
+                        project = "",
+                        suggestions = listOf(ConversationProjectSuggestion("release", "Release train")),
+                    )
+                },
+                setHandler = { session, project ->
+                    ConversationProject(session.sessionId, "mac", project, if (project.isEmpty()) "" else "Release train")
+                },
+                notesGetHandler = {
+                    persona.core.contracts.api.DirectionLeader(
+                        id = it,
+                        notes = serverNotes,
+                        notesAt = "2026-12-25T00:00:00Z",
+                    )
+                },
+                notesSetHandler = { _, notes, _ ->
+                    serverNotes = notes.trim()
+                    persona.core.contracts.api.DirectionNotesResult(notes = serverNotes, notesAt = "2026-12-25T01:00:00Z")
+                },
+            )
+            val kb = FakeKnowledge {
+                listOf(KnowledgeEntry("projects", "release", "Release train"))
+            }
+            var open by mutableStateOf(true)
+            var savedCloseCalls = 0
+            val notices = mutableListOf<String>()
+            val notesSavedNotices = mutableListOf<String>()
+
+            rule.setContent {
+                PersonaTheme(reduceMotion = true) {
+                    if (open) {
+                        ConversationProjectDialog(
+                            session = sideKey,
+                            management = management,
+                            knowledge = kb,
+                            onDismiss = { open = false },
+                            onSaved = { _, notice ->
+                                savedCloseCalls++
+                                notices += notice
+                                open = false
+                            },
+                            onNotesSaved = { notices += it; notesSavedNotices += it },
+                            onProjectNotice = { notices += it },
+                        )
+                    }
+                }
+            }
+            rule.waitUntil(5_000) { rule.onAllNodesWithTag("conversation-project-choice-release").fetchSemanticsNodes().isNotEmpty() }
+            rule.waitUntil(5_000) { rule.onAllNodesWithText("Existing rule").fetchSemanticsNodes().isNotEmpty() }
+
+            // Edit standing notes without saving, then bind a project: sheet stays open and keeps the unsaved draft.
+            val notesField = rule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("conversation-notes-field")))
+            notesField.performTextReplacement("Existing rule + unsaved draft")
+            rule.waitForIdle()
+            rule.onNodeWithTag("conversation-project-choice-release").performClick()
+            rule.waitUntil(5_000) { management.puts == listOf(sideKey to "release") }
+            rule.waitForIdle()
+            assertEquals("Binding a project with unsaved notes must not close the sheet", 0, savedCloseCalls)
+            assertTrue(open)
+            assertEquals(listOf("Moved to Release train"), notices)
+            rule.onNodeWithText("Existing rule + unsaved draft").assertExists()
+
+            // Dismissing and reopening the sheet restores the unsaved draft for this conversation.
+            rule.runOnIdle { open = false }
+            rule.waitForIdle()
+            rule.runOnIdle { open = true }
+            rule.waitUntil(5_000) { rule.onAllNodesWithTag("conversation-project-sheet").fetchSemanticsNodes().isNotEmpty() }
+            rule.waitUntil(5_000) { rule.onAllNodesWithText("Existing rule + unsaved draft").fetchSemanticsNodes().isNotEmpty() }
+
+            // Saving notes clears the cached draft so future reopens reflect authoritative server notes.
+            rule.onNodeWithTag("conversation-notes-save").performClick()
+            rule.waitUntil(5_000) { notesSavedNotices.isNotEmpty() }
+            assertEquals(listOf(Triple(sideKey.sessionId, "Existing rule + unsaved draft", "2026-12-25T00:00:00Z")), management.notePuts)
+            assertNull(ConversationNotesDraftStore.get(sideKey.sessionId))
+
+            serverNotes = "Updated remotely"
+            rule.runOnIdle { open = false }
+            rule.waitForIdle()
+            rule.runOnIdle { open = true }
+            rule.waitUntil(5_000) { rule.onAllNodesWithText("Updated remotely").fetchSemanticsNodes().isNotEmpty() }
+        } finally {
+            ConversationNotesDraftStore.clear()
+        }
     }
 }

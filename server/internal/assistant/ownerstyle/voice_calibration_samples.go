@@ -19,16 +19,6 @@ const (
 	voiceCalibrationMaxBackfillChats  = 8
 )
 
-var calibrationSelfChatLabels = map[string]struct{}{
-	"self":           {},
-	"self chat":      {},
-	"saved messages": {},
-	"note to self":   {},
-	"file helper":    {},
-	"file transfer":  {},
-	"filehelper":     {},
-}
-
 // TargetForIM constructs a normalized Target for an IM conversation channel and target ID.
 func TargetForIM(channel, conversationID, account string, isGroup bool) Target {
 	t := NormalizeTarget(channel, conversationID)
@@ -65,7 +55,7 @@ func (c *Component) PureOwnerSamplesForCalibration(ctx context.Context, target T
 	if c == nil || c.host == nil || c.host.Knowledge() == nil || ctx == nil || target.Empty() || target.IsBot || ctx.Err() != nil {
 		return nil, false
 	}
-	if isSelfChatLabel(target.Conversation) {
+	if outboundvoice.IsSelfChatIdentifier(target.Conversation) || outboundvoice.IsSelfChatIdentifier(target.KbChat) {
 		return nil, false
 	}
 	if maxSamples <= 0 {
@@ -211,7 +201,10 @@ func (c *Component) backfillPureOwnerSamples(
 		if err != nil {
 			return nil, false
 		}
-		if !exists || ch == nil || ch.Kind == "bot" || ch.Kind != wantKind {
+		if !exists || ch == nil || ch.Kind == "bot" || ch.Kind != wantKind ||
+			outboundvoice.IsSelfChatLabel(ch.Name) ||
+			outboundvoice.IsSelfChatIdentifier(ch.SourceID) ||
+			outboundvoice.IsSelfChatIdentifier(ch.ID) {
 			continue
 		}
 		if !ch.LastAt.IsZero() && ch.LastAt.Before(cutoff) {
@@ -321,7 +314,9 @@ func isSelfChatForCalibration(e *kb.Engine, ch *kb.Chat) bool {
 	if ch == nil || e == nil || e.Store == nil {
 		return true
 	}
-	if isSelfChatLabel(ch.Name) || isSelfChatLabel(ch.SourceID) {
+	if outboundvoice.IsSelfChatLabel(ch.Name) ||
+		outboundvoice.IsSelfChatIdentifier(ch.SourceID) ||
+		outboundvoice.IsSelfChatIdentifier(ch.ID) {
 		return true
 	}
 	switch ch.Kind {
@@ -364,24 +359,6 @@ func isSelfChatForCalibration(e *kb.Engine, ch *kb.Chat) bool {
 	default:
 		return false
 	}
-}
-
-func isSelfChatLabel(raw string) bool {
-	norm := normalizeCalibrationSelfLabel(raw)
-	if norm == "" {
-		return false
-	}
-	_, ok := calibrationSelfChatLabels[norm]
-	return ok
-}
-
-func normalizeCalibrationSelfLabel(raw string) string {
-	s := strings.ToLower(strings.TrimSpace(raw))
-	if s == "" {
-		return ""
-	}
-	s = strings.NewReplacer("_", " ", "-", " ", "/", " ").Replace(s)
-	return strings.Join(strings.Fields(s), " ")
 }
 
 func chatIDMayMatchChannel(chatID string, wantChannel assistantwire.ToneChannel) bool {

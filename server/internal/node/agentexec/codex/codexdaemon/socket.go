@@ -1,9 +1,11 @@
 package codexdaemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -43,6 +45,17 @@ func RestartEnv(environ []string, home string) []string {
 		}
 	}
 	return append(out, "CODEX_HOME="+home)
+}
+
+// RestartDaemon runs `codex app-server daemon restart` from the stable daemon
+// directory with the restart CODEX_HOME environment. It bounds process teardown
+// with a short WaitDelay so a stuck daemon cannot outlive the caller context.
+func RestartDaemon(ctx context.Context, cli, dir, home string) error {
+	cmd := exec.CommandContext(ctx, cli, "app-server", "daemon", "restart")
+	cmd.Dir = dir
+	cmd.Env = RestartEnv(os.Environ(), home)
+	cmd.WaitDelay = time.Second
+	return cmd.Run()
 }
 
 // pidRecord is one daemon.pid / app-server.pid JSON row.

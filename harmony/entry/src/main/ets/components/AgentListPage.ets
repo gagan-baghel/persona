@@ -56,7 +56,7 @@ import { AgentRepositoryReclaimRows, AgentRepositoryRows } from './AgentReposito
 import { AgentTaskGrouping, agentTaskSectionsFor } from '../models/AgentTaskGrouping';
 import { AgentTaskSection } from '../models/AgentTaskSections';
 import { AgentTaskGroupRows } from './AgentTaskGroupRows';
-import { agentFamilySummary, agentRowPreview, agentSortLabelKey, formatDirectoryHubErrorRow, runningSubagents } from '../core/AgentRowPreview';
+import { agentFamilySummary, agentRowPreview, agentSortLabelKey, formatDirectoryHubErrorRow, plainPreview, runningSubagents } from '../core/AgentRowPreview';
 import type { DirectoryHubErrorEntry } from '../core/AgentRowPreview';
 import { ResourceRow, Wire } from '../models/Wire';
 import { viewPhase, viewReason, viewStatusKey } from '../models/AgentViews';
@@ -781,7 +781,7 @@ export struct AgentListPage {
       presentation.prepareActivity(row, phase, state, viewReason(view));
     }
     const muted = this.workspace.isMuted(row);
-    const content = agentRowPreview(presentation.data, viewReason(view) === 'asks' ? 'idle' : phase, muted, Date.now(), tr) || row.detail;
+    const content = agentRowPreview(presentation.data, viewReason(view) === 'asks' ? 'idle' : phase, muted, Date.now(), tr) || plainPreview(row.detail);
     const machineId = row.machine || presentation.machineId;
     const sessionId = row.session || presentation.sessionId || row.id;
     const path = row.path || presentation.worktree || presentation.repositoryRoot || presentation.cwd;
@@ -2085,10 +2085,10 @@ export struct AgentListPage {
     if (card.request.kind==='permission') {
       const tool=interactionToolName(card.request);
       if (tool && card.preview.startsWith(tool+': ')) {
-        return tr('phone_agent_permission_preview').replace('{tool}',() => tool).replace('{target}',() => card.preview.slice(tool.length+2));
+        return tr('phone_agent_permission_preview').replace('{tool}',() => tool).replace('{target}',() => plainPreview(card.preview.slice(tool.length+2)));
       }
     }
-    return card.preview;
+    return plainPreview(card.preview);
   }
 
   @Computed get decisionButtonHeight():number { return PhoneStyle.formSize(28,35.33,this.environment.fontScale); }

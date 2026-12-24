@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/codexqueue"
@@ -70,7 +71,10 @@ func listCodexQueueSnapshot(c *codexRemote, threadID string) ([]string, []string
 	}
 	ctx, cancel := context.WithTimeout(baseCtx, 8*time.Second)
 	defer cancel()
-	entries, err := codexQueueListAll(ctx, c, threadID)
+	entries, err := codexqueue.ListAll(ctx, c.wire.call, threadID)
+	if errors.Is(err, codexqueue.ErrQueueTooManyPages) {
+		return nil, nil, refusal("send_now_unrecognized", "Codex's queue has too many pages to check for a unique message.", nil)
+	}
 	if err != nil {
 		return nil, nil, err
 	}

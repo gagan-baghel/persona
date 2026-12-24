@@ -610,13 +610,7 @@ export class ClientModel {
     if (this.profile.id === targetProfileId && (!targetManagerId || this.profile.manager === targetManagerId)) return true;
     const saved = this.profiles.find((item: HubProfile): boolean => item.id === targetProfileId);
     if (!saved || this.forgettingProfiles.has(saved.id) || this.cleanupProfiles.has(saved.id)) return false;
-    const profile = new HubProfile(saved.id, saved.name, saved.baseUrl);
-    profile.addresses = saved.addresses.slice();
-    profile.manualAddressOrder = saved.manualAddressOrder;
-    profile.viaAddresses = (saved.viaAddresses || []).slice();
-    profile.hubId = saved.hubId;
-    profile.pin = saved.pin;
-    profile.manager = targetManagerId || saved.manager;
+    const profile = saved.clone(targetManagerId || saved.manager);
     await this.selectProfile(profile, this.profile.id === saved.id && this.profile.manager === profile.manager, true);
     return this.profile.id === targetProfileId && (!targetManagerId || this.profile.manager === targetManagerId);
   }
@@ -1112,8 +1106,7 @@ export class ClientModel {
       view.networkOnline = this.networkOnline; view.networkBearer = this.networkBearer;
       view.profiles = this.profiles.slice(); view.directoryParent = this; this.views.set(key, view);
     }
-    const profile = new HubProfile(source.id, source.name, source.baseUrl);
-    profile.addresses = source.addresses.slice(); profile.manualAddressOrder = source.manualAddressOrder; profile.viaAddresses = (source.viaAddresses || []).slice(); profile.hubId = source.hubId; profile.pin = source.pin; profile.manager = manager;
+    const profile = source.clone(manager);
     await view.selectProfile(profile, true);
     this.publishDirectory();
     if (!this.owns(generation, scope) || this.forgettingProfiles.has(source.id) || view.retired || !view.connected) throw new Error(view.error || 'request_updated');
@@ -1594,7 +1587,7 @@ export class ClientModel {
   private demoTransition: Promise<void> | undefined;
   private demoTransitionGeneration: number = -1;
   private demoContinuation: string = '';
-  private async saveProfiles(demoGeneration?: number): Promise<void> {
+  private async saveProfiles(demoGeneration?: number, targetActive: string = 'demo'): Promise<void> {
     // A concurrent rename or reconnect must not queue a live selection behind the Demo commit.
     while (demoGeneration === undefined && this.demoTransition) {
       const transition = this.demoTransition;
@@ -1611,7 +1604,7 @@ export class ClientModel {
       raw = await this.local.get('profiles');
     }
     const saved = Wire.parse(raw);
-    saved['active'] = 'demo';
+    saved['active'] = targetActive;
     const values = new Map<string, string>(), expected = new Map<string, string>();
     values.set('profiles', JSON.stringify(saved)); expected.set('profiles', raw);
     await this.local.updateRecords('profiles', this.local.revision('profiles'), values, [], current, expected);
@@ -1695,7 +1688,7 @@ export class ClientModel {
     return this.connection.selectListedManager(id, sourceScope);
   }
   selectManager(id: string): Promise<void> { return this.connection.selectManager(id); }
-  forgetProfile(id: string): Promise<void> { return this.connection.forgetProfile(id); }
+  forgetProfile(id: string): Promise<void> { return this.demo && id === 'demo' ? this.exitDemo() : this.connection.forgetProfile(id); }
   private event(payload: string): void { this.connection.event(payload); }
   private queueRefresh(background: boolean = false): void { this.sessionStore.queueRefresh(background); }
   refresh(directoryEvent: boolean = false): Promise<void> {
@@ -5142,6 +5135,10 @@ export class ClientModel {
     if (demo) void this.refreshTodayTokens(demo, this.generation, this.scope());
   }
   async useDemo(preserveContinuation: boolean = false): Promise<void> {
+    if (this.demoTransition && this.demoTransitionGeneration === -1) {
+      const exiting = this.demoTransition;
+      try { await exiting; } catch (_) {}
+    }
     if (this.demoTransition && this.demoTransitionGeneration === this.generation) {
       if (preserveContinuation) this.demoContinuation = this.pendingContinuation;
       return this.demoTransition;
@@ -5179,28 +5176,17 @@ export class ClientModel {
     this.publishedImageLimits = {};
     this.namingAgentKeys = [];
     this.demo = true; this.pairingRequired = false; this.connected = true; this.hubCompat = 'ok'; this.hubCompatNoticeDismissed = false; this.hubCompatDetail = ''; if (!this.detached) replyTranslationStore.resetAll(); this.profile = new HubProfile('demo', tr('local_demo')); this.profile.hubId = 'demo'; this.profile.manager = 'demo';
-    this.resetCollaborationRoles();
-    this.features = [];
-    this.rememberedHubModules = null;
-    this.sessionStore.resetNavigation('localOnly', false);
-    this.todayTokens = 0;
-    this.sessionStore.invalidateTodayTokens();
-    this.resetWidgetMeetings();
-    this.questionReadsBook.reset();
-    this.questionReadsRevision++;
-    this.countsViews = {}; this.countsRevision++; this.pushGradingEnabled = undefined;
-    this.sessionStore.resetDisplayState(true);
+    this.resetCollaborationRoles(); this.features = []; this.rememberedHubModules = null;
+    this.sessionStore.resetNavigation('localOnly', false); this.todayTokens = 0; this.sessionStore.invalidateTodayTokens();
+    this.resetWidgetMeetings(); this.questionReadsBook.reset(); this.questionReadsRevision++;
+    this.countsViews = {}; this.countsRevision++; this.pushGradingEnabled = undefined; this.sessionStore.resetDisplayState(true);
     void this.loadBotmuxDisplayMode();
     this.nextSuggestionsValue = true; this.nextSuggestionsLoaded = true; this.nextSuggestionsSaving = false; this.nextSuggestionsError = ''; this.nextSuggestionsRevision++;
     this.interjectBackground = false; this.interjectBackgroundSupported = false; this.interjectBackgroundSaving = false; this.interjectBackgroundError = ''; this.interjectBackgroundRevision++;
     this.todosV2Prefs = defaultClientTodosV2Prefs();
-    this.timelineHighlights = false; this.timelineHighlightsSupported = true;
-    this.timelineHighlightsSaving = false; this.timelineHighlightsConflict = false; this.timelineHighlightsError = '';
-    this.timelineHighlightsEventConversation = ''; this.timelineHighlightsRevision++;
-    this.intelligentUIV1 = false; this.intelligentUIV1Supported = true;
-    this.intelligentUIV1Saving = false; this.intelligentUIV1Conflict = false; this.intelligentUIV1Error = '';
-    this.visualAnswersDensity = 'auto'; this.visualAnswersDensitySupported = true;
-    this.visualAnswersDensitySaving = false; this.visualAnswersDensityConflict = false; this.visualAnswersDensityError = '';
+    this.timelineHighlights = false; this.timelineHighlightsSupported = true; this.timelineHighlightsSaving = false; this.timelineHighlightsConflict = false; this.timelineHighlightsError = ''; this.timelineHighlightsEventConversation = ''; this.timelineHighlightsRevision++;
+    this.intelligentUIV1 = false; this.intelligentUIV1Supported = true; this.intelligentUIV1Saving = false; this.intelligentUIV1Conflict = false; this.intelligentUIV1Error = '';
+    this.visualAnswersDensity = 'auto'; this.visualAnswersDensitySupported = true; this.visualAnswersDensitySaving = false; this.visualAnswersDensityConflict = false; this.visualAnswersDensityError = '';
     this.labsSeen = null; this.todosV2Saving = false; this.todosV2Error = ''; this.assistantSettingsRevision++; this.assistantLabsRevision++;
     this.sendAttempts.clear(); this.feedbackChanged();
     this.demoRepository = new DemoRepository(this.local); this.repository = this.demoRepository;
@@ -5210,46 +5196,52 @@ export class ClientModel {
     void this.clearOnDemo(true);
     this.refreshDemo(); this.error = ''; this.section = 0;
   }
-  releaseTerminal(): void { this.workspace?.hide(); this.terminalControl = false; }
-  background(keepTransportAlive: boolean = false): Promise<void> {
-    return this.connection.background(keepTransportAlive);
+  private async exitDemo(): Promise<void> {
+    while (this.demoTransition) {
+      const pending = this.demoTransition;
+      try { await pending; } catch (_) {}
+      if (pending === this.demoTransition) break;
+    }
+    if (!this.demo || this.retired) return;
+    this.demoTransitionGeneration = -1;
+    const transition = (async (): Promise<void> => {
+      this.clearOwnerExtras(); this.sessionToken = ''; this.sessionGeneration = '';
+      if (this.pendingShareHandoff) { void this.pendingShareHandoff.release(); this.pendingShareHandoff = undefined; }
+      this.ssh.stop(); this.stopReconnect(); this.closePendingRoute(); this.cancelDraftTimer(); this.flushBackgroundCallbacks().catch((): void => {});
+      this.closeTranscript(); this.releaseTerminal(); this.retireViews(); this.repository?.close();
+      this.demoRepository = undefined; this.repository = undefined;
+      const generation = ++this.generation; this.selectionGeneration++;
+      this.placementReads.disconnect(); this.privatePlacementReads.disconnect(); this.publishedImageLimits = {}; this.namingAgentKeys = [];
+      this.demo = false; this.publishedSource = undefined; this.revisionItems = []; this.revisionItemsVersion++;
+      this.clearPendingShareDraft(); this.pendingShareTodo = undefined; this.pendingShareTodoLocationPrefix = ''; this.error = '';
+      this.connection.resetDisconnectedState(true);
+      await this.clearOnDemo(false);
+      if (this.retired || generation !== this.generation) return;
+      if (!this.detached && (this.context || this.profiles.length)) await this.saveProfiles(generation, '').catch((): void => {});
+      if (this.retired || generation !== this.generation) return;
+      const next = this.profiles.find((item: HubProfile): boolean => !this.cleanupProfiles.has(item.id));
+      if (next) { this.pairingRequired = false; await this.selectProfile(next, false, true); }
+      else { this.pairingRequired = true; this.section = 0; this.publishDirectory(); }
+    })();
+    this.demoTransition = transition;
+    try { await transition; } finally { if (this.demoTransition === transition) this.demoTransition = undefined; }
   }
+  releaseTerminal(): void { this.workspace?.hide(); this.terminalControl = false; }
+  background(keepTransportAlive: boolean = false): Promise<void> { return this.connection.background(keepTransportAlive); }
   suspendBackgroundTransport(): void { this.connection.suspendBackgroundTransport(); }
   activateForeground(): void { this.connection.activateForeground(); }
   foregrounded(): Promise<void> { return this.connection.foregrounded(); }
   shutdown(): Promise<void> { return this.connection.shutdown(); }
-  updateHubAddresses(hubId: string, addresses: string[]): Promise<boolean> {
-    return this.connection.updateHubAddresses(hubId, addresses);
-  }
-  readHubAccessSummary(hubId: string): Promise<Record<string, Object>> {
-    return this.connection.readHubAccessSummary(hubId);
-  }
-  updateHubAccess(hubId: string, nextAccess: HubAccess | undefined): Promise<boolean> {
-    return this.connection.updateHubAccess(hubId, nextAccess);
-  }
-
+  updateHubAddresses(hubId: string, addresses: string[]): Promise<boolean> { return this.connection.updateHubAddresses(hubId, addresses); }
+  readHubAccessSummary(hubId: string): Promise<Record<string, Object>> { return this.connection.readHubAccessSummary(hubId); }
+  updateHubAccess(hubId: string, nextAccess: HubAccess | undefined): Promise<boolean> { return this.connection.updateHubAccess(hubId, nextAccess); }
   private computerStatusCache: BoundedLruMap<string, CachedComputerStatus> = new BoundedLruMap<string, CachedComputerStatus>(COMPUTER_STATUS_CACHE_LIMIT);
-  cachedComputerStatus(row: ResourceRow, maxAgeMs: number = 30000): Record<string, Object> | undefined {
-    return this.sessionStore.cachedComputerStatus(row, maxAgeMs);
-  }
-  updateComputerStatusCache(row: ResourceRow, data: Record<string, Object>): void {
-    this.sessionStore.updateComputerStatusCache(row, data);
-  }
-  invalidateComputerStatus(machineId: string): void {
-    this.sessionStore.invalidateComputerStatus(machineId);
-  }
-  prefetchComputerStatus(row: ResourceRow, force: boolean = false): Promise<Record<string, Object> | undefined> {
-    return this.sessionStore.prefetchComputerStatus(row, force);
-  }
-  testHubAddress(url: string): Promise<Record<string, Object>> {
-    return this.connection.testHubAddress(url);
-  }
-
-  archiveScope(): string {
-    const hubId = this.demo ? 'demo' : this.profile.id;
-    const managerId = this.demo ? 'demo' : this.profile.manager;
-    return hubId ? this.archiveStore.scopeFor(hubId, managerId) : '';
-  }
+  cachedComputerStatus(row: ResourceRow, maxAgeMs: number = 30000): Record<string, Object> | undefined { return this.sessionStore.cachedComputerStatus(row, maxAgeMs); }
+  updateComputerStatusCache(row: ResourceRow, data: Record<string, Object>): void { this.sessionStore.updateComputerStatusCache(row, data); }
+  invalidateComputerStatus(machineId: string): void { this.sessionStore.invalidateComputerStatus(machineId); }
+  prefetchComputerStatus(row: ResourceRow, force: boolean = false): Promise<Record<string, Object> | undefined> { return this.sessionStore.prefetchComputerStatus(row, force); }
+  testHubAddress(url: string): Promise<Record<string, Object>> { return this.connection.testHubAddress(url); }
+  archiveScope(): string { const hubId = this.demo ? 'demo' : this.profile.id; return hubId ? this.archiveStore.scopeFor(hubId, this.demo ? 'demo' : this.profile.manager) : ''; }
 
   async clearOnDemo(reopenForDemo: boolean = false): Promise<void> {
     await this.archiveStore.clearOnDemo().catch((): void => {});

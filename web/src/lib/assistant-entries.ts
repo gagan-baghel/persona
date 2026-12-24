@@ -258,7 +258,8 @@ export function directUserInteraction(ix: Interaction): boolean {
   );
 }
 
-/** A request's task home is shared by Needs you and the decision pager. */
+/** A request's task home is shared by Needs you and the decision pager. `todos`: the conversation's tasks; `allTodos`:
+ *  every loaded one, which tells whether the task a session is tied to has ended. */
 export function taskRequestRouting(todos: readonly Todo[], interactions: readonly Interaction[], lookup: SessionLookup, conversation: string, conversationMachine?: string, allTodos?: readonly Todo[]) {
   const activeAgents = (todo: Todo) => (todo.done_at ? [] : (todo.agents ?? []).filter((a) => !a.released_at));
   const homeAgents = (todo: Todo) => {
@@ -272,13 +273,18 @@ export function taskRequestRouting(todos: readonly Todo[], interactions: readonl
   // wait on the user for them; they are in progress.
   const allById = new Map((allTodos ?? todos).map((td) => [td.id, td]));
   const listing = new Map<string, string[]>();
-  for (const todo of allTodos ? [...todos, ...allTodos] : todos) {
-    for (const a of homeAgents(todo)) {
+  const list = (rows: readonly Todo[]) => {
+    for (const todo of rows) for (const a of homeAgents(todo)) {
       const k = pairKey(a.machine_id, a.session_id);
       const ids = listing.get(k) ?? [];
       if (!ids.includes(todo.id)) listing.set(k, [...ids, todo.id]);
     }
-  }
+  };
+  list(todos);
+  // A conversation can itself be the Agent of another conversation's task (a task conversation). Its workers' requests
+  // still belong to its own tasks, so only an Agent these tasks list takes the requests folded under it.
+  const parents = new Set(listing.keys());
+  if (allTodos) list(allTodos);
   const homeOf = (mid: string, sid: string): string | undefined => {
     const tied = lookup(mid, sid)?.todo?.id?.trim();
     if (tied) {
@@ -300,7 +306,7 @@ export function taskRequestRouting(todos: readonly Todo[], interactions: readonl
     const foldedUnderConversation = conversationKey !== undefined
       ? home === conversationKey && origin !== conversationKey
       : requestHome(ix) === conversation && origin !== home;
-    const taskId = ix.folded_under && !listing.has(home) && homeOf(ix.machine_id, ix.session_id);
+    const taskId = ix.folded_under && !parents.has(home) && homeOf(ix.machine_id, ix.session_id);
     const task = taskId ? tasksById.get(taskId) : undefined;
     // A handback can leave the worker folded under a former supervisor other than the task's origin.
     // Only an active binding can move an ordinary card. Independent requests keep their own fold.
@@ -310,7 +316,7 @@ export function taskRequestRouting(todos: readonly Todo[], interactions: readonl
       ? quietOwnerRequestSupervisor(task) : undefined;
     if (task && supervisor && supervisor !== conversation && foldedUnderConversation) formerFolds.add(task.id);
     const toSupervisor = supervisor === conversation && ix.folded_under !== conversation;
-    const key = (foldedUnderConversation || toSupervisor) && !listing.has(home) && listing.has(origin) ? origin : home;
+    const key = (foldedUnderConversation || toSupervisor) && !parents.has(home) && listing.has(origin) ? origin : home;
     asksByKey.set(key, [...(asksByKey.get(key) ?? []), ix]);
     // Public/display map keyed as before for callers that name a request home in text form.
     const displayKey = key === origin ? `${ix.machine_id}/${ix.session_id}` : homeKey(ix);

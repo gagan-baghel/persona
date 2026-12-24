@@ -95,13 +95,7 @@ func (c *codexCards) joinDue(id string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s := c.joins[id]
-	if s.busy {
-		return false
-	}
-	if !s.nextAt.IsZero() {
-		return !time.Now().Before(s.nextAt)
-	}
-	return s.failedAt.IsZero() || time.Since(s.failedAt) >= codexJoinRetry
+	return codexdaemon.JoinDue(s.busy, s.nextAt, s.failedAt, time.Now(), codexJoinRetry)
 }
 
 func (c *codexCards) startJoin(id string) bool {
@@ -111,14 +105,8 @@ func (c *codexCards) startJoin(id string) bool {
 		c.joins = map[string]codexJoinState{}
 	}
 	s := c.joins[id]
-	if s.busy {
-		return false
-	}
 	now := time.Now()
-	if !s.nextAt.IsZero() && now.Before(s.nextAt) {
-		return false
-	}
-	if s.nextAt.IsZero() && !s.failedAt.IsZero() && now.Sub(s.failedAt) < codexJoinRetry {
+	if !codexdaemon.JoinDue(s.busy, s.nextAt, s.failedAt, now, codexJoinRetry) {
 		return false
 	}
 	s.busy = true

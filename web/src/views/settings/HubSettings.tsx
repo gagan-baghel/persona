@@ -541,7 +541,7 @@ function HubUpdates() {
               <span className="break-normal tabular-nums">{status.latest?.backup_id ? t("settings-hubsettings.unknown") : datedCommit(status.latest?.commit, status.latest?.updated_at)}</span>
             </Row>
           </>}
-          {status.check_interval_minutes !== undefined && <Row label={t("settings-hubsettings.check_interval")}>
+          {status.check_interval_minutes !== undefined && <Row label={t("settings-hubsettings.check_interval")} anchor="hub-check-interval">
             <select aria-label={t("settings-hubsettings.check_interval")} className={cx(settingsInputClass, "pointer-coarse:min-h-11")}
               value={String(status.check_interval_minutes)} disabled={savingInterval}
               onChange={(e) => void setCheckInterval(Number(e.target.value))}>

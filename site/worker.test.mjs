@@ -578,6 +578,7 @@ test("every extension links to its source in the monorepo, and nowhere else", as
 });
 
 test("a catalog generated from the monorepo is shown with canonical source links", async () => {
+  const repo = "https://github.com/" + "nwverse/persona";
   edge();
   upstream(() => Response.json(index([
     entry("weather", "天气", {}, { homepage: undefined }),
@@ -592,7 +593,7 @@ test("a catalog generated from the monorepo is shown with canonical source links
   assert.deepEqual(source, {
     weather: "https://github.com/nwverse/persona/tree/main/extensions/weather",
     github: "https://github.com/nwverse/persona/tree/main/extensions/github",
-    evil: "https://github.com/nwverse/persona/tree/main/extensions/evil",
+    evil: `${repo}/tree/main/extensions/evil`,
   });
 });
 

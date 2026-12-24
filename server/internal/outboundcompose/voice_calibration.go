@@ -404,6 +404,68 @@ var asciiGreetingPrefixes = [...]string{
 	"hi",
 }
 
+// cjkUnambiguousGreetingPrefixes are self-contained Chinese and Japanese opening greetings that
+// never begin ordinary non-greeting clauses even without trailing punctuation.
+var cjkUnambiguousGreetingPrefixes = [...]string{
+	"お世話になっております", // i18n-ignore: matches CJK IM greeting openings
+	"おつかれさまでした",   // i18n-ignore: matches CJK IM greeting openings
+	"おはようございます",   // i18n-ignore: matches CJK IM greeting openings
+	"お世話になります",    // i18n-ignore: matches CJK IM greeting openings
+	"お疲れ様でした",     // i18n-ignore: matches CJK IM greeting openings
+	"お疲れさまでした",    // i18n-ignore: matches CJK IM greeting openings
+	"おつかれさまです",    // i18n-ignore: matches CJK IM greeting openings
+	"お疲れ様です",      // i18n-ignore: matches CJK IM greeting openings
+	"お疲れさまです",     // i18n-ignore: matches CJK IM greeting openings
+	"おつかれさま",      // i18n-ignore: matches CJK IM greeting openings
+	"はじめまして",      // i18n-ignore: matches CJK IM greeting openings
+	"初めまして",       // i18n-ignore: matches CJK IM greeting openings
+	"こんにちは",       // i18n-ignore: matches CJK IM greeting openings
+	"こんばんは",       // i18n-ignore: matches CJK IM greeting openings
+	"お疲れ様",        // i18n-ignore: matches CJK IM greeting openings
+	"お疲れさま",       // i18n-ignore: matches CJK IM greeting openings
+	"麻烦问一下",       // i18n-ignore: matches CJK IM greeting openings
+	"麻煩問一下",       // i18n-ignore: matches CJK IM greeting openings
+	"麻烦问下",        // i18n-ignore: matches CJK IM greeting openings
+	"麻煩問下",        // i18n-ignore: matches CJK IM greeting openings
+	"打扰一下",        // i18n-ignore: matches CJK IM greeting openings
+	"打擾一下",        // i18n-ignore: matches CJK IM greeting openings
+}
+
+// cjkBoundedGreetingPrefixes are Chinese and Japanese greeting openings that require a trailing
+// separator, space, emoji/symbol, or line end so compound body clauses (such as "你好像...",
+// "早上好多人...", "大家好像...", "各位同事...") never false-positive.
+var cjkBoundedGreetingPrefixes = [...]string{
+	"失礼いたします", // i18n-ignore: matches CJK IM greeting openings
+	"失礼します",   // i18n-ignore: matches CJK IM greeting openings
+	"おはよう",    // i18n-ignore: matches CJK IM greeting openings
+	"你好呀",     // i18n-ignore: matches CJK IM greeting openings
+	"你好啊",     // i18n-ignore: matches CJK IM greeting openings
+	"你好哈",     // i18n-ignore: matches CJK IM greeting openings
+	"你好哦",     // i18n-ignore: matches CJK IM greeting openings
+	"您好呀",     // i18n-ignore: matches CJK IM greeting openings
+	"您好啊",     // i18n-ignore: matches CJK IM greeting openings
+	"早上好",     // i18n-ignore: matches CJK IM greeting openings
+	"上午好",     // i18n-ignore: matches CJK IM greeting openings
+	"中午好",     // i18n-ignore: matches CJK IM greeting openings
+	"下午好",     // i18n-ignore: matches CJK IM greeting openings
+	"晚上好",     // i18n-ignore: matches CJK IM greeting openings
+	"大家好",     // i18n-ignore: matches CJK IM greeting openings
+	"各位好",     // i18n-ignore: matches CJK IM greeting openings
+	"打扰了",     // i18n-ignore: matches CJK IM greeting openings
+	"打擾了",     // i18n-ignore: matches CJK IM greeting openings
+	"你好",      // i18n-ignore: matches CJK IM greeting openings
+	"您好",      // i18n-ignore: matches CJK IM greeting openings
+	"早安",      // i18n-ignore: matches CJK IM greeting openings
+	"哈喽",      // i18n-ignore: matches CJK IM greeting openings
+	"哈罗",      // i18n-ignore: matches CJK IM greeting openings
+	"哈囉",      // i18n-ignore: matches CJK IM greeting openings
+	"各位",      // i18n-ignore: matches CJK IM greeting openings
+	"劳驾",      // i18n-ignore: matches CJK IM greeting openings
+	"勞駕",      // i18n-ignore: matches CJK IM greeting openings
+	"嗨呀",      // i18n-ignore: matches CJK IM greeting openings
+	"嗨",       // i18n-ignore: matches CJK IM greeting openings
+}
+
 func sampleHasGreeting(cleaned string) bool {
 	lines := strings.Split(cleaned, "\n")
 	first := strings.TrimSpace(lines[0])
@@ -416,6 +478,16 @@ func sampleHasGreeting(cleaned string) bool {
 			return true
 		}
 	}
+	for _, pref := range cjkUnambiguousGreetingPrefixes {
+		if strings.HasPrefix(first, pref) {
+			return true
+		}
+	}
+	for _, pref := range cjkBoundedGreetingPrefixes {
+		if hasCJKGreetingPrefix(first, pref) {
+			return true
+		}
+	}
 	// Language-neutral multi-line salutation header: a short first line (<= 16 runes)
 	// ending in a salutation separator (comma or colon) followed by body lines.
 	if len(lines) >= 2 && utf8.RuneCountInString(first) <= 16 {
@@ -423,6 +495,29 @@ func sampleHasGreeting(cleaned string) bool {
 		if isSalutationSeparator(last) && !containsSentenceStop(first) {
 			return true
 		}
+	}
+	return false
+}
+
+func hasCJKGreetingPrefix(text, phrase string) bool {
+	if !strings.HasPrefix(text, phrase) {
+		return false
+	}
+	if len(text) == len(phrase) {
+		return true
+	}
+	next, _ := utf8.DecodeRuneInString(text[len(phrase):])
+	return isCJKGreetingBoundaryRune(next)
+}
+
+func isCJKGreetingBoundaryRune(r rune) bool {
+	if unicode.IsSpace(r) || unicode.Is(unicode.So, r) || unicode.Is(unicode.Sk, r) {
+		return true
+	}
+	switch r {
+	case ',', ':', '!', '.', ';', '~', '-',
+		0xFF0C, 0x3001, 0xFF1A, 0xFF01, 0x3002, 0xFF1B, 0xFF5E, 0x301C, 0x2026:
+		return true
 	}
 	return false
 }
@@ -440,7 +535,7 @@ func hasASCIIPhrasePrefix(lowerText, phrase string) bool {
 
 func isSalutationSeparator(r rune) bool {
 	switch r {
-	case ',', ':', 0xFF0C, 0xFF1A:
+	case ',', ':', 0xFF0C, 0xFF1A, 0x3001:
 		return true
 	}
 	return false
@@ -475,13 +570,105 @@ var asciiClosingPhrases = [...]string{
 	"ty",
 }
 
+// cjkUnambiguousClosingPhrases are Chinese and Japanese gratitude/sign-off phrases commonly written
+// at the end of a single-line IM message with or without a preceding comma (e.g. "收到，谢谢",
+// "收到谢谢", "ご確認ありがとうございます", "引き続きよろしくお願いします").
+var cjkUnambiguousClosingPhrases = [...]string{
+	"ありがとうございました",  // i18n-ignore: matches CJK IM closing sign-offs
+	"ありがとうございます",   // i18n-ignore: matches CJK IM closing sign-offs
+	"よろしくお願いいたします", // i18n-ignore: matches CJK IM closing sign-offs
+	"よろしくおねがいします",  // i18n-ignore: matches CJK IM closing sign-offs
+	"よろしくお願いします",   // i18n-ignore: matches CJK IM closing sign-offs
+	"おつかれさまでした",    // i18n-ignore: matches CJK IM closing sign-offs
+	"お疲れ様でした",      // i18n-ignore: matches CJK IM closing sign-offs
+	"お疲れさまでした",     // i18n-ignore: matches CJK IM closing sign-offs
+	"おつかれさまです",     // i18n-ignore: matches CJK IM closing sign-offs
+	"お疲れ様です",       // i18n-ignore: matches CJK IM closing sign-offs
+	"お疲れさまです",      // i18n-ignore: matches CJK IM closing sign-offs
+	"失礼いたします",      // i18n-ignore: matches CJK IM closing sign-offs
+	"失礼します",        // i18n-ignore: matches CJK IM closing sign-offs
+	"ありがとうね",       // i18n-ignore: matches CJK IM closing sign-offs
+	"ありがとう",        // i18n-ignore: matches CJK IM closing sign-offs
+	"よろしく",         // i18n-ignore: matches CJK IM closing sign-offs
+	"非常感谢",         // i18n-ignore: matches CJK IM closing sign-offs
+	"十分感谢",         // i18n-ignore: matches CJK IM closing sign-offs
+	"万分感谢",         // i18n-ignore: matches CJK IM closing sign-offs
+	"太感谢了",         // i18n-ignore: matches CJK IM closing sign-offs
+	"非常感謝",         // i18n-ignore: matches CJK IM closing sign-offs
+	"十分感謝",         // i18n-ignore: matches CJK IM closing sign-offs
+	"谢谢您",          // i18n-ignore: matches CJK IM closing sign-offs
+	"谢谢你",          // i18n-ignore: matches CJK IM closing sign-offs
+	"谢谢啦",          // i18n-ignore: matches CJK IM closing sign-offs
+	"谢谢了",          // i18n-ignore: matches CJK IM closing sign-offs
+	"谢谢哈",          // i18n-ignore: matches CJK IM closing sign-offs
+	"谢谢呀",          // i18n-ignore: matches CJK IM closing sign-offs
+	"多谢啦",          // i18n-ignore: matches CJK IM closing sign-offs
+	"多谢了",          // i18n-ignore: matches CJK IM closing sign-offs
+	"謝謝您",          // i18n-ignore: matches CJK IM closing sign-offs
+	"謝謝你",          // i18n-ignore: matches CJK IM closing sign-offs
+	"謝謝啦",          // i18n-ignore: matches CJK IM closing sign-offs
+	"謝謝了",          // i18n-ignore: matches CJK IM closing sign-offs
+	"谢谢",           // i18n-ignore: matches CJK IM closing sign-offs
+	"多谢",           // i18n-ignore: matches CJK IM closing sign-offs
+	"謝謝",           // i18n-ignore: matches CJK IM closing sign-offs
+	"多謝",           // i18n-ignore: matches CJK IM closing sign-offs
+}
+
+// cjkBoundedClosingPhrases are Chinese closing phrases that must stand alone or follow a clause
+// boundary (punctuation/space) so non-closing predicates like "如果挂了就麻烦了" or "我们打算先这样"
+// do not false-positive.
+var cjkBoundedClosingPhrases = [...]string{
+	"顺祝商祺", // i18n-ignore: matches CJK IM closing sign-offs
+	"此致敬礼", // i18n-ignore: matches CJK IM closing sign-offs
+	"麻烦你了", // i18n-ignore: matches CJK IM closing sign-offs
+	"麻烦您了", // i18n-ignore: matches CJK IM closing sign-offs
+	"辛苦你了", // i18n-ignore: matches CJK IM closing sign-offs
+	"辛苦您了", // i18n-ignore: matches CJK IM closing sign-offs
+	"先这样吧", // i18n-ignore: matches CJK IM closing sign-offs
+	"先这样啦", // i18n-ignore: matches CJK IM closing sign-offs
+	"麻烦了",  // i18n-ignore: matches CJK IM closing sign-offs
+	"麻烦啦",  // i18n-ignore: matches CJK IM closing sign-offs
+	"麻煩了",  // i18n-ignore: matches CJK IM closing sign-offs
+	"辛苦了",  // i18n-ignore: matches CJK IM closing sign-offs
+	"辛苦啦",  // i18n-ignore: matches CJK IM closing sign-offs
+	"拜托了",  // i18n-ignore: matches CJK IM closing sign-offs
+	"拜托啦",  // i18n-ignore: matches CJK IM closing sign-offs
+	"拜託了",  // i18n-ignore: matches CJK IM closing sign-offs
+	"劳烦了",  // i18n-ignore: matches CJK IM closing sign-offs
+	"有劳了",  // i18n-ignore: matches CJK IM closing sign-offs
+	"感谢啦",  // i18n-ignore: matches CJK IM closing sign-offs
+	"感谢了",  // i18n-ignore: matches CJK IM closing sign-offs
+	"先这样",  // i18n-ignore: matches CJK IM closing sign-offs
+	"先這樣",  // i18n-ignore: matches CJK IM closing sign-offs
+	"回头见",  // i18n-ignore: matches CJK IM closing sign-offs
+	"回頭見",  // i18n-ignore: matches CJK IM closing sign-offs
+	"拜托",   // i18n-ignore: matches CJK IM closing sign-offs
+	"劳烦",   // i18n-ignore: matches CJK IM closing sign-offs
+	"勞煩",   // i18n-ignore: matches CJK IM closing sign-offs
+	"有劳",   // i18n-ignore: matches CJK IM closing sign-offs
+	"感谢",   // i18n-ignore: matches CJK IM closing sign-offs
+	"感謝",   // i18n-ignore: matches CJK IM closing sign-offs
+	"谢啦",   // i18n-ignore: matches CJK IM closing sign-offs
+	"谢了",   // i18n-ignore: matches CJK IM closing sign-offs
+	"祝好",   // i18n-ignore: matches CJK IM closing sign-offs
+	"祝顺",   // i18n-ignore: matches CJK IM closing sign-offs
+	"再见",   // i18n-ignore: matches CJK IM closing sign-offs
+	"再見",   // i18n-ignore: matches CJK IM closing sign-offs
+}
+
+var cjkClosingNegationPrefixes = [...]string{
+	"不用", // i18n-ignore: guards negated non-closing phrases
+	"无需", // i18n-ignore: guards negated non-closing phrases
+	"不必", // i18n-ignore: guards negated non-closing phrases
+}
+
 func sampleHasClosing(cleaned string) bool {
 	lines := strings.Split(cleaned, "\n")
 	lastLine := strings.TrimSpace(lines[len(lines)-1])
 	if lineEndsWithClosing(lastLine) {
 		return true
 	}
-	// Two-line sign-off such as "Best regards,\nAlex".
+	// Two-line sign-off such as "Best regards,\nAlex" or "祝好，\n小李".
 	if len(lines) >= 2 && utf8.RuneCountInString(lastLine) <= 24 && !containsSentenceStop(lastLine) {
 		prevLine := strings.TrimSpace(lines[len(lines)-2])
 		if lineMatchesStandaloneClosing(prevLine) {
@@ -493,21 +680,49 @@ func sampleHasClosing(cleaned string) bool {
 
 func stripTrailingClosingPunct(s string) string {
 	return strings.TrimRightFunc(strings.TrimSpace(s), func(r rune) bool {
-		switch r {
-		case '.', '!', ',', ':', ';', ')', ']', '"', '\'', 0x3002, 0xFF01, 0xFF0C, 0xFF1A, 0xFF1B, 0x2026:
+		if unicode.IsSpace(r) || unicode.Is(unicode.So, r) || unicode.Is(unicode.Sk, r) {
 			return true
 		}
-		return unicode.IsSpace(r)
+		switch r {
+		case '.', '!', ',', ':', ';', ')', ']', '"', '\'', '~',
+			0x3001, 0x3002, 0xFF01, 0xFF0C, 0xFF1A, 0xFF1B, 0xFF5E, 0x301C, 0x2026,
+			0xFE0E, 0xFE0F:
+			return true
+		}
+		return false
 	})
 }
 
+func isClosingBoundaryRune(r rune) bool {
+	if unicode.IsSpace(r) {
+		return true
+	}
+	switch r {
+	case ',', '.', '!', '?', ';', ':', '-',
+		0xFF0C, 0x3001, 0x3002, 0xFF01, 0xFF1F, 0xFF1B, 0xFF1A, 0x2026:
+		return true
+	}
+	return false
+}
+
 func lineMatchesStandaloneClosing(line string) bool {
-	norm := asciiLower(stripTrailingClosingPunct(line))
-	if norm == "" {
+	stripped := stripTrailingClosingPunct(line)
+	if stripped == "" {
 		return false
 	}
+	norm := asciiLower(stripped)
 	for _, phrase := range asciiClosingPhrases {
 		if norm == phrase {
+			return true
+		}
+	}
+	for _, phrase := range cjkUnambiguousClosingPhrases {
+		if stripped == phrase {
+			return true
+		}
+	}
+	for _, phrase := range cjkBoundedClosingPhrases {
+		if stripped == phrase {
 			return true
 		}
 	}
@@ -515,10 +730,11 @@ func lineMatchesStandaloneClosing(line string) bool {
 }
 
 func lineEndsWithClosing(line string) bool {
-	norm := asciiLower(stripTrailingClosingPunct(line))
-	if norm == "" {
+	stripped := stripTrailingClosingPunct(line)
+	if stripped == "" {
 		return false
 	}
+	norm := asciiLower(stripped)
 	for _, phrase := range asciiClosingPhrases {
 		if !strings.HasSuffix(norm, phrase) {
 			continue
@@ -527,12 +743,39 @@ func lineEndsWithClosing(line string) bool {
 			return true
 		}
 		before, _ := utf8.DecodeLastRuneInString(norm[:len(norm)-len(phrase)])
-		if before == ' ' || before == ',' || before == '.' || before == '!' || before == '?' ||
-			before == ';' || before == '-' || before == 0xFF0C || before == 0x3002 {
+		if isClosingBoundaryRune(before) {
 			// Short ambiguous tokens ("best", "ty", "thx", "tia") must stand as a clause or after punctuation.
-			if len(phrase) <= 4 && before == ' ' {
+			if len(phrase) <= 4 && unicode.IsSpace(before) {
 				continue
 			}
+			return true
+		}
+	}
+	for _, phrase := range cjkUnambiguousClosingPhrases {
+		if !strings.HasSuffix(stripped, phrase) {
+			continue
+		}
+		prefix := stripped[:len(stripped)-len(phrase)]
+		negated := false
+		for _, neg := range cjkClosingNegationPrefixes {
+			if strings.HasSuffix(prefix, neg) {
+				negated = true
+				break
+			}
+		}
+		if !negated {
+			return true
+		}
+	}
+	for _, phrase := range cjkBoundedClosingPhrases {
+		if !strings.HasSuffix(stripped, phrase) {
+			continue
+		}
+		if len(stripped) == len(phrase) {
+			return true
+		}
+		before, _ := utf8.DecodeLastRuneInString(stripped[:len(stripped)-len(phrase)])
+		if isClosingBoundaryRune(before) {
 			return true
 		}
 	}

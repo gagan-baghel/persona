@@ -1,12 +1,12 @@
 // Post-meeting owner-private review of real-time auto-explanations and direct private Q&As on the
-// Recording Detail page (/kb/recordings/<id>). Renders a chronological timeline with filter tabs
+// Recording Detail page (/kb/recordings/<id>). Renders a chronological timeline with a filter
 // and clickable timestamps that jump straight to the matching transcript line.
 import { useId, useMemo, useState } from "react";
 import { t } from "../../i18n";
 import type { KBDetail, LiveExplanation, PrivateAsk } from "../../lib/kb";
 import { navigate, routePath } from "../../lib/router";
-import { cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
+import { Segmented } from "../../views/assistant/parts";
 import { Card, SectionTitle } from "../../views/knowledge/KBParts";
 import { recordingClock, transcriptTarget, type RecordingView } from "./recording-view";
 
@@ -96,30 +96,17 @@ export function RecordingCompanionReview({
           </span>
         </div>
         {hasBoth && (
-          <div className="flex items-center gap-1" role="tablist">
-            {(
-              [
-                ["all", t("recording.companion_review_tab_all", { count: items.length })],
-                ["explanations", t("recording.companion_review_tab_explanations", { count: explanations.length })],
-                ["asks", t("recording.companion_review_tab_asks", { count: asks.length })],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                aria-selected={filter === key}
-                data-testid={`companion-review-tab-${key}`}
-                onClick={() => setFilter(key)}
-                className={cx(
-                  "rounded-full px-2.5 py-0.5 text-label transition-colors",
-                  filter === key ? "bg-accent-tint font-medium text-accent-ink" : "text-ink-3 hover:bg-hover hover:text-ink-2",
-                )}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <Segmented<FilterKind>
+            compact
+            label={t("recording.companion_review_title")}
+            value={filter}
+            onChange={setFilter}
+            options={[
+              { v: "all", label: t("recording.companion_review_tab_all", { count: items.length }), testId: "companion-review-tab-all" },
+              { v: "explanations", label: t("recording.companion_review_tab_explanations", { count: explanations.length }), testId: "companion-review-tab-explanations" },
+              { v: "asks", label: t("recording.companion_review_tab_asks", { count: asks.length }), testId: "companion-review-tab-asks" },
+            ]}
+          />
         )}
       </div>
 

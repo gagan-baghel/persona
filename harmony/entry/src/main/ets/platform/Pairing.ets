@@ -10,6 +10,7 @@ import {
   isAllowedAltAddress,
   isPrivateOrLanHost,
   parseAltCandidates,
+  parsePairingLink,
   parseViaCandidates,
   resolveHelloHubIdentity,
   verifyMemberOrPrimaryHealth
@@ -66,6 +67,8 @@ export class Pairing {
   private readonly pairingCode: string;
   private readonly expectedHubId: string;
   private pin: string;
+  private readonly tlsPort: number;
+  private readonly viaPins: Record<string, string>;
   private route: PairingSshRoute | undefined;
   private proxy: TransportProxy | undefined;
   private inspectedKey: string = '';
@@ -73,7 +76,16 @@ export class Pairing {
   private used: boolean = false;
   private redeeming: boolean = false;
 
-  private constructor(baseUrl: string, code: string, hubId: string, pin: string, alternates: string[] = [], via: string[] = []) {
+  private constructor(
+    baseUrl: string,
+    code: string,
+    hubId: string,
+    pin: string,
+    alternates: string[] = [],
+    via: string[] = [],
+    tlsPort: number = 0,
+    viaPins: Record<string, string> = {}
+  ) {
     this.baseUrl = normalizeBaseUrl(baseUrl);
     this.selectedUrl = this.baseUrl;
     this.addresses = Pairing.addresses(this.baseUrl, alternates);
@@ -81,7 +93,9 @@ export class Pairing {
     this.pairingCode = Pairing.validateCode(code);
     this.expectedHubId = hubId;
     this.pin = pin;
-    this.selectedPin = pin;
+    this.tlsPort = tlsPort > 0 ? tlsPort : 0;
+    this.viaPins = viaPins;
+    this.selectedPin = candidateTlsPin(pin, false, this.baseUrl, this.tlsPort);
   }
 
   get initialAddress(): string { return this.baseUrl; }
@@ -99,33 +113,17 @@ export class Pairing {
   }
 
   static parse(input: string): Pairing {
-    if (!input || input.length > 16384) throw new Error('invalid_pairing');
-    let parsed: url.URL;
-    try { parsed = url.URL.parseURL(input.trim()); } catch (_) { throw new Error('invalid_pairing'); }
-    const scheme = parsed.protocol.toLowerCase();
-    if (!isPairingScheme(scheme) || parsed.hostname.toLowerCase() !== 'pair' || (parsed.pathname !== '' && parsed.pathname !== '/'))
-      throw new Error('invalid_pairing');
-    if (parsed.username || parsed.password || parsed.hash) throw new Error('invalid_pairing');
-    const params = parsed.params;
-    let baseUrl = only(params, 'url', true);
-    const code = only(params, 'token', true);
-    const hubId = only(params, 'hub');
-    const pin = only(params, 'fp');
-    const tlsText = only(params, 'tls');
-    // Hub pairing QR codes keep the legacy HTTP URL and carry the TLS listener port separately.
-    if (tlsText) {
-      const tlsPort = Number(tlsText);
-      if (!Number.isInteger(tlsPort) || tlsPort < 1 || tlsPort > 65535) throw new Error('invalid_pairing');
-      try {
-        const endpoint = url.URL.parseURL(baseUrl);
-        endpoint.protocol = 'https:';
-        endpoint.port = String(tlsPort);
-        baseUrl = endpoint.toString();
-      } catch (_) { throw new Error('invalid_pairing'); }
-    }
-    params.forEach((_value: string, key: string) => { if (!PAIRING_ALLOWED_KEYS.includes(key)) throw new Error('invalid_pairing'); });
-    if (hubId && hubId.length > 128) throw new Error('invalid_pairing');
-    return new Pairing(baseUrl, code, hubId, pin, params.getAll('alt'), params.getAll('via'));
+    const parsed = parsePairingLink(input);
+    return new Pairing(
+      parsed.baseUrl,
+      parsed.code,
+      parsed.hubId,
+      parsed.pin,
+      parsed.alt,
+      parsed.via,
+      parsed.tlsPort,
+      parsed.viaPins
+    );
   }
 
   setSshRoute(route: PairingSshRoute, suppliedPin: string): void {
@@ -165,9 +163,12 @@ export class Pairing {
     proxy?: TransportProxy,
     deadline: number = 0,
     isVia: boolean = false,
-    registerCancel?: (cancel: () => void) => void
+    registerCancel?: (cancel: () => void) => void,
+    tlsPort: number = 0
   ): Promise<PairingTarget> {
-    const effectivePin = candidateTlsPin(pin, isVia, address);
+    const effectivePin = isVia
+      ? candidateTlsPin('', true, address, 0, pin)
+      : candidateTlsPin(pin, false, address, tlsPort);
     const anonymous = new HubTransport(new EndpointConfig(address, expectedHubId, '', effectivePin, '', [], proxy, access));
     let timer = -1;
     try {
@@ -237,11 +238,13 @@ export class Pairing {
     admit: () => boolean = (): boolean => true,
     access?: HubAccess,
     requireCheck: boolean = false,
-    manual: boolean = false
+    manual: boolean = false,
+    tlsPort: number = 0,
+    viaPins?: Record<string, string>
   ): Promise<ReachableRoute> {
     if (!admit()) throw new Error('request_updated');
     const cleanHubId = (hubId || '').trim();
-    const candidates = buildMeshRouteCandidates(primary, cleanHubId ? alternatives : [], cleanHubId ? via : [], pin, manual);
+    const candidates = buildMeshRouteCandidates(primary, cleanHubId ? alternatives : [], cleanHubId ? via : [], pin, manual, tlsPort, viaPins);
     if (candidates.length === 1 && !requireCheck) return candidates[0];
     const result = await Pairing.selectRoutes(candidates, cleanHubId, manual, admit, access);
     if (result.winner) return result.winner;
@@ -287,7 +290,9 @@ export class Pairing {
     const access = this.access, route = this.route;
     // The native forward is restricted to its selected logical Hub. Never send this pairing to an alternate directly.
     if (!route && this.expectedHubId && (this.usesViaPairing || this.addresses.length > 1)) {
-      const candidates = buildMeshRouteCandidates(this.baseUrl, this.addresses.slice(1), this.viaUrls, this.pin);
+      const candidates = buildMeshRouteCandidates(
+        this.baseUrl, this.addresses.slice(1), this.viaUrls, this.pin, false, this.tlsPort, this.viaPins
+      );
       const result = await Pairing.selectRoutes(candidates, this.expectedHubId, false, (): boolean => access === this.access, access, false);
       if (result.winner && result.value) {
         if (access !== this.access) throw new Error('pairing_target_changed');
@@ -306,14 +311,15 @@ export class Pairing {
       if (access !== this.access) throw new Error('pairing_target_changed');
       try {
         let target: PairingTarget | undefined, proxy: TransportProxy | undefined;
+        const effectiveDirectPin = candidateTlsPin(this.pin, false, address, this.tlsPort);
         if (route?.admitDirect) {
-          try { target = await Pairing.verifyAddress(address,this.expectedHubId,this.pin,access,undefined,HEALTH_PROBE_TIMEOUT_MS); }
+          try { target = await Pairing.verifyAddress(address,this.expectedHubId,effectiveDirectPin,access,undefined,HEALTH_PROBE_TIMEOUT_MS); }
           catch (_) { /* The same pinned authority can also be reached through the configured SSH server. */ }
-          if (target) route.admitDirect(address,this.pin);
+          if (target) route.admitDirect(address,effectiveDirectPin);
         }
         if (!target) {
-          proxy = route ? await route.open(address, this.pin) : undefined;
-          target = await Pairing.verifyAddress(address, this.expectedHubId, this.pin, access, proxy);
+          proxy = route ? await route.open(address, effectiveDirectPin) : undefined;
+          target = await Pairing.verifyAddress(address, this.expectedHubId, effectiveDirectPin, access, proxy);
         }
         if (route && ((proxy && !proxy.isCurrent()) || this.route !== route)) throw new Error('ssh_cancelled');
         this.proxy = proxy;
@@ -425,7 +431,12 @@ export class Pairing {
           '',
           this.addresses.filter((address: string) => address !== target.baseUrl && isAllowedAltAddress(address)),
           undefined,
-          this.access
+          this.access,
+          [],
+          '',
+          false,
+          target.name,
+          this.tlsPort
         );
       }
 
@@ -452,7 +463,9 @@ export class Pairing {
         savedVias,
         target.baseUrl,
         this.selectedIsVia,
-        helloHubName || target.name
+        helloHubName || target.name,
+        this.tlsPort,
+        this.viaPins
       );
     } catch (error) { this.route?.close(); throw error as Error; }
     finally { this.redeeming = false; }

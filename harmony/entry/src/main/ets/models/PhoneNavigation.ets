@@ -1,12 +1,13 @@
 // In the compact Separate layout each primary place owns a stack. A pushed destination has one
 // Back button, including a session opened directly from a repository row.
 const PLACE_ROOTS: string[] = ['', '', 'resources', 'settings_root', '', 'resources', 'resources', 'resources',
-  'settings', 'settings', 'recordings', 'applications'];
+  'resources_hub', 'settings', 'recordings', 'applications', 'overview', 'resources_hub'];
 
 export function phonePlaceAtRoot(section: number, routes: string[], assistantConversation: boolean): boolean {
   if (!routes.length) return true;
   if (routes.length !== 1) return false;
   if (section === 0) return assistantConversation && routes[0] === 'conversation';
+  if (section === 8 && routes[0] === 'settings') return true;
   return !!PLACE_ROOTS[section] && routes[0] === PLACE_ROOTS[section];
 }
 

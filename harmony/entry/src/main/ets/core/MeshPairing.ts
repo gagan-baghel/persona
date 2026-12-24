@@ -10,15 +10,19 @@ export const MAX_ALT_CANDIDATES: number = 8;
 export const MAX_VIA_CANDIDATES: number = 8;
 export const CENTER_RECHECK_MS: number = 5 * 60 * 1000;
 export const HEALTH_PROBE_TIMEOUT_MS: number = 3000;
-export const PAIRING_ALLOWED_KEYS: readonly string[] = ['url', 'token', 'hub', 'fp', 'tls', 'alt', 'via'];
+export const PAIRING_ALLOWED_KEYS: readonly string[] = [
+  'url', 'token', 'hub', 'fp', 'fp_next', 'tls', 'alt', 'via', 'via_fp', 'via_fp_next'
+];
 
 export interface ParsedPairingLink {
   readonly baseUrl: string;
   readonly code: string;
   readonly hubId: string;
   readonly pin: string;
+  readonly tlsPort: number;
   readonly alt: string[];
   readonly via: string[];
+  readonly viaPins: Record<string, string>;
   readonly usesViaPairing: boolean;
 }
 
@@ -367,15 +371,38 @@ function decodeQueryComponent(raw: string): string {
   }
 }
 
-function upgradeBaseUrlWithTlsPort(baseUrl: string, tlsText: string): string {
-  if (!tlsText) return baseUrl;
+function isValidSpkiPin(pin: string): boolean {
+  return /^[A-Za-z0-9_-]{43}$/.test(pin);
+}
+
+function isIpLiteralHost(host: string): boolean {
+  if (!host) return false;
+  if (host.startsWith('[') && host.endsWith(']')) return isValidBracketedIpv6(host);
+  return isValidIpv4Host(host);
+}
+
+function parseTlsPort(tlsText: string): number {
+  if (!tlsText) return 0;
   if (!/^\d{1,5}$/.test(tlsText)) throw new Error('invalid_pairing');
   const tlsPort = Number(tlsText);
   if (!Number.isInteger(tlsPort) || tlsPort < 1 || tlsPort > 65535) {
     throw new Error('invalid_pairing');
   }
+  return tlsPort;
+}
+
+/**
+ * Legacy HTTP pairing links carry the Hub's direct TLS port in `tls=`.
+ * Reverse-proxied `https://` URLs (e.g. Cloudflare Tunnel on `:443`) MUST keep their original URL/port!
+ */
+export function upgradeBaseUrlWithTlsPort(baseUrl: string, tlsText: string): string {
+  const tlsPort = parseTlsPort(tlsText);
+  if (!tlsPort) return baseUrl;
   const parts = parseCandidateUrlParts(baseUrl, false);
   if (!parts) throw new Error('invalid_pairing');
+  if (parts.scheme === 'https') {
+    return formatNormalizedBaseUrl(parts);
+  }
   const upgraded: ParsedUrlComponents = {
     scheme: 'https',
     host: parts.host,
@@ -384,6 +411,20 @@ function upgradeBaseUrlWithTlsPort(baseUrl: string, tlsText: string): string {
     path: parts.path
   };
   return formatNormalizedBaseUrl(upgraded);
+}
+
+/**
+ * Aligned with Apple `HubTLSPin.applies(to:tlsPort:fallbackWhenNoPort:)`:
+ * Hub's self-signed SPKI pin applies ONLY to `https://` IP literals or the Hub's own `tlsPort`.
+ * Public reverse-proxied HTTPS hostnames off `tlsPort` use system CA trust (no SPKI pin).
+ */
+export function pinAppliesToUrl(rawUrl: string, tlsPort: number = 0, fallbackWhenNoPort: boolean = true): boolean {
+  const parts = parseCandidateUrlParts(rawUrl, false);
+  if (!parts || parts.scheme !== 'https') return false;
+  if (tlsPort > 0) {
+    return isIpLiteralHost(parts.host) || parts.port === tlsPort;
+  }
+  return isIpLiteralHost(parts.host) || fallbackWhenNoPort;
 }
 
 /**
@@ -448,7 +489,12 @@ export function parsePairingLink(input: string): ParsedPairingLink {
     throw new Error('invalid_pairing');
   }
   const pin = single('fp');
+  const pinNext = single('fp_next');
+  if (pinNext && !isValidSpkiPin(pinNext)) {
+    throw new Error('invalid_pairing');
+  }
   const tlsText = single('tls');
+  const tlsPort = parseTlsPort(tlsText);
 
   baseUrl = normalizePairingBaseUrl(upgradeBaseUrlWithTlsPort(baseUrl, tlsText));
 
@@ -456,15 +502,40 @@ export function parsePairingLink(input: string): ParsedPairingLink {
   const alt = parseAltCandidates(rawAlt, [baseUrl]);
 
   const rawVia = byKey.get('via') || [];
-  const via = parseViaCandidates(rawVia, [baseUrl].concat(alt));
+  const rawViaFp = byKey.get('via_fp') || [];
+  const rawViaFpNext = byKey.get('via_fp_next') || [];
+  if (rawViaFp.length > rawVia.length || rawViaFpNext.length > rawVia.length) {
+    throw new Error('invalid_pairing');
+  }
+  for (const fp of rawViaFp) {
+    if (fp && !isValidSpkiPin(fp)) throw new Error('invalid_pairing');
+  }
+  for (const fp of rawViaFpNext) {
+    if (fp && !isValidSpkiPin(fp)) throw new Error('invalid_pairing');
+  }
+  const excluded = [baseUrl].concat(alt);
+  const via = parseViaCandidates(rawVia, excluded);
+  const viaPins: Record<string, string> = {};
+  const viaSet = new Set<string>(via.map((u: string) => canonicalUrlKey(u)));
+  for (let i = 0; i < rawVia.length; i++) {
+    const rawPin = i < rawViaFp.length ? rawViaFp[i].trim() : '';
+    if (!rawPin) continue;
+    const normalized = normalizeViaHttpsUrl(rawVia[i]);
+    const key = canonicalUrlKey(normalized);
+    if (viaSet.has(key) && !viaPins[key]) {
+      viaPins[key] = rawPin;
+    }
+  }
 
   return {
     baseUrl,
     code,
     hubId,
     pin,
+    tlsPort,
     alt,
     via,
+    viaPins,
     usesViaPairing: !!hubId && via.length > 0
   };
 }
@@ -588,11 +659,25 @@ export function verifyMemberOrPrimaryHealth(
   };
 }
 
-/** Primary `fp` TLS pin applies ONLY to HTTPS primary/alt endpoints, NEVER to `via` members or plaintext LAN `http://`. */
-export function candidateTlsPin(primaryPin: string, isViaCandidate: boolean, candidateUrl: string = ''): string {
-  if (isViaCandidate) return '';
+/**
+ * Primary `fp` TLS pin applies ONLY to direct-TLS HTTPS primary/alt endpoints (never to `via` members,
+ * plaintext LAN `http://`, or reverse-proxied public HTTPS hostnames off `tlsPort`).
+ * `via` members may only use their own per-member `via_fp` pin (`viaPin`), never the primary Hub's `fp`.
+ */
+export function candidateTlsPin(
+  primaryPin: string,
+  isViaCandidate: boolean,
+  candidateUrl: string = '',
+  tlsPort: number = 0,
+  viaPin: string = ''
+): string {
   if (candidateUrl && candidateUrl.trim().toLowerCase().startsWith('http://')) return '';
-  return primaryPin || '';
+  if (isViaCandidate) return viaPin || '';
+  if (!primaryPin) return '';
+  if (tlsPort > 0 && candidateUrl) {
+    return pinAppliesToUrl(candidateUrl, tlsPort, false) ? primaryPin : '';
+  }
+  return primaryPin;
 }
 
 /** Whether a candidate URL targets a private/LAN/loopback/link-local host rather than a public address. */
@@ -666,13 +751,15 @@ export function resolveHelloHubIdentity(
   return { valid: true, hubId: gotHubId, hubName: gotHubName };
 }
 
-/** List the primary URL and alternates, followed by `via` members with an empty pin. */
+/** List the primary URL and alternates, followed by `via` members with per-member `via_fp` (or empty) pin. */
 export function buildMeshRouteCandidates(
   primaryUrl: string,
   altUrls: readonly string[],
   viaUrls: readonly string[],
   primaryPin: string,
-  preserveAltOrder: boolean = false
+  preserveAltOrder: boolean = false,
+  tlsPort: number = 0,
+  viaPins?: Readonly<Record<string, string>>
 ): MeshRouteCandidate[] {
   const candidates: MeshRouteCandidate[] = [];
   const seen = new Set<string>();
@@ -684,7 +771,7 @@ export function buildMeshRouteCandidates(
       url: normalizedPrimary,
       isVia: false,
       addressIndex: 0,
-      pin: candidateTlsPin(primaryPin, false, normalizedPrimary)
+      pin: candidateTlsPin(primaryPin, false, normalizedPrimary, tlsPort)
     });
   }
 
@@ -702,7 +789,7 @@ export function buildMeshRouteCandidates(
       url: normalizedAlt,
       isVia: false,
       addressIndex: altIndex++,
-      pin: candidateTlsPin(primaryPin, false, normalizedAlt)
+      pin: candidateTlsPin(primaryPin, false, normalizedAlt, tlsPort)
     });
   }
 
@@ -713,11 +800,12 @@ export function buildMeshRouteCandidates(
     const key = canonicalUrlKey(normalizedVia);
     if (seen.has(key)) continue;
     seen.add(key);
+    const memberPin = viaPins ? (viaPins[key] || '') : '';
     candidates.push({
       url: normalizedVia,
       isVia: true,
       addressIndex: viaIndex++,
-      pin: candidateTlsPin(primaryPin, true)
+      pin: candidateTlsPin(primaryPin, true, normalizedVia, 0, memberPin)
     });
   }
 

@@ -103,6 +103,22 @@
     {
       "name": "phone_pair_scan_info",
       "value": "扫描设置 Hub 时显示的二维码。也可以在已连接的鸿蒙设备上打开「设置 › 设备 › 设备与配对 › 连接其他设备」查看二维码。"
+    },
+    {
+      "name": "phone_pair_system_scan",
+      "value": "全屏扫码"
+    },
+    {
+      "name": "phone_pair_camera_unavailable",
+      "value": "内嵌相机预览暂不可用，可使用全屏扫码或从照片选取。"
+    },
+    {
+      "name": "phone_pair_computer_link",
+      "value": "这是添加电脑（Persona Link）的二维码，不能用于手机配对。"
+    },
+    {
+      "name": "phone_pair_qr_unrecognized",
+      "value": "未识别到 Persona Hub 配对二维码。"
     }
   ]
 }

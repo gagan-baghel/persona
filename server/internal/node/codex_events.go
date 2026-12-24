@@ -3,9 +3,9 @@ package node
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdaemon"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -16,7 +16,7 @@ type codexChecklist struct {
 }
 
 func codexChecklistTurn(turn, active, ended string) bool {
-	return turn != "" && turn != ended && (active == "" || turn == active)
+	return codexdaemon.ChecklistTurn(turn, active, ended)
 }
 
 func (c *codexChecklist) update(params json.RawMessage) bool {
@@ -46,8 +46,7 @@ func (c codexChecklist) apply(row *proto.Session, rolloutAt time.Time) {
 }
 
 func sameCodexChecklist(left, right *proto.PlanInfo) bool {
-	return left != nil && right != nil && left.Done == right.Done && left.Total == right.Total &&
-		left.Current == right.Current && slices.Equal(left.Items, right.Items)
+	return codexdaemon.SameChecklist(left, right)
 }
 
 func (n *Node) notifyCodex() {
@@ -81,27 +80,6 @@ func (n *Node) publishCodex(ctx context.Context) {
 	}
 }
 
-type remoteEventItem struct {
-	Type    string `json:"type"`
-	ID      string `json:"id"`
-	Text    string `json:"text"`
-	Changes []struct {
-		Path string `json:"path"`
-	} `json:"changes"`
-}
-
-func (it *remoteEventItem) UnmarshalJSON(raw []byte) error {
-	type plain remoteEventItem
-	var envelope struct {
-		Payload json.RawMessage `json:"payload"`
-		*plain
-	}
-	envelope.plain = (*plain)(it)
-	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return err
-	}
-	if len(envelope.Payload) > 0 && string(envelope.Payload) != "null" {
-		return json.Unmarshal(envelope.Payload, (*plain)(it))
-	}
-	return nil
-}
+// remoteEventItem keeps the node call-site name; the typed item and its
+// envelope UnmarshalJSON live in codexdaemon.
+type remoteEventItem = codexdaemon.RemoteEventItem

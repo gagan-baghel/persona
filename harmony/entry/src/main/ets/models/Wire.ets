@@ -60,6 +60,15 @@ export class Wire {
     if (!Array.isArray(result)) return [];
     return (result as Object[]).filter((item: Object) => typeof item === 'string').map((item: Object) => item as string);
   }
+  static stringMap(value: Record<string, Object>, key: string): Record<string, string> {
+    const obj = Wire.object(value, key);
+    const out: Record<string, string> = {};
+    for (const k of Object.keys(obj)) {
+      const v = obj[k];
+      if (typeof v === 'string' && v.trim()) out[k] = v.trim();
+    }
+    return out;
+  }
 }
 
 // A per-agent entry is a complete set. Missing or malformed fields in that set use the protocol defaults.
@@ -566,8 +575,27 @@ export class HubProfile {
   addresses: string[] = [];
   manualAddressOrder: boolean = false;
   viaAddresses: string[] = [];
+  viaPins: Record<string, string> = {};
   hubId: string = '';
   pin: string = '';
+  tlsPort: number = 0;
   manager: string = '';
   constructor(id: string = '', name: string = '', baseUrl: string = '') { this.id = id; this.name = name; this.baseUrl = baseUrl; }
+  clone(manager?: string): HubProfile {
+    const copy = new HubProfile(this.id, this.name, this.baseUrl);
+    copy.debugMock = this.debugMock;
+    copy.addresses = this.addresses.slice();
+    copy.manualAddressOrder = this.manualAddressOrder;
+    copy.viaAddresses = (this.viaAddresses || []).slice();
+    const clonedPins: Record<string, string> = {};
+    if (this.viaPins) {
+      for (const key of Object.keys(this.viaPins)) clonedPins[key] = this.viaPins[key];
+    }
+    copy.viaPins = clonedPins;
+    copy.hubId = this.hubId;
+    copy.pin = this.pin;
+    copy.tlsPort = this.tlsPort || 0;
+    copy.manager = manager !== undefined ? manager : this.manager;
+    return copy;
+  }
 }

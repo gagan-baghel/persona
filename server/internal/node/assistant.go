@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/node/agentexec/cursor"
+	"github.com/nwverse/persona/server/internal/node/codexqueue"
 	"github.com/nwverse/persona/server/internal/node/codexspare"
 	"github.com/nwverse/persona/server/internal/node/execpolicy"
 	"github.com/nwverse/persona/server/internal/node/mcpcatalog"
@@ -3092,7 +3093,7 @@ func (n *Node) assistantSessionsIn(pass *codexListPass) []proto.Session {
 			// The persistent Codex queue waits while a turn runs and also while an interrupted
 			// thread is paused, so project it whenever the cache has it (never only while busy).
 			if threadID != "" {
-				s.Queued = assistantCodexDisplayTexts(n.codexQueuedTexts(threadID))
+				s.Queued = codexqueue.DisplayTexts(n.codexQueuedTexts(threadID))
 			}
 		}
 		// A queue-only capability set would suppress the headless defaults in assistantRewindCaps.

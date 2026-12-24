@@ -491,7 +491,7 @@ export struct ComposerTalkCapsuleButton {
       if (this.zone === 'slide-up-right-edit') return tr('talk_capsule_release_edit');
       return tr(this.queued ? 'talk_capsule_release_queue' : 'talk_capsule_release_send');
     }
-    return tr(this.queued ? 'talk_capsule_hold_queue' : 'talk_capsule_hold');
+    return tr(this.queued ? 'talk_capsule_hold_queue' : 'talk_capsule_hold_hint');
   }
 
   private capsuleFill(): ResourceColor {
@@ -517,9 +517,9 @@ export struct ComposerTalkCapsuleButton {
         .fontSize(this.env.isCompactSlab ? '16vp' : '17vp')
         .fontColor([this.capsuleInk()])
       Text(this.capsuleTitle())
-        .fontSize(Tokens.typeSize('bodyUi', this.env.isCompactSlab))
-        .minFontScale(Tokens.typeMinScale('bodyUi'))
-        .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+        .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+        .minFontScale(0.75)
+        .maxFontScale(Tokens.typeMaxScale('secondary'))
         .fontWeight(600)
         .fontColor(this.capsuleInk())
         .maxLines(1)
@@ -533,7 +533,7 @@ export struct ComposerTalkCapsuleButton {
     .responseRegion(ButtonStyles.barTouchRegion(Tokens.controlCompact))
     .justifyContent(FlexAlign.Center)
     .alignItems(VerticalAlign.Center)
-    .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
+    .padding({ left: Tokens.spaceS, right: Tokens.spaceS })
     .clip(true)
     .backgroundColor(this.capsuleFill())
     .borderRadius(Tokens.radiusCapsule)

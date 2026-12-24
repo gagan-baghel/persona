@@ -24,6 +24,7 @@ export struct PhonePairingForm {
   @Event onCode: (value: string) => void = () => {};
   @Event onPassword: (value: boolean) => void = () => {};
   @Event onManual: () => void = () => {};
+  @Event onSystemScan: () => void = () => {};
   @Event onPhoto: () => void = () => {};
   @Event onScanned: (value: string) => void = () => {};
   @Event onAccessExpanded: (expanded: boolean) => void = () => {};
@@ -263,6 +264,28 @@ export struct PhonePairingForm {
       Scroll() {
         Column() {
           this.method()
+          if (this.error) {
+            Row({ space: 10 }) {
+              SymbolGlyph($r('sys.symbol.exclamationmark_circle_fill'))
+                .fontSize('18vp')
+                .fontColor([Colors.danger])
+                .accessibilityLevel('no')
+              Text(this.error)
+                .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .lineHeight(Tokens.typeLineHeightVp('caption', this.env.fontScale, this.env.isCompactSlab))
+                .fontColor(Colors.danger)
+                .layoutWeight(1)
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+            .margin({ bottom: 16 })
+            .borderRadius(16)
+            .backgroundColor(Colors.dangerWash)
+            .alignItems(VerticalAlign.Center)
+            .id('pair.error')
+          }
           if (this.password || this.manual) {
             this.addressFields()
             if (!this.password) {
@@ -282,7 +305,8 @@ export struct PhonePairingForm {
             }
           } else {
             PhonePairPreview({ active: !this.busy, onCode: (value: string) => this.onScanned(value) })
-            Column() {
+            Column({ space: 12 }) {
+              this.actionRow(tr('phone_pair_system_scan'), $r('sys.symbol.qrcode'), 'pair.systemScan', () => this.onSystemScan())
               this.actionRow(tr('phone_pair_photo'), $r('sys.symbol.picture_on_square'), 'pair.choosePhoto', () => this.onPhoto())
             }.margin({ top: 17.67, bottom: 18 })
             Column() {
@@ -291,14 +315,6 @@ export struct PhonePairingForm {
             }.margin({ top: 17.67 })
           }
           if (!this.password) { this.accessSection() }
-          if (this.error) {
-            Text(this.error)
-              .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
-              .minFontScale(Tokens.typeMinScale('caption'))
-              .maxFontScale(Tokens.typeMaxScale('caption'))
-              .lineHeight(Tokens.typeLineHeightVp('caption', this.env.fontScale, this.env.isCompactSlab))
-              .fontColor(Colors.danger).width('100%').margin({ top: 17.67 })
-          }
         }.width('100%').padding({ left: 16, right: 16, top: 29, bottom: 32 })
       }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto)
     }.width('100%').height('100%').backgroundColor(Colors.sheetBackground)

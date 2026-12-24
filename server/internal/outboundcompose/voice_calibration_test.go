@@ -519,12 +519,114 @@ func TestVoiceCalibrationAndExemplarAirlockRapid(t *testing.T) {
 	bucketHits := make(map[VoiceBucket]int, 4)
 	punctHits := make(map[PunctuationHabit]int, 3)
 	spanKindHits := make(map[string]int, len(sensitiveSpanKinds))
+	cjkModes := []string{
+		"zh_greet_close",
+		"zh_greet_only",
+		"zh_close_only",
+		"zh_bare",
+		"ja_greet_close",
+		"ja_bare",
+	}
+	cjkModePools := map[string]struct {
+		pool          []string
+		wantOmitGreet bool
+		wantOmitClose bool
+	}{
+		"zh_greet_close": {
+			pool: []string{
+				"你好，请看一下 EX_SYM_CJK_11，谢谢。",
+				"您好，方便看下 EX_SYM_CJK_12 吗？麻烦了",
+				"早上好，EX_SYM_CJK_13 构建已过，辛苦了！",
+				"打扰一下，确认下 EX_SYM_CJK_14 权限，多谢",
+				"大家好，EX_SYM_CJK_15 已更新，非常感谢",
+			},
+			wantOmitGreet: false,
+			wantOmitClose: false,
+		},
+		"zh_greet_only": {
+			pool: []string{
+				"你好，请看一下 EX_SYM_CJK_21。",
+				"下午好，同步一下 EX_SYM_CJK_22 进度",
+				"麻烦问下，EX_SYM_CJK_23 是哪个服务？",
+				"各位，EX_SYM_CJK_24 窗口改到五点",
+			},
+			wantOmitGreet: false,
+			wantOmitClose: true,
+		},
+		"zh_close_only": {
+			pool: []string{
+				"收到 EX_SYM_CJK_31，谢谢",
+				"改完了 EX_SYM_CJK_32，辛苦啦🙏",
+				"已确认 EX_SYM_CJK_33，拜托了",
+				"这边好了 EX_SYM_CJK_34，先这样",
+			},
+			wantOmitGreet: true,
+			wantOmitClose: false,
+		},
+		"zh_bare": {
+			pool: []string{
+				"已合入 EX_SYM_CJK_41，晚点我看下",
+				"可以，EX_SYM_CJK_42 直接上吧",
+				"收到 EX_SYM_CJK_43，下午测",
+				"大家一起讨论下 EX_SYM_CJK_44",
+				"你好像漏改了 EX_SYM_CJK_45",
+				"如果挂了 EX_SYM_CJK_46 就麻烦了",
+			},
+			wantOmitGreet: true,
+			wantOmitClose: true,
+		},
+		"ja_greet_close": {
+			pool: []string{
+				"こんにちは、EX_SYM_CJK_51 を確認しました。ありがとうございます。",
+				"おはようございます！EX_SYM_CJK_52 の件よろしくお願いします🙇",
+				"お疲れ様です、EX_SYM_CJK_53 を共有します。失礼します。",
+				"お世話になっております。EX_SYM_CJK_54 確認よろしく",
+			},
+			wantOmitGreet: false,
+			wantOmitClose: false,
+		},
+		"ja_bare": {
+			pool: []string{
+				"EX_SYM_CJK_61 をマージしました。午後確認します。",
+				"了解です、EX_SYM_CJK_62 問題ないです",
+				"EX_SYM_CJK_63 のテスト通りました",
+				"今から EX_SYM_CJK_64 を確認します",
+			},
+			wantOmitGreet: true,
+			wantOmitClose: true,
+		},
+	}
+	cjkModeHits := make(map[string]int, len(cjkModes))
 	var coldStartHits, docSkipHits, omitGreetTrue, omitGreetFalse, omitCloseTrue, omitCloseFalse int
 	var noisyRedactedHits, overlongCappedHits, groundedAdoptedHits, copySymRejectedHits, copyURLRejectedHits int
 
 	const factText = "Staging check passed with 0 errors."
 
 	rapid.Check(t, func(rt *rapid.T) {
+		// Fuzz CJK single-line greeting/closing calibration invariants on every iteration.
+		cjkMode := rapid.SampledFrom(cjkModes).Draw(rt, "cjkMode")
+		cjkSpec := cjkModePools[cjkMode]
+		cjkCount := rapid.SampledFrom([]int{3, 4, 5, 6}).Draw(rt, "cjkCount")
+		cjkSamples := make([]string, 0, cjkCount)
+		for range cjkCount {
+			cjkSamples = append(cjkSamples, rapid.SampledFrom(cjkSpec.pool).Draw(rt, "cjkSample"))
+		}
+		cjkBucket := rapid.SampledFrom(AllVoiceBuckets()).Draw(rt, "cjkBucket")
+		cjkCal := BuildVoiceCalibration(cjkBucket, cjkSamples)
+		if !cjkCal.Valid() {
+			rt.Fatalf("CJK mode %s produced invalid calibration: %+v", cjkMode, cjkCal)
+		}
+		if cjkCal.OmitsGreeting() != cjkSpec.wantOmitGreet || cjkCal.OmitsClosing() != cjkSpec.wantOmitClose {
+			rt.Fatalf("CJK mode %s mismatch: got (omitGreet=%v, omitClose=%v), want (%v, %v), samples=%#v",
+				cjkMode, cjkCal.OmitsGreeting(), cjkCal.OmitsClosing(), cjkSpec.wantOmitGreet, cjkSpec.wantOmitClose, cjkSamples)
+		}
+		for _, ex := range cjkCal.Exemplars() {
+			if rc := utf8.RuneCountInString(ex); rc < 2 || rc > MaxVoiceExemplarRunes {
+				rt.Fatalf("CJK exemplar rune count %d out of bounds: %q", rc, ex)
+			}
+		}
+		cjkModeHits[cjkMode]++
+
 		// Fuzz randomized leading-delimiter x sensitive-span combinations on every iteration.
 		delim := rapid.SampledFrom(leadDelims).Draw(rt, "leadDelim")
 		kind := rapid.SampledFrom(sensitiveSpanKinds).Draw(rt, "spanKind")
@@ -786,6 +888,11 @@ func TestVoiceCalibrationAndExemplarAirlockRapid(t *testing.T) {
 			t.Fatalf("rapid coverage gap: delimiter fuzz spanKind %q hit 0 times", k)
 		}
 	}
+	for _, m := range cjkModes {
+		if cjkModeHits[m] == 0 {
+			t.Fatalf("rapid coverage gap: CJK mode %q hit 0 times", m)
+		}
+	}
 	if coldStartHits == 0 || docSkipHits == 0 ||
 		omitGreetTrue == 0 || omitGreetFalse == 0 ||
 		omitCloseTrue == 0 || omitCloseFalse == 0 ||
@@ -875,5 +982,149 @@ func TestVoiceCalibrationSavedRegressions(t *testing.T) {
 		if tc.keepProse != "" && !strings.Contains(got, tc.keepProse) {
 			t.Fatalf("regression %s unexpectedly dropped prose %q in %q", tc.name, tc.keepProse, got)
 		}
+	}
+}
+
+func TestVoiceCalibrationCJKAndEnglishGreetingsClosings(t *testing.T) {
+	cases := []struct {
+		name      string
+		sample    string
+		wantGreet bool
+		wantClose bool
+	}{
+		// Single-line Chinese greetings and closings (exact PR #40766 review examples + common forms).
+		{"zh_hello_single_line", "你好，请看一下这个。", true, false},
+		{"zh_recv_thanks_single_line", "收到，谢谢", false, true},
+		{"zh_polite_greet_and_mafanle", "您好，方便看下这个 PR 吗？麻烦了", true, true},
+		{"zh_hi_comma", "嗨，刚看到你的消息", true, false},
+		{"zh_halou", "哈喽，这个单子可以合了吗", true, false},
+		{"zh_good_morning", "早上好，今天几点开会？", true, false},
+		{"zh_zaoan", "早安！昨晚的构建过了", true, false},
+		{"zh_shangwuhao", "上午好，同步一下进度", true, false},
+		{"zh_zhongwuhao", "中午好，午饭后我看下", true, false},
+		{"zh_xiawuhao", "下午好，测试报告已经发出来了", true, false},
+		{"zh_wanshanghao", "晚上好，这边刚修完", true, false},
+		{"zh_dajiahao", "大家好，今天发版窗口改到五点", true, false},
+		{"zh_geweihao", "各位好，请看下最新的排期", true, false},
+		{"zh_gewei_comma", "各位，请看下最新的排期", true, false},
+		{"zh_daraoyixia", "打扰一下，方便确认下权限吗", true, false},
+		{"zh_daraoyixia_no_comma", "打扰一下请问这个怎么配", true, false},
+		{"zh_daraole", "打扰了，问个配置问题", true, false},
+		{"zh_mafanwenxia", "麻烦问下，这个接口是哪个服务", true, false},
+		{"zh_mafanwenxia_no_comma", "麻烦问下这个单子什么时候合", true, false},
+		{"zh_laojia", "劳驾，帮我看一眼日志", true, false},
+		{"zh_nihaoya", "你好呀，方便看下这个 PR 吗", true, false},
+		{"zh_thanks_emoji", "收到，谢谢🙏", false, true},
+		{"zh_thanks_la", "好的，谢谢啦！", false, true},
+		{"zh_thanks_le", "收到，谢谢了。", false, true},
+		{"zh_thanks_ni", "改完了，谢谢你", false, true},
+		{"zh_ganxie", "看完了，感谢。", false, true},
+		{"zh_duoxie", "收到了，多谢", false, true},
+		{"zh_feichangganxie", "非常感谢！", false, true},
+		{"zh_xinkule", "改完了，辛苦了！", false, true},
+		{"zh_xinkula_emoji", "测完了，辛苦啦😊", false, true},
+		{"zh_baituole", "明天发我，拜托了", false, true},
+		{"zh_laofan", "请看下，劳烦", false, true},
+		{"zh_zhuhao", "以上，祝好", false, true},
+		{"zh_zaijian", "明天聊，再见", false, true},
+		{"zh_huitoujian", "先下线了，回头见", false, true},
+		{"zh_xianzheyang", "这边好了，先这样", false, true},
+		{"zh_no_comma_thanks", "收到谢谢", false, true},
+		{"zh_two_line_signoff", "方案已更新。\n祝好，\n小李", false, true},
+		{"zh_multi_line_salutation", "王老师：\n测试已通过。", true, false},
+
+		// Single-line and multi-line Japanese greetings and closings.
+		{"ja_konnichiwa_yoroshiku", "こんにちは、確認お願いします。よろしくお願いします。", true, true},
+		{"ja_ohayougozaimasu_arigatou", "おはようございます！対応ありがとうございます", true, true},
+		{"ja_ohayou_comma", "おはよう、今日の件です", true, false},
+		{"ja_konbanwa", "こんばんは、資料を共有します", true, false},
+		{"ja_otsukaresama_greet", "お疲れ様です、修正しました", true, false},
+		{"ja_osewa_shitsurei", "お世話になっております。資料を共有します。\n失礼します。", true, true},
+		{"ja_arigatou_emoji", "対応ありがとう！🙏", false, true},
+		{"ja_yoroshiku_emoji", "確認よろしく🙇", false, true},
+		{"ja_otsukaresamadeshita", "今日は以上です、お疲れ様でした。", false, true},
+		{"ja_two_line_signoff", "資料を共有します。\nよろしくお願いします。\n田中", false, true},
+		{"ja_multi_line_salutation", "田中さん、\n確認しました。", true, false},
+
+		// English single-line greetings and closings (parity sanity).
+		{"en_hi_thanks", "Hi Sam, please review this PR. Thanks!", true, true},
+		{"en_bare", "Merged to main, will watch canary", false, false},
+
+		// Genuine bare/direct Chinese & Japanese IM messages + false-positive avoidance traps.
+		{"zh_bare_merged", "已合入，晚点我看下", false, false},
+		{"zh_bare_ship", "可以，直接上吧", false, false},
+		{"zh_bare_recv", "收到，下午测", false, false},
+		{"zh_trap_dajia_yiqi", "大家一起讨论下", false, false},
+		{"zh_trap_dajia_haoxiang", "大家好像都同意了", false, false},
+		{"zh_trap_nihao_xiang", "你好像漏改了一个文件", false, false},
+		{"zh_trap_ninhao_xiang", "您好像发错群了", false, false},
+		{"zh_trap_zaoshanghao_duoren", "早上好多人排队", false, false},
+		{"zh_trap_xiawuhao_mang", "下午好忙没来得及看", false, false},
+		{"zh_trap_gewei_tongshi", "各位同事记得更新状态", false, false},
+		{"zh_trap_hai_qilai", "嗨起来吧", false, false},
+		{"zh_trap_jiu_mafanle", "如果挂了就麻烦了", false, false},
+		{"zh_trap_tai_mafanle", "这样改太麻烦了", false, false},
+		{"zh_trap_hen_xinku", "最近很辛苦", false, false},
+		{"zh_trap_dasuan_xianzheyang", "我们打算先这样", false, false},
+		{"zh_trap_buyong_xiexie", "小事不用谢谢", false, false},
+		{"zh_trap_question_xiexie", "什么叫谢谢？", false, false},
+		{"ja_bare_merged", "マージしました。午後確認します。", false, false},
+		{"ja_bare_ok", "了解です、問題ないです", false, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cleaned := cleanVoiceStatSample(tc.sample)
+			if cleaned == "" {
+				t.Fatalf("cleanVoiceStatSample(%q) returned empty", tc.sample)
+			}
+			gotGreet := sampleHasGreeting(cleaned)
+			gotClose := sampleHasClosing(cleaned)
+			if gotGreet != tc.wantGreet || gotClose != tc.wantClose {
+				t.Fatalf("sample=%q -> (greet=%v, close=%v), want (%v, %v)",
+					tc.sample, gotGreet, gotClose, tc.wantGreet, tc.wantClose)
+			}
+		})
+	}
+
+	// End-to-end BuildVoiceCalibration verification for 3-sample CJK profiles.
+	calZHFormal := BuildVoiceCalibration(VoiceBucketPeerDM, []string{
+		"你好，请看一下这个。",
+		"您好，方便看下这个 PR 吗？麻烦了",
+		"早上好，构建结果已经发过去了，谢谢。",
+	})
+	if !calZHFormal.Valid() || calZHFormal.OmitsGreeting() || calZHFormal.OmitsClosing() {
+		t.Fatalf("Chinese formal samples misclassified: valid=%v omitGreet=%v omitClose=%v",
+			calZHFormal.Valid(), calZHFormal.OmitsGreeting(), calZHFormal.OmitsClosing())
+	}
+
+	calZHCloseOnly := BuildVoiceCalibration(VoiceBucketPeerDM, []string{
+		"收到，谢谢",
+		"看完了，多谢",
+		"改好了，辛苦了",
+	})
+	if !calZHCloseOnly.Valid() || !calZHCloseOnly.OmitsGreeting() || calZHCloseOnly.OmitsClosing() {
+		t.Fatalf("Chinese closing-only samples misclassified: valid=%v omitGreet=%v omitClose=%v",
+			calZHCloseOnly.Valid(), calZHCloseOnly.OmitsGreeting(), calZHCloseOnly.OmitsClosing())
+	}
+
+	calZHBare := BuildVoiceCalibration(VoiceBucketPeerDM, []string{
+		"已合入，晚点我看下",
+		"可以，直接上吧",
+		"收到，下午测",
+	})
+	if !calZHBare.Valid() || !calZHBare.OmitsGreeting() || !calZHBare.OmitsClosing() {
+		t.Fatalf("Chinese bare direct samples misclassified: valid=%v omitGreet=%v omitClose=%v",
+			calZHBare.Valid(), calZHBare.OmitsGreeting(), calZHBare.OmitsClosing())
+	}
+
+	calJAFormal := BuildVoiceCalibration(VoiceBucketExternalSupport, []string{
+		"こんにちは、資料を確認しました。ありがとうございます。",
+		"おはようございます。進捗を共有します。よろしくお願いします。",
+		"お世話になっております。対応完了しました。失礼します。",
+	})
+	if !calJAFormal.Valid() || calJAFormal.OmitsGreeting() || calJAFormal.OmitsClosing() {
+		t.Fatalf("Japanese formal samples misclassified: valid=%v omitGreet=%v omitClose=%v",
+			calJAFormal.Valid(), calJAFormal.OmitsGreeting(), calJAFormal.OmitsClosing())
 	}
 }

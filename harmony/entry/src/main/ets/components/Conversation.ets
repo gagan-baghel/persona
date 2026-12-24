@@ -982,7 +982,7 @@ export struct Conversation {
   }
   private refreshFeed(): void {
     if (!this.active || !this.feedKey || this.feedTimer !== -1) return;
-    this.feedTimer = setTimeout(() => { this.feedTimer = -1; if (this.active && this.feedKey) this.feed.refresh(); }, 200);
+    this.feedTimer = setTimeout(() => { this.feedTimer = -1; if (this.active && this.feedKey) this.feed.refresh(true); }, 200);
   }
   @Monitor('active', 'model.selected', 'model.profile', 'model.connected', 'model.decision')
   draftEditorContextChanged(): void { this.dock.draftEditorContextChanged(); }

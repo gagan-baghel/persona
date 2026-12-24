@@ -4,6 +4,7 @@
  */
 
 import { herdrTabName } from './SessionNaming.ts';
+import { plainPreview } from './AgentRowPreview.ts';
 import type { SavedPrompt } from './SavedPrompts.ts';
 import {
   filterSavedPrompts,
@@ -149,14 +150,14 @@ function resolveAgentTitle(
 ): string {
   const preferTab = session.preferHerdrTabName !== undefined ? session.preferHerdrTabName : defaultPreferHerdrTab;
   if (preferTab) {
-    const explicitTab = (session.herdrTabName || '').trim();
+    const explicitTab = plainPreview(session.herdrTabName || '');
     if (explicitTab) return explicitTab;
     if (session.data) {
-      const fromData = herdrTabName(session.data);
+      const fromData = plainPreview(herdrTabName(session.data));
       if (fromData) return fromData;
     }
   }
-  const clean = (session.title || '').trim();
+  const clean = plainPreview(session.title || '');
   return clean || fallbackTitle;
 }
 
@@ -207,7 +208,7 @@ function buildAgentEntries(
     const state = normalizeSessionState(session.state);
     const title = resolveAgentTitle(session, preferTab, fallback);
     const machine = (session.machineName || '').trim();
-    const subtitle = (session.subtitle || '').trim() || machine;
+    const subtitle = plainPreview(session.subtitle || '') || machine;
     const kw: string[] = [];
     if (session.title && session.title.trim() !== title) kw.push(session.title.trim());
     if (session.herdrTabName && session.herdrTabName.trim() !== title) kw.push(session.herdrTabName.trim());

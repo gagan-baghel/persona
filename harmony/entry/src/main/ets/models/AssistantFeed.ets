@@ -382,6 +382,10 @@ export class AssistantFeedModel {
   private refreshPromise: Promise<void> | undefined;
   private refreshRun: number = -1;
   private offEvents: (() => void) | undefined;
+  private eventRefreshTimer: number = -1;
+  private lastEventRefreshAt: number = 0;
+  private lastTodosReadAt: number = 0;
+  private todosDirty: boolean = false;
 
   private current(run: number): boolean {
     const client = this.client;
@@ -479,8 +483,30 @@ export class AssistantFeedModel {
     return true;
   }
 
+  private clearEventRefreshTimer(): void {
+    if (this.eventRefreshTimer !== -1) {
+      clearTimeout(this.eventRefreshTimer);
+      this.eventRefreshTimer = -1;
+    }
+  }
+
+  private scheduleEventRefresh(run: number, dirtyTodos: boolean, minDelayMs: number = 400): void {
+    if (dirtyTodos) this.todosDirty = true;
+    if (!this.current(run) || this.eventRefreshTimer !== -1) return;
+    const elapsed = this.lastEventRefreshAt > 0 ? Math.max(0, Date.now() - this.lastEventRefreshAt) : 1500;
+    const waitMs = Math.max(minDelayMs, elapsed < 1500 ? 1500 - elapsed : 0);
+    this.eventRefreshTimer = setTimeout((): void => {
+      this.eventRefreshTimer = -1;
+      if (!this.current(run)) return;
+      this.lastEventRefreshAt = Date.now();
+      this.refresh(true).catch((): void => {});
+    }, waitMs);
+  }
+
   close(): void {
     this.offEvents?.(); this.offEvents = undefined;
+    this.clearEventRefreshTimer();
+    this.lastEventRefreshAt = 0; this.lastTodosReadAt = 0; this.todosDirty = false;
     this.setRouteAdmission(undefined);
     this.generation++;
     this.client = undefined; this.repository = undefined; this.refreshPromise = undefined; this.refreshRun = -1;
@@ -630,7 +656,7 @@ export class AssistantFeedModel {
       if (this.plans[id] && this.planController.planInScope(id,plan) && ['started','dismissed'].includes(Wire.text(plan,'state'))) {
         this.planController.setPlan(id,plan); this.freshPlanIds=updated(this.freshPlanIds,id,false);
       }
-      this.refresh().catch((): void => {});
+      this.scheduleEventRefresh(run, true);
       return;
     }
     const eventConvId = Wire.text(frame, 'conversation') || Wire.text(frame, 'conversation_id') ||
@@ -663,7 +689,12 @@ export class AssistantFeedModel {
       this.mergeItems([item]);
       const view = Wire.object(Wire.object(item, 'body'), 'view'), id = Wire.text(view, 'id');
       if (id && Wire.text(item, 'ref') === id) this.mergeViews(Wire.payload([id], [view]));
-      this.refresh().catch((): void => {});
+      const itemKind = Wire.text(item, 'kind').toLowerCase();
+      const bodyObj = Wire.object(item, 'body');
+      const affectsTodos = itemKind.includes('todo') || itemKind.includes('task') || itemKind.includes('plan') ||
+        itemKind.includes('decision') || itemKind.includes('brief') || !!Wire.text(item, 'todo_id') ||
+        !!Wire.text(item, 'plan_id') || !!Wire.text(bodyObj, 'todo_id') || !!Wire.text(bodyObj, 'plan_id');
+      this.scheduleEventRefresh(run, affectsTodos);
     }
   }
 
@@ -937,12 +968,13 @@ export class AssistantFeedModel {
     return newest;
   }
 
-  async refresh(): Promise<void> {
+  async refresh(fromEvent: boolean = false): Promise<void> {
     const run = this.generation;
     if (!this.current(run) || this.feedUnavailable) return;
+    if (!fromEvent) this.clearEventRefreshTimer();
     if (this.refreshPromise && this.refreshRun === run) return this.refreshPromise;
     this.loading = true; this.error = '';
-    const work = this.refreshCurrent(run);
+    const work = this.refreshCurrent(run, fromEvent);
     this.refreshPromise = work; this.refreshRun = run;
     try { await work; }
     finally {
@@ -966,7 +998,7 @@ export class AssistantFeedModel {
     return this.current(run);
   }
 
-  private async refreshCurrent(run: number): Promise<void> {
+  private async refreshCurrent(run: number, fromEvent: boolean = false): Promise<void> {
     try {
       const initial = !this.hasLoaded;
       const tailSupported = this.supportsTailRead();
@@ -993,7 +1025,7 @@ export class AssistantFeedModel {
             const drained = await this.drainPendingTailPages(run, firstSnapshot.pendingCursor);
             if (!drained || !this.current(run)) return;
           }
-          await this.refreshTodos(run);
+          await this.refreshTodos(run, fromEvent);
           return;
         }
         // Manager rolled back or ignored `tail`: adopt legacy response cleanly.
@@ -1011,7 +1043,7 @@ export class AssistantFeedModel {
           if (fallbackCursor === before) break;
         }
         if (!this.current(run)) return;
-        await this.refreshTodos(run);
+        await this.refreshTodos(run, fromEvent);
         return;
       }
 
@@ -1052,7 +1084,7 @@ export class AssistantFeedModel {
         if (cursor === before) break;
       }
       if (!this.current(run)) return;
-      await this.refreshTodos(run);
+      await this.refreshTodos(run, fromEvent);
     } catch (error) {
       if (this.current(run)) this.error = this.errorKey(error as Error);
     }
@@ -1228,7 +1260,15 @@ export class AssistantFeedModel {
     }
   }
 
-  private async refreshTodos(run: number): Promise<void> {
+  private async refreshTodos(run: number, fromEvent: boolean = false): Promise<void> {
+    if (fromEvent && this.todosReady) {
+      const elapsed = this.lastTodosReadAt > 0 ? Math.max(0, Date.now() - this.lastTodosReadAt) : 30000;
+      if (!this.todosDirty && elapsed < 30000) return;
+      if (this.todosDirty && elapsed < 10000) {
+        this.scheduleEventRefresh(run, true, 10000 - elapsed);
+        return;
+      }
+    }
     await this.readTodos(run);
   }
 
@@ -1261,7 +1301,8 @@ export class AssistantFeedModel {
     const repository = this.repository;
     const sequence=++this.todoRead, route=this.routeSnapshot(), group=this.client.profile.id;
     const current=():boolean => this.current(run) && this.todoRead===sequence && (!publish || publish());
-    this.todosReady = false;
+    this.todosDirty = false;
+    if (!this.todosReady) this.todosReady = false;
     const managerQuery = this.owner ? '?manager=' + segment(this.owner) : '';
     try {
       const caps = this.todoDomainCapabilities();
@@ -1346,6 +1387,7 @@ export class AssistantFeedModel {
       // Workflow writes stay with the supervising conversation, even when its main tray lists the whole directory.
       this.todos = attributed.filter((todo:Record<string,Object>): boolean => Wire.text(todo,'origin') === this.conversationId);
       this.todoError = '';
+      this.lastTodosReadAt = Date.now();
       this.todosReady = true;
       await this.refreshBriefDecisions(run,(): boolean => current() && this.routeIsCurrent(route));
       return current() && this.routeIsCurrent(route);

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Recording detail post-meeting owner-private review: chronological explanations + private Q&As,
-// filter tabs, and clicking timestamps jumps to the matching transcript line.
+// the filter, and clicking timestamps jumps to the matching transcript line.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -84,7 +84,7 @@ describe("RecordingCompanionReview", () => {
     expect(host.querySelector('[data-testid="recording-companion-review"]')).toBeNull();
   });
 
-  it("renders a chronological timeline, supports filtering tabs, and jumps to the nearest transcript line", async () => {
+  it("renders a chronological timeline, supports filtering, and jumps to the nearest transcript line", async () => {
     const detail = makeDetail();
     const rec = recordingView(detail.kind, detail.meta, detail.segments)!;
     const jumped: string[] = [];
@@ -111,6 +111,21 @@ describe("RecordingCompanionReview", () => {
       jumpBtn.click();
     });
     expect(jumped).toEqual(["recording-line-65"]);
+
+    // One choice out of three: a radio group with one keyboard stop, where the arrows move the choice.
+    const filter = host.querySelector<HTMLElement>('[role="radiogroup"]')!;
+    const radios = [...filter.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    expect(radios.map((el) => [el.dataset.testid, el.getAttribute("aria-checked"), el.tabIndex])).toEqual([
+      ["companion-review-tab-all", "true", 0],
+      ["companion-review-tab-explanations", "false", -1],
+      ["companion-review-tab-asks", "false", -1],
+    ]);
+    await act(async () => {
+      radios[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(radios[1]);
+    expect(radios[1].getAttribute("aria-checked")).toBe("true");
+    expect(host.querySelectorAll('[data-testid="companion-review-item"]')).toHaveLength(2);
 
     // Filter to Private Q&A only.
     await act(async () => {

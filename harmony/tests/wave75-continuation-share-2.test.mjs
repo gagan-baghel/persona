@@ -285,6 +285,7 @@ test('3. Runtime EntryAbility.onContinue and IndexRouteHelpers enforce isolation
             export const detectBarcode={}; export const scanBarcode={}; export const scanCore={};
             export const UIContext={}; export const BusinessError=Error;
             export const isPairingAddress=()=>false; export const Pairing={}; export const PairingTarget={}; export const PairingSsh=class{};
+            export const classifyUnrecognizedPairQr=()=>'phone_pair_qr_unrecognized'; export const phonePairScanner={scanWithSystemUI:async()=>''};
             export const phonePasswordLogin={}; export const ProjectCatalog=class{}; export const ProjectWorktree=class{};
             export const AgentReconnectRetryCoordinator=class{}; export const AgentStartBlocker={};
             export const resolveDefaultAgentFolder=()=>''; export const ClientModel={};

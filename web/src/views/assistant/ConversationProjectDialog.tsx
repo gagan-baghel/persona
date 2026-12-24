@@ -9,6 +9,14 @@ import { inputClass, textareaClass } from "./parts";
 
 const NOTES_MAX = 4000;
 
+/** In-memory per-conversation unsaved standing-notes drafts so accidental close or re-open never drops edits (Super Rule 5). */
+const unsavedNotesDrafts = new Map<string, string>();
+
+/** Test helper to clear cached unsaved notes drafts between unit tests. */
+export function clearConversationNotesDrafts() {
+  unsavedNotesDrafts.clear();
+}
+
 interface NotesSnapshot {
   notes: string;
   notes_at: string | null;
@@ -45,10 +53,11 @@ export function ConversationProjectDialog({ open, conversationId, onClose, proje
     setView(undefined);
     setError("");
     setQuery("");
+    const cachedDraft = unsavedNotesDrafts.get(conversationId);
     setNotesLoading(true);
     setNotesBase("");
-    setNotesText("");
-    notesTextRef.current = "";
+    setNotesText(cachedDraft ?? "");
+    notesTextRef.current = cachedDraft ?? "";
     setNotesAt(null);
     setNotesError("");
     setNotesConflict(null);
@@ -61,8 +70,15 @@ export function ConversationProjectDialog({ open, conversationId, onClose, proje
           const loaded = typeof res?.notes === "string" ? res.notes : "";
           const loadedAt = typeof res?.notes_at === "string" && res.notes_at ? res.notes_at : null;
           setNotesBase(loaded);
-          setNotesText(loaded);
-          notesTextRef.current = loaded;
+          const draft = unsavedNotesDrafts.get(conversationId);
+          if (draft !== undefined && draft !== loaded) {
+            setNotesText(draft);
+            notesTextRef.current = draft;
+          } else {
+            unsavedNotesDrafts.delete(conversationId);
+            setNotesText(loaded);
+            notesTextRef.current = loaded;
+          }
           setNotesAt(loadedAt);
           setNotesLoading(false);
         },
@@ -71,8 +87,15 @@ export function ConversationProjectDialog({ open, conversationId, onClose, proje
           // Legacy hubs without unified conversation notes answer 404 for ordinary conversations: degrade to empty notes.
           if (e instanceof ApiError && (e.status === 404 || e.status === 405)) {
             setNotesBase("");
-            setNotesText("");
-            notesTextRef.current = "";
+            const draft = unsavedNotesDrafts.get(conversationId);
+            if (draft !== undefined && draft !== "") {
+              setNotesText(draft);
+              notesTextRef.current = draft;
+            } else {
+              unsavedNotesDrafts.delete(conversationId);
+              setNotesText("");
+              notesTextRef.current = "";
+            }
             setNotesAt(null);
           } else {
             setNotesError(errorText(e));
@@ -102,7 +125,10 @@ export function ConversationProjectDialog({ open, conversationId, onClose, proje
       const next = await saveConversationProject(conversationId, project);
       setView(next);
       toast(project ? t("assistant-conversation-project.saved", { name: next.name || project }) : t("assistant-conversation-project.cleared"), "ok");
-      onClose();
+      // Keep the dialog open if the user has unsaved standing-notes edits so saving/removing a project never drops their draft.
+      if (notesTextRef.current === notesBase) {
+        onClose();
+      }
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -126,8 +152,11 @@ export function ConversationProjectDialog({ open, conversationId, onClose, proje
       setNotesAt(keptAt);
       setNotesConflict(null);
       if (notesTextRef.current === submitted) {
+        unsavedNotesDrafts.delete(conversationId);
         notesTextRef.current = kept;
         setNotesText(kept);
+      } else {
+        unsavedNotesDrafts.set(conversationId, notesTextRef.current);
       }
       toast(t("assistant-conversation-project.notes_saved"), "ok");
     } catch (e) {
@@ -149,6 +178,7 @@ export function ConversationProjectDialog({ open, conversationId, onClose, proje
 
   const onRestore = () => {
     if (!notesConflict) return;
+    unsavedNotesDrafts.delete(conversationId);
     notesTextRef.current = notesConflict.notes;
     setNotesText(notesConflict.notes);
     setNotesBase(notesConflict.notes);
@@ -158,6 +188,7 @@ export function ConversationProjectDialog({ open, conversationId, onClose, proje
   };
 
   const onCancel = () => {
+    unsavedNotesDrafts.delete(conversationId);
     notesTextRef.current = notesBase;
     setNotesText(notesBase);
     setNotesConflict(null);
@@ -190,7 +221,7 @@ export function ConversationProjectDialog({ open, conversationId, onClose, proje
       {!view && !error && <p className="mt-2.5 text-label text-ink-3">{t("assistant-conversation-project.loading")}</p>}
       {view && choices.length === 0 && <p className="mt-2.5 text-label text-ink-3">{t("assistant-conversation-project.none")}</p>}
       {view && choices.length > 0 && (
-        <ul className="mt-2.5 flex max-h-[180px] flex-col gap-1 overflow-y-auto" data-conversation-project-choices>
+        <ul className="mt-2.5 flex max-h-44 flex-col gap-1 overflow-y-auto" data-conversation-project-choices>
           {choices.map((p) => {
             const current = p.slug === view.project;
             return (
@@ -255,7 +286,7 @@ export function ConversationProjectDialog({ open, conversationId, onClose, proje
         <textarea
           id={`conv-notes-${conversationId}`}
           data-conversation-notes-input
-          className={cx(textareaClass, "mt-2 min-h-[84px]")}
+          className={cx(textareaClass, "mt-2 min-h-20")}
           rows={3}
           disabled={notesLoading || notesBusy}
           value={notesText}
@@ -263,6 +294,8 @@ export function ConversationProjectDialog({ open, conversationId, onClose, proje
           onChange={(e) => {
             const next = e.target.value;
             notesTextRef.current = next;
+            if (next === notesBase) unsavedNotesDrafts.delete(conversationId);
+            else unsavedNotesDrafts.set(conversationId, next);
             setNotesText(next);
             setNotesError("");
           }}

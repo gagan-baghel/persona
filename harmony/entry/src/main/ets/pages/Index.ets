@@ -1236,7 +1236,9 @@ struct Index {
     this.sheets.terminalsSheetOpen = true;
   }
   private async exitDemoMode(): Promise<void> {
-    if (this.model.demo && this.model.profile.id) await this.model.forgetProfile(this.model.profile.id).catch(() => {});
+    if (!this.model.demo) return;
+    this.spacesShown = false; this.phoneSettingsShown = false; this.showSheet = false; this.stack.clear();
+    await this.model.forgetProfile('demo').catch(() => {});
   }
   @Builder topicsSheetContent() {
     WithTheme({ theme: nativeLookTheme(this.look, this.model.style, this.environment.dark), colorMode: this.environment.dark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
@@ -1414,7 +1416,8 @@ struct Index {
           }
         },
         onManual: () => { this.scanRevision++; this.confirmingScan = false; this.scanning = false; this.pairManually = true; },
-        onPhoto: () => this.choosePairingPhoto(), onScanned: (value: string) => this.confirmScannedPairing(value),
+        onSystemScan: () => { void this.choosePairingPhoto(true); },
+        onPhoto: () => this.choosePairingPhoto(false), onScanned: (value: string) => this.confirmScannedPairing(value),
         onClose: () => { this.showSheet = false; },
         onConnect: () => { if (this.pairByPassword) this.passwordConnect(); else this.connect(); } })
     } else this.pairingForm()
@@ -1727,7 +1730,7 @@ struct Index {
 
   private confirmScannedPairing(value: string): void { runIndexConfirmScannedPairing(this.pairingHost(), value); }
 
-  private async choosePairingPhoto(): Promise<void> { await runIndexChoosePairingPhoto(this.pairingHost()); }
+  private async choosePairingPhoto(useSystemScan: boolean = false): Promise<void> { await runIndexChoosePairingPhoto(this.pairingHost(), useSystemScan); }
 
   private async connect(): Promise<void> { await runIndexConnectPairing(this.pairingHost()); }
   private async redeem(pairing: Pairing, target: PairingTarget, admit: () => boolean): Promise<void> {
@@ -2557,7 +2560,7 @@ struct Index {
     if (this.phoneSettingsShown) {
       this.pairingSettingsOwner=this.model.scope();this.phoneSettingsShown=false;this.spacesShown=false;
     }
-    this.openSheet('connect');
+    this.openSheet('connect', this.model.demo ? 'scan' : 'password');
   }
   @Monitor('launch.showSheet') restorePairingSettings():void {
     if (this.showSheet || !this.pairingSettingsOwner) return;
@@ -3125,27 +3128,20 @@ struct Index {
     return 14 + 7 + this.agentStartButtonHeight() + this.agentActionBottom() + error + blocker;
   }
   @Builder agentStartFooter() {
-    Column({space:Tokens.gap}) {
-      if (this.launch.startFailure) Text(this.launch.canDiscardCurrentAgentLaunch() && this.launch.hasUnsentAgentLaunchContent() ? (trError(this.launch.startFailure) + '\n' + tr('agent_launch_discard_hint')) : trError(this.launch.startFailure)).fontSize(Tokens.meta).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.interfaceScaleFor(Tokens.meta)).fontColor(Colors.danger).width('100%').padding(8).backgroundColor(Colors.sheetCard).borderRadius(PhoneStyle.cardRadius).id('agent.error').onAreaChange((_old:Area,current:Area) => { const height=Number(current.height); if (Number.isFinite(height) && height >= 0) this.launch.agentErrorHeight=height; })
-      if (!this.creatingAgent && !this.canStartAgent() && this.newAgentBlocker()) {
-        Row({ space: 8 }) {
-          Text(this.launch.agentWaitingForReconnect ? tr('start_blocker_waiting_reconnect') : (this.newAgentBlocker()!.rawMessage || tr(this.newAgentBlocker()!.messageKey)))
-            .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontColor(Colors.secondary).layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-          if (this.blockerActionLabel(this.newAgentBlocker()!)) {
-            Button(this.blockerActionLabel(this.newAgentBlocker()!), { buttonStyle: ButtonStyleMode.TEXTUAL })
-              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab)).minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary')).fontColor(Colors.link).constraintSize({ minHeight: Tokens.controlBar })
-              .onClick(() => { const blocker = this.newAgentBlocker(); if (blocker) this.runBlockerAction(blocker); }).id('agent.blocker.action')
-          }
-        }.width('100%').padding({ left: 12, right: 12, top: 8, bottom: 8 }).backgroundColor(Colors.sheetCard).borderRadius(PhoneStyle.cardRadius).alignItems(VerticalAlign.Center).id('agent.start_blocker')
-      }
-      Button(tr(this.creatingAgent || this.agentModel.operationBlocked('/api/v1/sessions') ? this.launch.createAgentKey() : 'flow_start_chat'),{type:ButtonType.Capsule})
-        .constraintSize({minHeight:this.agentStartButtonHeight()}).width('100%').backgroundColor(Colors.action).fontColor(Colors.onAction)
-        .borderWidth(Colors.systemControls ? 0.67 : 0).borderColor(Colors.prominentRim)
-        .fontSize(Tokens.typeBody).minFontScale(Tokens.typeMinScale('buttonPrimary')).maxFontScale(Tokens.interfaceScaleFor(Tokens.typeBody)).fontWeight(FontWeight.Medium)
-        .labelStyle({maxLines:1,overflow:TextOverflow.Ellipsis})
-        .hitTestBehavior(HitTestMode.Block).enabled(this.canStartAgent()).onClick(() => this.launch.createAgent()).id('agent.create')
-    }.width('100%').height('100%').justifyContent(FlexAlign.End)
-      .padding({left:24,right:24,top:7,bottom:this.agentActionBottom()}).hitTestBehavior(HitTestMode.Transparent)
+    Column() {
+      Column({space:Tokens.gap}) {
+        if (this.launch.startFailure) Text(this.launch.canDiscardCurrentAgentLaunch() && this.launch.hasUnsentAgentLaunchContent() ? (trError(this.launch.startFailure) + '\n' + tr('agent_launch_discard_hint')) : trError(this.launch.startFailure)).fontSize(Tokens.meta).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.interfaceScaleFor(Tokens.meta)).fontColor(Colors.danger).width('100%').padding(8).backgroundColor(Colors.sheetCard).borderRadius(PhoneStyle.cardRadius).id('agent.error').onAreaChange((_old:Area,current:Area) => { const height=Number(current.height); if (Number.isFinite(height) && height >= 0) this.launch.agentErrorHeight=height; })
+        if (!this.creatingAgent && !this.canStartAgent() && this.newAgentBlocker()) {
+          Row({ space: 8 }) {
+            Text(this.launch.agentWaitingForReconnect ? tr('start_blocker_waiting_reconnect') : (this.newAgentBlocker()!.rawMessage || tr(this.newAgentBlocker()!.messageKey))).fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab)).minFontScale(Tokens.typeMinScale('caption')).maxFontScale(Tokens.typeMaxScale('caption')).fontColor(Colors.secondary).layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+            if (this.blockerActionLabel(this.newAgentBlocker()!)) {
+              Button(this.blockerActionLabel(this.newAgentBlocker()!), { buttonStyle: ButtonStyleMode.TEXTUAL }).fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab)).minFontScale(Tokens.typeMinScale('buttonSecondary')).maxFontScale(Tokens.typeMaxScale('buttonSecondary')).fontColor(Colors.link).constraintSize({ minHeight: Tokens.controlBar }).onClick(() => { const blocker = this.newAgentBlocker(); if (blocker) this.runBlockerAction(blocker); }).id('agent.blocker.action')
+            }
+          }.width('100%').padding({ left: 12, right: 12, top: 8, bottom: 8 }).backgroundColor(Colors.sheetCard).borderRadius(PhoneStyle.cardRadius).alignItems(VerticalAlign.Center).id('agent.start_blocker')
+        }
+        Button(tr(this.creatingAgent || this.agentModel.operationBlocked('/api/v1/sessions') ? this.launch.createAgentKey() : 'flow_start_chat'),{type:ButtonType.Capsule}).constraintSize({minHeight:this.agentStartButtonHeight()}).width('100%').backgroundColor(Colors.action).fontColor(Colors.onAction).borderWidth(Colors.systemControls ? 0.67 : 0).borderColor(Colors.prominentRim).fontSize(Tokens.typeBody).minFontScale(Tokens.typeMinScale('buttonPrimary')).maxFontScale(Tokens.interfaceScaleFor(Tokens.typeBody)).fontWeight(FontWeight.Medium).labelStyle({maxLines:1,overflow:TextOverflow.Ellipsis}).hitTestBehavior(HitTestMode.Block).enabled(this.canStartAgent()).onClick(() => this.launch.createAgent()).id('agent.create')
+      }.width('100%').backgroundColor(Colors.sheetBackground).border({ width: { top: 0.5 }, color: Colors.divider }).padding({left:24,right:24,top:10,bottom:this.agentActionBottom()}).hitTestBehavior(HitTestMode.Block)
+    }.width('100%').height('100%').justifyContent(FlexAlign.End).hitTestBehavior(HitTestMode.Transparent)
   }
   @Builder newAgentForm() {
     if (this.agentPanel === 'worktree') {

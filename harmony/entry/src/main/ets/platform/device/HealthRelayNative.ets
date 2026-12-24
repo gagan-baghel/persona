@@ -81,9 +81,79 @@ function findEntry(name: string): HealthCatalogEntry | undefined {
     item.name === key || item.identifier.toLowerCase() === key);
 }
 
+class NativeHealthToolsAdapter implements HealthTools {
+  private readonly queryAccessFn: (context: common.Context, entries: HealthCatalogEntry[]) => Promise<Map<string, string>>;
+  private readonly readSamplesFn: (
+    context: common.Context,
+    entry: HealthCatalogEntry,
+    startMs: number,
+    endMs: number
+  ) => Promise<HealthWatchedSampleRecord[]>;
+  private readonly readWorkoutsFn: (
+    startMs: number,
+    endMs: number,
+    exerciseType: healthStore.SubDataType | healthStore.SubDataType[] | null,
+    withDetails?: boolean
+  ) => Promise<healthStore.ExerciseSequence[]>;
+  private readonly workoutRowFn: (seq: healthStore.ExerciseSequence, index: number) => Record<string, Object>;
+
+  constructor(
+    queryAccessFn: (context: common.Context, entries: HealthCatalogEntry[]) => Promise<Map<string, string>>,
+    readSamplesFn: (
+      context: common.Context,
+      entry: HealthCatalogEntry,
+      startMs: number,
+      endMs: number
+    ) => Promise<HealthWatchedSampleRecord[]>,
+    readWorkoutsFn: (
+      startMs: number,
+      endMs: number,
+      exerciseType: healthStore.SubDataType | healthStore.SubDataType[] | null,
+      withDetails?: boolean
+    ) => Promise<healthStore.ExerciseSequence[]>,
+    workoutRowFn: (seq: healthStore.ExerciseSequence, index: number) => Record<string, Object>
+  ) {
+    this.queryAccessFn = queryAccessFn;
+    this.readSamplesFn = readSamplesFn;
+    this.readWorkoutsFn = readWorkoutsFn;
+    this.workoutRowFn = workoutRowFn;
+  }
+
+  queryHealthAccessMap(context: common.Context, entries: HealthCatalogEntry[]): Promise<Map<string, string>> {
+    return this.queryAccessFn(context, entries);
+  }
+
+  readLiveHealthSamplesForEntry(
+    context: common.Context,
+    entry: HealthCatalogEntry,
+    startMs: number,
+    endMs: number
+  ): Promise<HealthWatchedSampleRecord[]> {
+    return this.readSamplesFn(context, entry, startMs, endMs);
+  }
+
+  readChunkedWorkouts(
+    startMs: number,
+    endMs: number,
+    exerciseType: healthStore.SubDataType | healthStore.SubDataType[] | null,
+    withDetails?: boolean
+  ): Promise<healthStore.ExerciseSequence[]> {
+    return this.readWorkoutsFn(startMs, endMs, exerciseType, withDetails);
+  }
+
+  workoutRow(seq: healthStore.ExerciseSequence, index: number): Record<string, Object> {
+    return this.workoutRowFn(seq, index);
+  }
+}
+
 async function loadHealthTools(): Promise<HealthTools> {
-  const module = await import('../NativePhoneToolsExtended');
-  return module as unknown as HealthTools;
+  const mod = await import('../NativePhoneToolsExtended');
+  return new NativeHealthToolsAdapter(
+    mod.queryHealthAccessMap,
+    mod.readLiveHealthSamplesForEntry,
+    mod.readChunkedWorkouts,
+    mod.workoutRow
+  );
 }
 
 function hash32(text: string, seed: number): string {
@@ -170,15 +240,14 @@ function recordValue(
   sample: NormalizedSample,
   snapshotAtMs: number
 ): Record<string, Object> {
-  const value: Record<string, Object> = {
-    id: sample.id,
-    type: binding.protocol,
-    unit: binding.unit,
-    value: Math.round(sample.value * 100) / 100,
-    start: sample.startIso,
-    end: sample.endIso,
-    snapshot_at: new Date(snapshotAtMs).toISOString()
-  };
+  const value: Record<string, Object> = {};
+  value['id'] = sample.id;
+  value['type'] = binding.protocol;
+  value['unit'] = binding.unit;
+  value['value'] = Math.round(sample.value * 100) / 100;
+  value['start'] = sample.startIso;
+  value['end'] = sample.endIso;
+  value['snapshot_at'] = new Date(snapshotAtMs).toISOString();
   if (sample.source) value['source'] = sample.source;
   return value;
 }
@@ -195,14 +264,13 @@ function summaryValue(
   const rounded = Math.round(aggregate * 10) / 10;
   const startIso = new Date(query.startMs).toISOString();
   const endIso = new Date(query.endMs).toISOString();
-  const value: Record<string, Object> = {
-    type: binding.protocol,
-    unit: binding.unit,
-    value: rounded,
-    start: startIso,
-    end: endIso,
-    snapshot_at: new Date(snapshotAtMs).toISOString()
-  };
+  const value: Record<string, Object> = {};
+  value['type'] = binding.protocol;
+  value['unit'] = binding.unit;
+  value['value'] = rounded;
+  value['start'] = startIso;
+  value['end'] = endIso;
+  value['snapshot_at'] = new Date(snapshotAtMs).toISOString();
   const id = stableId('summary-' + binding.protocol, query.startMs, query.endMs, '', 'window');
   return { id: id, endMs: query.endMs, source: '', value: value };
 }
@@ -330,17 +398,17 @@ export class HealthRelayNativeSource implements HealthRelayDataSource {
           for (const sample of samples) {
             const record = recordValue(binding, sample, snapshotAtMs);
             if (query.op === 'changes') {
+              const changeValue: Record<string, Object> = {};
+              changeValue['op'] = 'upsert';
+              changeValue['record'] = record;
+              changeValue['changed_at'] = new Date(snapshotAtMs).toISOString();
               rows.push({
                 id: sample.id,
                 // Stable record position: using snapshotAtMs here advances every page reread and
                 // can repeat the same bounded page forever. changed_at remains the read time.
                 endMs: sample.endMs,
                 source: sample.source,
-                value: {
-                  op: 'upsert',
-                  record: record,
-                  changed_at: new Date(snapshotAtMs).toISOString()
-                }
+                value: changeValue
               });
             } else {
               rows.push({ id: sample.id, endMs: sample.endMs, source: sample.source, value: record });
@@ -390,12 +458,11 @@ export class HealthRelayNativeSource implements HealthRelayDataSource {
   private typeRows(access: Map<string, string>): Record<string, Object>[] {
     const rows: Record<string, Object>[] = [];
     for (const binding of ALL_BINDINGS) {
-      const row: Record<string, Object> = {
-        type: binding.protocol,
-        unit: binding.unit,
-        read: access.get(binding.entryName) === 'granted',
-        write: false
-      };
+      const row: Record<string, Object> = {};
+      row['type'] = binding.protocol;
+      row['unit'] = binding.unit;
+      row['read'] = access.get(binding.entryName) === 'granted';
+      row['write'] = false;
       rows.push(row);
     }
     return rows;
@@ -460,11 +527,10 @@ export class HealthRelayNativeSource implements HealthRelayDataSource {
       const duration = typeof raw['duration'] === 'number' ? raw['duration'] as number : 0;
       const id = stableId('workout', seq.startTime, seq.endTime, source,
         String(raw['activity'] || '') + ':' + String(duration));
-      const report: Record<string, Object> = {
-        id: id,
-        start: startIso,
-        end: endIso
-      };
+      const report: Record<string, Object> = {};
+      report['id'] = id;
+      report['start'] = startIso;
+      report['end'] = endIso;
       const activity = raw['activity'];
       if (typeof activity === 'string' && activity) {
         report['title'] = activity;
@@ -481,22 +547,25 @@ export class HealthRelayNativeSource implements HealthRelayDataSource {
       if (query.op === 'workouts') {
         rows.push({ id: id, endMs: seq.endTime || seq.startTime, source: source, value: report });
       } else {
-        const record: Record<string, Object> = {
-          id: id,
-          type: 'workout',
-          unit: 'min',
-          value: Math.round((duration / 60) * 100) / 100,
-          start: startIso,
-          end: endIso,
-          snapshot_at: new Date(snapshotAtMs).toISOString()
-        };
+        const record: Record<string, Object> = {};
+        record['id'] = id;
+        record['type'] = 'workout';
+        record['unit'] = 'min';
+        record['value'] = Math.round((duration / 60) * 100) / 100;
+        record['start'] = startIso;
+        record['end'] = endIso;
+        record['snapshot_at'] = new Date(snapshotAtMs).toISOString();
         if (source) record['source'] = source;
         if (query.op === 'changes') {
+          const changeValue: Record<string, Object> = {};
+          changeValue['op'] = 'upsert';
+          changeValue['record'] = record;
+          changeValue['changed_at'] = new Date(snapshotAtMs).toISOString();
           rows.push({
             id: id,
             endMs: seq.endTime || seq.startTime,
             source: source,
-            value: { op: 'upsert', record: record, changed_at: new Date(snapshotAtMs).toISOString() }
+            value: changeValue
           });
         } else {
           rows.push({ id: id, endMs: seq.endTime || seq.startTime, source: source, value: record });

@@ -29,6 +29,8 @@ export interface DirectionNotesEntry {
   notes?: string;
   notes_at?: string;
   auto_review_policy?: DirectionAutoReviewPolicy;
+  /** Non-empty when reading this entry's notes failed with a transient error (not 404/405); disables saving until reloaded. */
+  load_error?: string;
 }
 
 /** The hub calls; tests swap them. */
@@ -36,6 +38,38 @@ export interface DirectionNotesDeps {
   list: () => Promise<DirectionNotesEntry[]>;
   save: (id: string, notes: string) => Promise<string>;
   savePolicy?: (id: string, policy: DirectionAutoReviewPolicy) => Promise<DirectionAutoReviewPolicy>;
+  /** Reloads a single pinned conversation's notes after a transient load failure. */
+  reload?: (id: string, fallbackTitle?: string) => Promise<DirectionNotesEntry>;
+}
+
+async function readPinnedConversationNotes(
+  scoped: typeof api,
+  id: string,
+  fallbackTitle?: string,
+): Promise<DirectionNotesEntry> {
+  try {
+    const detail = await scoped<{
+      name?: string;
+      project?: string;
+      notes?: string;
+      notes_at?: string | null;
+      auto_review_policy?: DirectionAutoReviewPolicy;
+    }>(`/assistant/directions/${enc(id)}`);
+    return {
+      id,
+      name: detail?.name?.trim() || undefined,
+      title: fallbackTitle,
+      project: detail?.project?.trim() || undefined,
+      notes: typeof detail?.notes === "string" ? detail.notes : "",
+      notes_at: typeof detail?.notes_at === "string" && detail.notes_at ? detail.notes_at : undefined,
+      auto_review_policy: detail?.auto_review_policy ?? "",
+    };
+  } catch (e) {
+    if (e instanceof ApiError && (e.status === 404 || e.status === 405)) {
+      return { id, title: fallbackTitle, notes: "" };
+    }
+    return { id, title: fallbackTitle, load_error: errorText(e) };
+  }
 }
 
 async function listDirectionsAndPinnedConversations(scoped: typeof api): Promise<DirectionNotesEntry[]> {
@@ -65,32 +99,7 @@ async function listDirectionsAndPinnedConversations(scoped: typeof api): Promise
     }
   }
   const pinnedEntries = await Promise.all(
-    pins.map(async (pin): Promise<DirectionNotesEntry> => {
-      const fallbackTitle = titleById.get(pin.conversation_id);
-      try {
-        const detail = await scoped<{
-          name?: string;
-          project?: string;
-          notes?: string;
-          notes_at?: string | null;
-          auto_review_policy?: DirectionAutoReviewPolicy;
-        }>(`/assistant/directions/${enc(pin.conversation_id)}`);
-        return {
-          id: pin.conversation_id,
-          name: detail?.name?.trim() || undefined,
-          title: fallbackTitle,
-          project: detail?.project?.trim() || undefined,
-          notes: typeof detail?.notes === "string" ? detail.notes : "",
-          notes_at: typeof detail?.notes_at === "string" && detail.notes_at ? detail.notes_at : undefined,
-          auto_review_policy: detail?.auto_review_policy ?? "",
-        };
-      } catch (e) {
-        if (e instanceof ApiError && (e.status === 404 || e.status === 405)) {
-          return { id: pin.conversation_id, title: fallbackTitle, notes: "" };
-        }
-        return { id: pin.conversation_id, title: fallbackTitle, notes: "" };
-      }
-    }),
+    pins.map((pin) => readPinnedConversationNotes(scoped, pin.conversation_id, titleById.get(pin.conversation_id))),
   );
   return [...leaders, ...pinnedEntries];
 }
@@ -104,6 +113,7 @@ export function directionNotesDeps(scoped: typeof api = api): DirectionNotesDeps
         method: "PUT",
         json: { auto_review_policy: policy },
       })).auto_review_policy ?? "",
+    reload: (id, fallbackTitle) => readPinnedConversationNotes(scoped, id, fallbackTitle),
   };
 }
 
@@ -113,6 +123,7 @@ export function DirectionNotes({ deps, onOpenPermissions }: { deps: DirectionNot
     list: null,
     error: "",
   });
+  const [reloadTick, setReloadTick] = useState(0);
   const list = state.deps === deps ? state.list : null;
   const error = state.deps === deps ? state.error : "";
   useEffect(() => {
@@ -123,7 +134,7 @@ export function DirectionNotes({ deps, onOpenPermissions }: { deps: DirectionNot
       (e) => live && setState({ deps, list: [], error: errorText(e) }),
     );
     return () => { live = false; };
-  }, [deps]);
+  }, [deps, reloadTick]);
   return (
     <Group anchor="direction-notes" title={t("settings-directionnotes.title")} footer={t("settings-directionnotes.footer")}>
       {onOpenPermissions && (
@@ -136,19 +147,21 @@ export function DirectionNotes({ deps, onOpenPermissions }: { deps: DirectionNot
           {error ? t("settings-directionnotes.load_failed", { error }) : t("settings-directionnotes.empty")}
         </p>
       ) : (
-        list.map((d) => <DirectionNotesRow key={d.id} entry={d} deps={deps} />)
+        list.map((d) => <DirectionNotesRow key={d.id} entry={d} deps={deps} onRetryAll={() => setReloadTick((n) => n + 1)} />)
       )}
     </Group>
   );
 }
 
-function DirectionNotesRow({ entry, deps }: { entry: DirectionNotesEntry; deps: DirectionNotesDeps }) {
-  const name = entry.name?.trim() || entry.title?.trim() || entry.id;
-  const [base, setBase] = useState(entry.notes ?? "");
-  const [text, setText] = useState(entry.notes ?? "");
-  const [at, setAt] = useState(entry.notes_at);
+function DirectionNotesRow({ entry, deps, onRetryAll }: { entry: DirectionNotesEntry; deps: DirectionNotesDeps; onRetryAll: () => void }) {
+  const [current, setCurrent] = useState(entry);
+  const name = current.name?.trim() || current.title?.trim() || current.id;
+  const [base, setBase] = useState(current.notes ?? "");
+  const [text, setText] = useState(current.notes ?? "");
+  const [at, setAt] = useState(current.notes_at);
   const [busy, setBusy] = useState(false);
-  const [policy, setPolicy] = useState<DirectionAutoReviewPolicy>(entry.auto_review_policy ?? "");
+  const [reloading, setReloading] = useState(false);
+  const [policy, setPolicy] = useState<DirectionAutoReviewPolicy>(current.auto_review_policy ?? "");
   const [policyBusy, setPolicyBusy] = useState(false);
   const mountedRef = useRef(true);
   const depsRef = useRef(deps);
@@ -163,8 +176,39 @@ function DirectionNotesRow({ entry, deps }: { entry: DirectionNotesEntry; deps: 
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
-  const changed = text !== base;
+  const loadError = current.load_error ?? "";
+  const changed = !loadError && text !== base;
   const over = [...text].length > DIRECTION_NOTES_MAX;
+  const onRetry = async () => {
+    if (reloading) return;
+    const reload = depsRef.current.reload;
+    if (!reload) {
+      onRetryAll();
+      return;
+    }
+    const activeDeps = depsRef.current;
+    setReloading(true);
+    try {
+      const next = await reload(current.id, current.title);
+      if (!mountedRef.current || depsRef.current !== activeDeps) return;
+      setCurrent(next);
+      if (!next.load_error) {
+        const loaded = next.notes ?? "";
+        setBase(loaded);
+        textRef.current = loaded;
+        setText(loaded);
+        setAt(next.notes_at);
+        const nextPolicy = next.auto_review_policy ?? "";
+        policyRef.current = nextPolicy;
+        setPolicy(nextPolicy);
+      }
+    } catch (e) {
+      if (!mountedRef.current || depsRef.current !== activeDeps) return;
+      setCurrent((prev) => ({ ...prev, load_error: errorText(e) }));
+    } finally {
+      if (mountedRef.current) setReloading(false);
+    }
+  };
   const changePolicy = async (next: DirectionAutoReviewPolicy) => {
     const savePolicy = depsRef.current.savePolicy;
     if (!savePolicy || policyBusyRef.current || next === policyRef.current) return;
@@ -176,7 +220,7 @@ function DirectionNotesRow({ entry, deps }: { entry: DirectionNotesEntry; deps: 
     setPolicy(next);
     setPolicyBusy(true);
     try {
-      const kept = await savePolicy(entry.id, next);
+      const kept = await savePolicy(current.id, next);
       if (!mountedRef.current || depsRef.current !== activeDeps || seq !== policySeqRef.current) return;
       policyRef.current = kept;
       setPolicy(kept);
@@ -195,13 +239,13 @@ function DirectionNotesRow({ entry, deps }: { entry: DirectionNotesEntry; deps: 
   };
   const save = async () => {
     const submitted = textRef.current;
-    if (busyRef.current || submitted === base || [...submitted].length > DIRECTION_NOTES_MAX) return;
+    if (loadError || busyRef.current || submitted === base || [...submitted].length > DIRECTION_NOTES_MAX) return;
     const activeDeps = depsRef.current;
     const seq = ++saveSeqRef.current;
     busyRef.current = true;
     setBusy(true);
     try {
-      const kept = await activeDeps.save(entry.id, submitted);
+      const kept = await activeDeps.save(current.id, submitted);
       if (!mountedRef.current || depsRef.current !== activeDeps || seq !== saveSeqRef.current) return;
       setBase(kept);
       if (textRef.current === submitted) {
@@ -220,49 +264,62 @@ function DirectionNotesRow({ entry, deps }: { entry: DirectionNotesEntry; deps: 
       }
     }
   };
-  const meta = [entry.project ? t("settings-directionnotes.project", { name: entry.project }) : "", at && base ? t("settings-directionnotes.edited", { when: ago(at) }) : ""]
+  const meta = [current.project ? t("settings-directionnotes.project", { name: current.project }) : "", at && base ? t("settings-directionnotes.edited", { when: ago(at) }) : ""]
     .filter(Boolean).join(" · ");
   return (
-    <div className="px-4 py-3" data-direction={entry.id}>
+    <div className="px-4 py-3" data-direction={current.id}>
       <div className="mb-2 flex items-center gap-2">
         <span className="min-w-0 flex-1 truncate text-meta font-medium text-ink">{name}</span>
         {meta && <span className="shrink-0 truncate text-submeta text-ink-3">{meta}</span>}
       </div>
-      <textarea
-        className={cx(textareaClass, "min-h-[88px]")}
-        rows={4}
-        value={text}
-        aria-label={t("settings-directionnotes.title") + " · " + name}
-        placeholder={t("settings-directionnotes.placeholder")}
-        onChange={(e) => {
-          const next = e.target.value;
-          textRef.current = next;
-          setText(next);
-        }}
-      />
-      <div className="mt-2 flex items-center gap-3">
-        <span className={cx("min-w-0 flex-1 text-submeta tabular-nums", over ? "text-red" : "text-ink-3")}>
-          {changed || over ? t("settings-directionnotes.count", { count: [...text].length, max: DIRECTION_NOTES_MAX }) : ""}
-        </span>
-        {changed && <Button tone="quiet" disabled={busy} onClick={() => { if (busyRef.current) return; textRef.current = base; setText(base); }}>{t("settings-assistantsettings.revert")}</Button>}
-        <Button tone="primary" busy={busy} disabled={busy || !changed || over} onClick={() => void save()}>{t("common.save")}</Button>
-      </div>
-      {deps.savePolicy && (
-        <div className="mt-2 flex items-center gap-3">
-          <span className="min-w-0 flex-1 text-submeta text-ink-3">{t("settings-directionnotes.auto_review_policy")}</span>
-          <select
-            className={settingsFieldClass}
-            aria-label={t("settings-directionnotes.auto_review_policy") + " · " + name}
-            value={policy}
-            disabled={policyBusy}
-            onChange={(e) => void changePolicy(e.target.value as DirectionAutoReviewPolicy)}
-          >
-            <option value="">{t("settings-directionnotes.policy_inherit")}</option>
-            <option value="off">{t("settings-directionnotes.policy_off")}</option>
-            <option value="on_demand">{t("settings-directionnotes.policy_on_demand")}</option>
-            <option value="before_leader">{t("settings-directionnotes.policy_before_leader")}</option>
-          </select>
+      {loadError ? (
+        <div role="alert" data-direction-load-error={current.id} className="flex items-center gap-3 rounded-control border border-line bg-field px-3 py-2.5">
+          <span className="min-w-0 flex-1 text-label text-red">
+            {t("settings-directionnotes.load_failed", { error: loadError })}
+          </span>
+          <Button size="sm" tone="secondary" busy={reloading} disabled={reloading} data-direction-retry={current.id} onClick={() => void onRetry()}>
+            {t("sidebar.retry")}
+          </Button>
         </div>
+      ) : (
+        <>
+          <textarea
+            className={cx(textareaClass, "min-h-20")}
+            rows={4}
+            value={text}
+            aria-label={t("settings-directionnotes.title") + " · " + name}
+            placeholder={t("settings-directionnotes.placeholder")}
+            onChange={(e) => {
+              const next = e.target.value;
+              textRef.current = next;
+              setText(next);
+            }}
+          />
+          <div className="mt-2 flex items-center gap-3">
+            <span className={cx("min-w-0 flex-1 text-submeta tabular-nums", over ? "text-red" : "text-ink-3")}>
+              {changed || over ? t("settings-directionnotes.count", { count: [...text].length, max: DIRECTION_NOTES_MAX }) : ""}
+            </span>
+            {changed && <Button tone="quiet" disabled={busy} onClick={() => { if (busyRef.current) return; textRef.current = base; setText(base); }}>{t("settings-assistantsettings.revert")}</Button>}
+            <Button tone="primary" busy={busy} disabled={busy || !changed || over} onClick={() => void save()}>{t("common.save")}</Button>
+          </div>
+          {deps.savePolicy && (
+            <div className="mt-2 flex items-center gap-3">
+              <span className="min-w-0 flex-1 text-submeta text-ink-3">{t("settings-directionnotes.auto_review_policy")}</span>
+              <select
+                className={settingsFieldClass}
+                aria-label={t("settings-directionnotes.auto_review_policy") + " · " + name}
+                value={policy}
+                disabled={policyBusy}
+                onChange={(e) => void changePolicy(e.target.value as DirectionAutoReviewPolicy)}
+              >
+                <option value="">{t("settings-directionnotes.policy_inherit")}</option>
+                <option value="off">{t("settings-directionnotes.policy_off")}</option>
+                <option value="on_demand">{t("settings-directionnotes.policy_on_demand")}</option>
+                <option value="before_leader">{t("settings-directionnotes.policy_before_leader")}</option>
+              </select>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

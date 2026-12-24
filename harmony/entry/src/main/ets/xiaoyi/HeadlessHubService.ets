@@ -80,6 +80,7 @@ import { HubProfile, Wire } from '../models/Wire';
 import { taskAckRow, domainDetailRow, isRouteAbsenceFailure } from '../models/TaskRouteCompat';
 import type { RouteAbsenceEvidence } from '../models/TaskRouteCompat';
 import { CredentialVault } from '../platform/CredentialVault';
+import { candidateTlsPin } from '../core/MeshPairing';
 import { Pairing } from '../platform/Pairing';
 import { EndpointConfig, HttpFailure, HubTransport } from '../platform/HubTransport';
 import { LocalStore } from '../platform/LocalStore';
@@ -637,9 +638,11 @@ export class HeadlessHubService implements A2AReplayStore {
       const profile = new HubProfile(Wire.text(item, 'id'), Wire.text(item, 'name'), Wire.text(item, 'baseUrl'));
       profile.addresses = Wire.strings(item, 'addresses');
       profile.viaAddresses = Wire.strings(item, 'viaAddresses');
+      profile.viaPins = Wire.stringMap(item, 'viaPins');
       profile.manualAddressOrder = Wire.bool(item, 'manualAddressOrder');
       profile.hubId = Wire.text(item, 'hubId');
       profile.pin = Wire.text(item, 'pin');
+      profile.tlsPort = Wire.number(item, 'tlsPort', 0);
       if (Wire.has(item, 'manager') && typeof item['manager'] !== 'string') throw new HeadlessHubFailure('xiaoyi_needs_screen');
       profile.manager = Wire.text(item, 'manager');
       return profile;
@@ -658,10 +661,13 @@ export class HeadlessHubService implements A2AReplayStore {
       const matches = this.parseProfiles(saved).filter((p: HubProfile): boolean => p.id === prior.id);
       if (matches.length !== 1) return false;
       const profile = matches[0];
+      const emptyPins: Record<string, string> = {};
       return profile.hubId === prior.hubId && profile.manager === owner.selectedManager &&
-        profile.baseUrl === prior.baseUrl && profile.pin === prior.pin && profile.manualAddressOrder === prior.manualAddressOrder &&
+        profile.baseUrl === prior.baseUrl && profile.pin === prior.pin && (profile.tlsPort || 0) === (prior.tlsPort || 0) &&
+        profile.manualAddressOrder === prior.manualAddressOrder &&
         JSON.stringify(profile.addresses) === JSON.stringify(prior.addresses) &&
-        JSON.stringify(profile.viaAddresses) === JSON.stringify(prior.viaAddresses);
+        JSON.stringify(profile.viaAddresses) === JSON.stringify(prior.viaAddresses) &&
+        JSON.stringify(profile.viaPins || emptyPins) === JSON.stringify(prior.viaPins || emptyPins);
     } catch (_) {
       return false;
     }
@@ -883,7 +889,7 @@ export class HeadlessHubService implements A2AReplayStore {
     }
     const viaList = profile.viaAddresses || [];
     let activeUrl = profile.baseUrl;
-    let activePin = profile.pin;
+    let activePin = candidateTlsPin(profile.pin, false, profile.baseUrl, profile.tlsPort || 0);
     let activeIsVia = false;
     if (viaList.length > 0) {
       try {
@@ -898,7 +904,9 @@ export class HeadlessHubService implements A2AReplayStore {
           },
           access,
           true,
-          profile.manualAddressOrder
+          profile.manualAddressOrder,
+          profile.tlsPort || 0,
+          profile.viaPins
         );
         activeUrl = route.url;
         activePin = route.pin;

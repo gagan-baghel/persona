@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
@@ -434,6 +435,134 @@ func TestPureOwnerSamplesForCalibrationBackfillSafetyAndAccountIsolation(t *test
 	acctScoped, ok := h.Service.ownerstyle().PureOwnerSamplesForIM(ctx, "lark", "f_target_dm", "acct-work", false, true, 20)
 	if !ok || !slices.Equal(acctScoped, []string{"target dm sample one"}) {
 		t.Fatalf("account-scoped IM must not backfill unverified peer chats: ok=%v got=%#v", ok, acctScoped)
+	}
+}
+
+func TestPureOwnerSamplesForCalibrationLocalizedSelfChatParityAndGroupBackfill(t *testing.T) {
+	ctx := context.Background()
+	h, e, _ := newOwnerStyleHub(t)
+
+	zone := e.Store.Zone()
+	now := time.Now().In(zone)
+	at := func(daysAgo, hour, minute int) time.Time {
+		d := now.AddDate(0, 0, -daysAgo)
+		return time.Date(d.Year(), d.Month(), d.Day(), hour, minute, 0, 0, zone)
+	}
+	src := ownerStyleKBSource{name: "lark"}
+
+	// Target external group with only 1 pure sample (< 3 -> triggers same-bucket group backfill).
+	if _, err := e.Ingest(ctx, src, kb.SourceChat{ID: "f_target_grp", Name: "Release Squad", Kind: "group"}, []kb.SourceMessage{
+		{ID: "tg_peer", At: at(0, 8, 0), SenderID: "u_tg_peer", SenderName: "Peer", Text: "status?", Mine: false},
+		{ID: "tg_1", At: at(0, 8, 5), Text: "target group sample one", Mine: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Safe external group providing legitimate group backfill samples.
+	if _, err := e.Ingest(ctx, src, kb.SourceChat{ID: "f_safe_grp", Name: "Infra Squad", Kind: "group"}, []kb.SourceMessage{
+		{ID: "sg_peer", At: at(1, 8, 0), SenderID: "u_sg_peer", SenderName: "Ops", Text: "ready?", Mine: false},
+		{ID: "sg_1", At: at(1, 8, 10), Text: "safe group backfill sample two", Mine: true},
+		{ID: "sg_2", At: at(1, 8, 20), Text: "safe group backfill sample three", Mine: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Regression 1: Group-shaped Chinese self-chat "文件传输助手" with NO resolved self participant
+	// (empty People) MUST be rejected during both direct target lookup and cross-chat group backfill.
+	if _, err := e.Ingest(ctx, src, kb.SourceChat{ID: "f_zh_file_helper_empty", Name: "文件传输助手", Kind: "group"}, []kb.SourceMessage{
+		{ID: "zfe_1", At: at(0, 11, 0), Text: "FORBIDDEN_ZH_FILEHELPER_EMPTY_1", Mine: true},
+		{ID: "zfe_2", At: at(0, 11, 1), Text: "FORBIDDEN_ZH_FILEHELPER_EMPTY_2", Mine: true},
+		{ID: "zfe_3", At: at(0, 11, 2), Text: "FORBIDDEN_ZH_FILEHELPER_EMPTY_3", Mine: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ch, ok := e.Store.Chat(kb.ChatID("lark", "f_zh_file_helper_empty")); ok && ch != nil {
+		ch.People = nil
+		if err := e.Store.PutChat(ch); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Regression 2: Group-shaped Chinese self-chat "文件传输助手" with a non-self participant
+	// MUST ALSO be rejected during both direct target lookup and cross-chat group backfill.
+	if _, err := e.Ingest(ctx, src, kb.SourceChat{ID: "f_zh_file_helper_nonself", Name: "文件传输助手", Kind: "group"}, []kb.SourceMessage{
+		{ID: "zfn_peer", At: at(0, 10, 50), SenderID: "u_helper_stub", SenderName: "Helper Stub", Text: "note", Mine: false},
+		{ID: "zfn_1", At: at(0, 11, 10), Text: "FORBIDDEN_ZH_FILEHELPER_NONSELF_1", Mine: true},
+		{ID: "zfn_2", At: at(0, 11, 11), Text: "FORBIDDEN_ZH_FILEHELPER_NONSELF_2", Mine: true},
+		{ID: "zfn_3", At: at(0, 11, 12), Text: "FORBIDDEN_ZH_FILEHELPER_NONSELF_3", Mine: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Regression 3: Self-chat identified via SourceID / KB chat ID (e.g. "filehelper" -> ID "lark-filehelper")
+	// even when display name is innocuous.
+	if _, err := e.Ingest(ctx, src, kb.SourceChat{ID: "filehelper", Name: "Scratch", Kind: "group"}, []kb.SourceMessage{
+		{ID: "fh_peer", At: at(0, 10, 40), SenderID: "u_fh_stub", SenderName: "Helper", Text: "ok", Mine: false},
+		{ID: "fh_1", At: at(0, 11, 20), Text: "FORBIDDEN_FILEHELPER_ID_1", Mine: true},
+		{ID: "fh_2", At: at(0, 11, 21), Text: "FORBIDDEN_FILEHELPER_ID_2", Mine: true},
+		{ID: "fh_3", At: at(0, 11, 22), Text: "FORBIDDEN_FILEHELPER_ID_3", Mine: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Direct lookup on each of those self-chats MUST fail closed.
+	for _, tc := range []struct {
+		name   string
+		target Target
+	}{
+		{"group_file_helper_empty_people", TargetForIM("lark", "f_zh_file_helper_empty", "", true)},
+		{"group_file_helper_nonself_people", TargetForIM("lark", "f_zh_file_helper_nonself", "", true)},
+		{"source_id_filehelper", TargetForIM("lark", "filehelper", "", true)},
+		{"conversation_zh_alias", TargetForIM("lark", "文件传输助手", "", true)},
+		{"conversation_prefixed_filehelper", TargetForIM("wechat", "wechat:filehelper", "", false)},
+		{"kb_chat_id_filehelper", Target{Source: "lark", KbChat: kb.ChatID("lark", "filehelper"), Chat: assistantwire.ToneChatGroup}},
+	} {
+		if got, ok := h.Service.ownerstyle().PureOwnerSamplesForCalibration(ctx, tc.target, true, 20); ok || len(got) != 0 {
+			t.Fatalf("%s leaked samples: ok=%v got=%#v", tc.name, ok, got)
+		}
+	}
+
+	// Cross-chat group backfill for f_target_grp MUST skip all localized self-chats (even though their
+	// LastAt is newer than f_safe_grp) and collect ONLY from f_safe_grp.
+	gotBF, ok := h.Service.ownerstyle().PureOwnerSamplesForIM(ctx, "lark", "f_target_grp", "", true, true, 20)
+	if !ok {
+		t.Fatal("expected group backfill to succeed from safe external group")
+	}
+	wantBF := []string{
+		"target group sample one",
+		"safe group backfill sample two",
+		"safe group backfill sample three",
+	}
+	if !slices.Equal(gotBF, wantBF) {
+		t.Fatalf("group backfill samples:\n got = %#v\nwant = %#v", gotBF, wantBF)
+	}
+	for _, s := range gotBF {
+		if strings.Contains(s, "FORBIDDEN_") {
+			t.Fatalf("localized self-chat leaked into group backfill: %q", s)
+		}
+	}
+
+	// Shared parity check: EVERY canonical localized self-chat alias (plus fullwidth/separator forms)
+	// from outboundvoice.CanonicalSelfChatLabels() MUST be rejected as a group-shaped self-chat with
+	// a non-self participant during both direct lookup and group backfill.
+	aliases := append(outboundvoice.CanonicalSelfChatLabels(), "我（自己）", "Self-Chat", "File_Helper", "Note-to-Self")
+	for i, alias := range aliases {
+		srcID := fmt.Sprintf("f_parity_self_%02d", i)
+		forbidden := fmt.Sprintf("FORBIDDEN_PARITY_%02d", i)
+		if _, err := e.Ingest(ctx, src, kb.SourceChat{ID: srcID, Name: alias, Kind: "group"}, []kb.SourceMessage{
+			{ID: fmt.Sprintf("pp_%02d", i), At: at(0, 12, i%60), SenderID: fmt.Sprintf("u_pp_%02d", i), SenderName: "Peer", Text: "hi", Mine: false},
+			{ID: fmt.Sprintf("pm_%02d_1", i), At: at(0, 13, i%60), Text: forbidden + "_a", Mine: true},
+			{ID: fmt.Sprintf("pm_%02d_2", i), At: at(0, 14, i%60), Text: forbidden + "_b", Mine: true},
+			{ID: fmt.Sprintf("pm_%02d_3", i), At: at(0, 15, i%60), Text: forbidden + "_c", Mine: true},
+		}); err != nil {
+			t.Fatalf("ingest alias %q: %v", alias, err)
+		}
+		if got, ok := h.Service.ownerstyle().PureOwnerSamplesForIM(ctx, "lark", srcID, "", true, true, 20); ok || len(got) != 0 {
+			t.Fatalf("canonical self-chat alias %q leaked on direct lookup: ok=%v got=%#v", alias, ok, got)
+		}
+	}
+	gotParityBF, ok := h.Service.ownerstyle().PureOwnerSamplesForIM(ctx, "lark", "f_target_grp", "", true, true, 20)
+	if !ok || !slices.Equal(gotParityBF, wantBF) {
+		t.Fatalf("group backfill after ingesting all canonical self-chat aliases: ok=%v got=%#v want=%#v", ok, gotParityBF, wantBF)
 	}
 }
 

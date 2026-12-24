@@ -103,6 +103,22 @@
     {
       "name": "phone_pair_scan_info",
       "value": "ハブの初期設定時に表示された QR コードをスキャンします。接続済みの HarmonyOS 端末では「設定 › デバイス › デバイスとペアリング › 別のデバイスを接続」でも QR コードを表示できます。"
+    },
+    {
+      "name": "phone_pair_system_scan",
+      "value": "全画面スキャン"
+    },
+    {
+      "name": "phone_pair_camera_unavailable",
+      "value": "カメラプレビューを利用できません。全画面スキャンまたは写真から選択してください。"
+    },
+    {
+      "name": "phone_pair_computer_link",
+      "value": "このQRコードはパソコン追加用（Persona Link）であり、スマートフォン接続用ではありません。"
+    },
+    {
+      "name": "phone_pair_qr_unrecognized",
+      "value": "Persona ハブのペアリング用 QR コードではありません。"
     }
   ]
 }

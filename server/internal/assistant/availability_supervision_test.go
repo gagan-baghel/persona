@@ -236,8 +236,11 @@ func superviseRun(t *testing.T, patch string) (run map[string]any, modelList []m
 	// The relay id is made from the message and its time, each run's own (relay_once.go): the once_id below and, since
 	// #15564, the message-source block of the text carry it.
 	relayID := regexp.MustCompile(`relay-[0-9a-f]+`)
+	// A turn on the purpose's own model names that model in its source and in that block too (#40377): the model's, not the words'.
+	turnModel := regexp.MustCompile(`,\\?"turn_model\\?":\\?"another-model\\?"|\\?"turn_model\\?":\\?"another-model\\?",`)
 	plain := func(v string) string {
-		return relayID.ReplaceAllString(strings.ReplaceAll(strings.ReplaceAll(v, todo.ID, "<todo>"), bg, "<bg>"), "<relay id>")
+		v = strings.ReplaceAll(strings.ReplaceAll(turnModel.ReplaceAllString(v, ""), todo.ID, "<todo>"), bg, "<bg>")
+		return relayID.ReplaceAllString(v, "<relay id>")
 	}
 	run = map[string]any{}
 	review := func(verdict, note string) {
@@ -265,7 +268,7 @@ func superviseRun(t *testing.T, patch string) (run map[string]any, modelList []m
 	}
 	f.mu.Unlock()
 	for i, a := range sent {
-		m := map[string]any{}
+		m := map[string]any{"turn_model": a["message_source"].(map[string]any)["turn_model"]}
 		for _, k := range []string{"model", "effort", "launcher", "model_fingerprint"} {
 			if v, ok := a[k]; ok {
 				m[k] = v
@@ -273,9 +276,6 @@ func superviseRun(t *testing.T, patch string) (run map[string]any, modelList []m
 			}
 		}
 		modelList = append(modelList, m)
-		if id, _ := a["once_id"].(string); strings.HasPrefix(id, "relay-") {
-			a["once_id"] = "<relay id>" // made from the message, its time too: each run's own (relay_once.go)
-		}
 		raw, err := json.Marshal(a)
 		if err != nil {
 			t.Fatal(err)
@@ -340,10 +340,10 @@ func TestSwitchingTheSuperviseModelChangesOnlyTheModel(t *testing.T) {
 		t.Fatalf("the runs differ in what they did: %d and %d things, %d and %d sends", len(inherit), len(own), len(base), len(picked))
 	}
 	for i := range picked {
-		if picked[i]["model"] != "another-model" || picked[i]["effort"] != "low" {
+		if picked[i]["model"] != "another-model" || picked[i]["turn_model"] != "another-model" || picked[i]["effort"] != "low" {
 			t.Errorf("send %d ran on %v, not the purpose's own model", i+1, picked[i])
 		}
-		if base[i]["model"] == "another-model" || base[i]["effort"] == "low" {
+		if base[i]["model"] == "another-model" || base[i]["turn_model"] != nil || base[i]["effort"] == "low" {
 			t.Errorf("send %d of the inheriting run ran on %v", i+1, base[i])
 		}
 		if picked[i]["model_fingerprint"] == base[i]["model_fingerprint"] {

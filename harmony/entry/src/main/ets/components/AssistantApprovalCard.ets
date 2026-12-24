@@ -25,6 +25,7 @@ import { DecisionPager } from '../models/DecisionPager';
 import { Decision, ResourceRow, Wire } from '../models/Wire';
 import { MarkdownText } from './MarkdownText';
 import { Tokens } from '../design/Tokens';
+import { plainPreview } from '../core/AgentRowPreview';
 import { Colors } from '../design/Colors';
 import { projectCarryoverTask } from '../core/PinnedProgressModel';
 import { tr } from '../design/Strings';
@@ -52,10 +53,21 @@ export class TaskQuestionRow {
 export function taskQuestionRows(feed: AssistantFeedModel, model: ClientModel, requests: AgentDecisionQueue): TaskQuestionRow[] {
   const questions:TaskQuestionRow[]=[];
   if (!feed.todosReady || feed.owner!==model.profile.manager) return questions;
+  const openCards=requests.cards.filter((card:AgentDecisionCard): boolean =>
+    !card.supervisorHeld && card.owner===model && card.manager===feed.owner);
+  if (!openCards.length) return questions;
+  const cardsBySession=new Map<string,AgentDecisionCard[]>();
+  for (const card of openCards) {
+    const key=card.machine+'\0'+card.session;
+    const list=cardsBySession.get(key);
+    if (list) list.push(card);
+    else cardsBySession.set(key,[card]);
+  }
   const tasks=feed.todos.filter((todo:Record<string,Object>): boolean =>
     Wire.text(todo,'origin')===feed.conversationId && Wire.text(todo,'manager',feed.owner)===feed.owner);
   tasks.sort((a:Record<string,Object>,b:Record<string,Object>): number =>
     (Date.parse(Wire.text(b,'created_at')) || 0) - (Date.parse(Wire.text(a,'created_at')) || 0));
+  let sessionIndex:Map<string,ResourceRow>|undefined=undefined;
   for (const todo of tasks) {
     const todoId=Wire.text(todo,'id');
     if (!todoId) continue;
@@ -64,11 +76,22 @@ export function taskQuestionRows(feed: AssistantFeedModel, model: ClientModel, r
     for (const agent of Wire.rows(todo,'agents')) {
       if (Wire.text(agent,'released_at') || Wire.text(agent,'dismissed_at')) continue;
       const machine=Wire.text(agent,'machine_id'), session=Wire.text(agent,'session_id');
-      const row=model.sessions.find((candidate:ResourceRow): boolean => candidate.manager===feed.owner &&
-        (!candidate.group || candidate.group===model.profile.id) && candidate.machine===machine && (candidate.session || candidate.id)===session);
-      if (!row) continue;
-      for (const card of requests.forSession(model,row)) {
-        if (seen.has(card.key) || card.owner!==model) continue;
+      const agentKey=machine+'\0'+session;
+      const matchingCards=cardsBySession.get(agentKey);
+      if (!matchingCards || !matchingCards.length) continue;
+      if (!sessionIndex) {
+        sessionIndex=new Map<string,ResourceRow>();
+        for (const candidate of model.sessions) {
+          if (candidate.manager===feed.owner && (!candidate.group || candidate.group===model.profile.id)) {
+            const candidateKey=candidate.machine+'\0'+(candidate.session || candidate.id);
+            if (!sessionIndex.has(candidateKey)) sessionIndex.set(candidateKey,candidate);
+          }
+        }
+      }
+      const row=sessionIndex.get(agentKey);
+      if (!row || model.directoryOwnerFor(row)!==model) continue;
+      for (const card of matchingCards) {
+        if (seen.has(card.key)) continue;
         seen.add(card.key);
         questions.push(new TaskQuestionRow(todoId,Wire.text(todo,'title'),row,card,card.since));
       }
@@ -447,26 +470,39 @@ export function receiptSummaryContent(projection: AssistantReceiptProjection, en
     SymbolGlyph(projection.outcome === 'done' ? Symbols.check : Symbols.document).fontSize(Tokens.symbolFont)
       .fontColor([receiptTone(projection)])
     Column({ space: Tokens.fine }) {
-      Row({ space: Tokens.gap }) {
-        Text(projection.title || tr('assistant_feed_receipt'))
-          .fontSize(Tokens.typeSize('cardTitle', environment.isCompactSlab))
-          .minFontScale(Tokens.typeMinScale('cardTitle'))
-          .maxFontScale(Tokens.typeMaxScale('cardTitle'))
-          .fontWeight(FontWeight.Medium).fontColor(Colors.ink).layoutWeight(1)
-        Text(tr('assistant_detail_receipt_' + projection.outcome))
-          .fontSize(Tokens.typeSize('secondary', environment.isCompactSlab))
-          .minFontScale(Tokens.typeMinScale('secondary'))
-          .maxFontScale(Tokens.typeMaxScale('secondary'))
-          .fontColor(receiptTone(projection))
-      }.width('100%')
-      if (projection.summary) Text(projection.summary)
+      Text(plainPreview(projection.title) || tr('assistant_feed_receipt'))
+        .fontSize(Tokens.typeSize('cardTitle', environment.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('cardTitle'))
+        .maxFontScale(Tokens.typeMaxScale('cardTitle'))
+        .fontWeight(FontWeight.Medium).fontColor(Colors.ink).width('100%')
+        .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+      Text(tr('assistant_detail_receipt_' + projection.outcome))
+        .fontSize(Tokens.typeSize('secondary', environment.isCompactSlab))
+        .minFontScale(Tokens.typeMinScale('secondary'))
+        .maxFontScale(Tokens.typeMaxScale('secondary'))
+        .fontColor(receiptTone(projection))
+        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      if (projection.summary) Text(plainPreview(projection.summary))
         .fontSize(Tokens.typeSize('bodyUi', environment.isCompactSlab))
         .minFontScale(Tokens.typeMinScale('bodyUi'))
         .maxFontScale(Tokens.typeMaxScale('bodyUi'))
         .fontColor(Colors.secondary).width('100%').maxLines(3)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
     }.layoutWeight(1).alignItems(HorizontalAlign.Start)
     SymbolGlyph(Symbols.expand).fontSize(Tokens.cappedFontVp('secondary', environment.fontScale, environment.isCompactSlab)).fontColor([Colors.secondary])
   }.width('100%')
+}
+
+function reviewVerdictText(rawVerdict: string): string {
+  const verdict = (rawVerdict || '').trim().toLowerCase();
+  if (['accepted', 'rejected', 'pass', 'fail', 'unknown'].includes(verdict)) {
+    return tr('assistant_feed_review_' + verdict);
+  }
+  if (verdict === 'parked') return tr('todo_wait_kind_parked');
+  if (verdict === 'rework') return tr('todo_wait_blocker_changes_requested');
+  if (verdict === 'needs_user') return tr('phone_todo_review_needs_user');
+  if (verdict === 'cancelled') return tr('phone_todo_row_cancelled');
+  return tr('assistant_feed_review_unknown');
 }
 
 @Builder
@@ -765,7 +801,7 @@ export struct AssistantActivityCards {
         .minFontScale(Tokens.typeMinScale('cardTitle'))
         .maxFontScale(Tokens.typeMaxScale('cardTitle'))
         .fontWeight(FontWeight.Medium)
-      Text(tr('assistant_feed_review_' + Wire.text(this.body, 'verdict', 'unknown')))
+      Text(reviewVerdictText(Wire.text(this.body, 'verdict', 'unknown')))
         .fontSize(Tokens.typeSize('secondary', this.environment.isCompactSlab))
         .minFontScale(Tokens.typeMinScale('secondary'))
         .maxFontScale(Tokens.typeMaxScale('secondary'))

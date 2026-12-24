@@ -1,13 +1,10 @@
 package node
 
 import (
-	"os"
-	"path/filepath"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdaemon"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -47,38 +44,6 @@ func (r *codexRegistry) attemptEnded(spec proto.CodexServer, reached bool) {
 	r.retryBook.End(spec.ID, spec, reached)
 }
 
-// codexEndpointPrint is how a Unix control endpoint's socket looks now: its directory and the path, and for an alias
-// (codexSocketPath) the link's target and the target's directory, each as missing or its inode, mode and mtime. ""
-// for any other endpoint.
-func codexEndpointPrint(endpoint string) string {
-	path, ok := strings.CutPrefix(endpoint, "unix://")
-	if !ok || path == "" {
-		return ""
-	}
-	var b strings.Builder
-	look := func(p string) {
-		st, err := os.Lstat(p)
-		if err != nil {
-			b.WriteString("-|")
-			return
-		}
-		b.WriteString(strconv.FormatUint(fileInode(st), 10))
-		b.WriteByte('/')
-		b.WriteString(strconv.FormatUint(uint64(st.Mode()), 8))
-		b.WriteByte('/')
-		b.WriteString(strconv.FormatInt(st.ModTime().UnixNano(), 10))
-		b.WriteByte('|')
-	}
-	look(filepath.Dir(path))
-	look(path)
-	if target, err := os.Readlink(path); err == nil {
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(path), target)
-		}
-		b.WriteString(target)
-		b.WriteByte('|')
-		look(filepath.Dir(target))
-		look(target)
-	}
-	return b.String()
-}
+// codexEndpointPrint is how a Unix control endpoint's socket looks now; the
+// fingerprint itself lives in codexdaemon (codexEndpointPrint core).
+func codexEndpointPrint(endpoint string) string { return codexdaemon.EndpointPrint(endpoint) }

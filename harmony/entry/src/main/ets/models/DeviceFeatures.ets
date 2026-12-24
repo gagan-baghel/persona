@@ -1995,8 +1995,9 @@ export class DeviceFeatures {
         const relay = this.ensureDeviceRelay();
         const managerId = (model.profile.manager || model.rosterDefaultId || '').trim();
         const credentialId = this.relayCredentialByScope.get(scope) || '';
-        relay.attach(transport, { accountKey: scope, managerId: managerId, deviceId: id,
-          credentialId: credentialId || undefined }, modelName || deviceInfo.brand || 'HarmonyOS phone');
+        relay.attach({ send: (text: string): boolean => transport.send(text) },
+          { accountKey: scope, managerId: managerId, deviceId: id,
+            credentialId: credentialId || undefined }, modelName || deviceInfo.brand || 'HarmonyOS phone');
         // Separate named-channel registration; this never mutates register_phone.tools.
         relay.registerHealthChannel();
         if (!credentialId) this.refreshRelayCredential(owner, id, modelName || deviceInfo.brand || 'HarmonyOS phone');
@@ -2033,8 +2034,9 @@ export class DeviceFeatures {
         const managerId = (model.profile.manager || model.rosterDefaultId || '').trim();
         const relay = this.deviceRelay;
         if (!relay) return;
-        relay.attach(owner.transport, { accountKey: scope, managerId: managerId, deviceId: deviceId,
-          credentialId: credentialId }, deviceName);
+        relay.attach({ send: (text: string): boolean => owner.transport.send(text) },
+          { accountKey: scope, managerId: managerId, deviceId: deviceId,
+            credentialId: credentialId }, deviceName);
         relay.registerHealthChannel();
       } catch (_) {
         // The next sync retries. Relay calls with a credential id fail closed until discovered.

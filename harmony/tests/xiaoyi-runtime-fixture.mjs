@@ -9,6 +9,7 @@ import * as meetings from '../entry/src/main/ets/core/MeetingsBooking.ts';
 import * as watches from '../entry/src/main/ets/core/AssistantWatches.ts';
 import { evaluateInteractiveApprovalSafety } from '../entry/src/main/ets/core/XiaoYiInteractiveCardState.ts';
 import { scopeKey } from '../entry/src/main/ets/core/Domain.ts';
+import { candidateTlsPin } from '../entry/src/main/ets/core/MeshPairing.ts';
 
 const main = new URL('../entry/src/main/', import.meta.url);
 const read = path => readFileSync(new URL(path, main), 'utf8');
@@ -51,7 +52,7 @@ class HubTransport {
 }
 const service = ark('xiaoyi/HeadlessHubService', 'HeadlessHubService, HeadlessHubFailure', {
   ...replay, ...actions, ...catalog, ...meetings, ...watches, ...routes, ...compat, Wire, HubProfile,
-  intakeAmount, intakeRoute, screenLock, HttpFailure, HubTransport, EndpointConfig: class {}, scopeKey, approvalImpact, evaluateInteractiveApprovalSafety,
+  candidateTlsPin, intakeAmount, intakeRoute, screenLock, HttpFailure, HubTransport, EndpointConfig: class {}, scopeKey, approvalImpact, evaluateInteractiveApprovalSafety,
   util: { generateRandomUUID: () => 'op-1' }, LocalStore: class {}, CredentialVault: class {},
   loadAgentSetups: JSON.parse, setTimeout: (fn) => setTimeout(fn, 0)
 });

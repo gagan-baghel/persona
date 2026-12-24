@@ -125,7 +125,7 @@ const sdk = new Map([
   ['route-dependencies', `export const common={}, KeyCode={}, UIContext={}, util={}, photoAccessHelper={}, detectBarcode={},
     scanBarcode={}, scanCore={}, BusinessError=Error, ClientModel={}, ResourceRow={}, Wire={}, ProjectCatalog={},
     ProjectWorktree={}, NavigationContext={}, AgentReconnectRetryCoordinator={}, AgentStartBlocker={}, resolveDefaultAgentFolder={},
-    Pairing={}, PairingTarget={}, PairingSsh={}, phonePasswordLogin={}, isPairingAddress={}, deviceFeatures={}, urgentCallCenter={},
+    Pairing={}, PairingTarget={}, PairingSsh={}, classifyUnrecognizedPairQr=()=>'phone_pair_qr_unrecognized', phonePairScanner={scanWithSystemUI:async()=>''}, phonePasswordLogin={}, isPairingAddress={}, deviceFeatures={}, urgentCallCenter={},
     nativeVoipCall={}, toastCenter={}, Haptics={}, tr={}, trError={}, formatSharedDraftText={}, formatSharedMediaUrisSummary={};`],
   ['@kit.FormKit', 'export const formBindingData = {}, formProvider = {};'],
   ['../formability/PersonaFormAbility', `export const WIDGET_PREFS_NAME='widget', WIDGET_SNAPSHOT_KEY='snapshot',

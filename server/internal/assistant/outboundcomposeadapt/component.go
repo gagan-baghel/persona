@@ -382,7 +382,7 @@ func (c *Component) classifyMessageSendAudience(
 			return outboundreceipt.AudienceSelf
 		}
 	}
-	if strings.EqualFold(strings.TrimSpace(target), "self") || isSelfChatLabel(chatTitle) {
+	if outboundvoice.IsSelfChatIdentifier(target) || outboundvoice.IsSelfChatLabel(chatTitle) {
 		return outboundreceipt.AudienceSelf
 	}
 	isGroup := false
@@ -408,6 +408,11 @@ func (c *Component) classifyMessageSendAudience(
 					if chat.Kind == "bot" {
 						return outboundreceipt.AudienceBot
 					}
+					if outboundvoice.IsSelfChatLabel(chat.Name) ||
+						outboundvoice.IsSelfChatIdentifier(chat.SourceID) ||
+						outboundvoice.IsSelfChatIdentifier(chat.ID) {
+						return outboundreceipt.AudienceSelf
+					}
 					if chat.Kind == "dm" && len(chat.People) > 0 {
 						allSelf := true
 						for _, pid := range chat.People {
@@ -429,11 +434,11 @@ func (c *Component) classifyMessageSendAudience(
 }
 
 func isSelfChatOption(opt assistantwire.InboxOutboundOption) bool {
-	if strings.EqualFold(strings.TrimSpace(opt.ResolvedTarget), "self") ||
-		strings.EqualFold(strings.TrimSpace(opt.DispatchTarget), "self") {
+	if outboundvoice.IsSelfChatIdentifier(opt.ResolvedTarget) ||
+		outboundvoice.IsSelfChatIdentifier(opt.DispatchTarget) {
 		return true
 	}
-	if isSelfChatLabel(opt.ResolvedName) || isSelfChatLabel(opt.Detail) {
+	if outboundvoice.IsSelfChatLabel(opt.ResolvedName) || outboundvoice.IsSelfChatLabel(opt.Detail) {
 		return true
 	}
 	if opt.ChatScope == connectorwire.OutboundChatScopeOwnerDM {
@@ -452,19 +457,6 @@ func (c *Component) isSelfChatTarget(
 ) bool {
 	aud := c.classifyMessageSendAudience(channel, target, chatTitle, ownerName, prepOptions, defaultSender)
 	return aud == outboundreceipt.AudienceSelf || aud == outboundreceipt.AudienceBot
-}
-
-func isSelfChatLabel(raw string) bool {
-	low := strings.ToLower(strings.TrimSpace(raw))
-	if low == "" {
-		return false
-	}
-	switch low {
-	case "self", "myself", "self chat", "self-chat", "note to self", "saved messages", "file helper",
-		"文件传输助手", "发给自己", "自己", "我（自己）", "我(自己)": // i18n-ignore: matches real Lark/WeChat self-chat display titles
-		return true
-	}
-	return false
 }
 
 func extractMeLabelName(label string) string {

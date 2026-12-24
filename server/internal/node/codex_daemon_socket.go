@@ -3,7 +3,6 @@ package node
 import (
 	"context"
 	"errors"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"time"
@@ -28,11 +27,7 @@ func (n *Node) restartCodexDaemon(ctx context.Context, home string) error {
 	if cli == "" {
 		return exec.ErrNotFound
 	}
-	cmd := exec.CommandContext(ctx, cli, "app-server", "daemon", "restart")
-	cmd.Dir = dir
-	cmd.Env = codexdaemon.RestartEnv(os.Environ(), home)
-	cmd.WaitDelay = time.Second
-	return cmd.Run()
+	return codexdaemon.RestartDaemon(ctx, cli, dir, home)
 }
 
 // Keep the original refusal on any uncertainty. Reserve even failed attempts so discovery cannot loop.

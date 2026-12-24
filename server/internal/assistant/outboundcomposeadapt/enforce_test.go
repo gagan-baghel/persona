@@ -543,3 +543,65 @@ func TestFrozenPublishResultEffectiveAnnotationsOnRejectedComposition(t *testing
 		t.Fatalf("direct baseline must carry no hints: missing=%v dialect=%v", missing, dialect)
 	}
 }
+
+func TestIsSelfChatTargetCanonicalLocalizedParity(t *testing.T) {
+	now := time.Date(2026, 6, 15, 10, 0, 0, 0, time.UTC)
+	st, err := kb.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.PutPerson(&kb.Person{ID: "p_other", Source: "lark", SourceID: "u_other", Name: "Peer", Status: "active"})
+	_ = st.PutChat(&kb.Chat{
+		ID:       kb.ChatID("lark", "oc_zh_helper_grp"),
+		Source:   "lark",
+		SourceID: "oc_zh_helper_grp",
+		Kind:     "group",
+		Name:     "文件传输助手",
+		People:   []string{"p_other"},
+		Created:  now,
+	})
+	_ = st.PutChat(&kb.Chat{
+		ID:       kb.ChatID("wechat", "filehelper"),
+		Source:   "wechat",
+		SourceID: "filehelper",
+		Kind:     "group",
+		Name:     "Scratch",
+		Created:  now,
+	})
+
+	host := newStubHost(t)
+	host.kbEng = &kb.Engine{Store: st}
+	comp := New(host)
+	userProto := []proto.SenderOption{{Key: "lark:user", Identity: "user"}}
+
+	// Every canonical localized self-chat alias (plus fullwidth/separator variants) MUST classify
+	// as self-chat via chatTitle, target, and prepOptions.
+	aliases := append(outboundvoice.CanonicalSelfChatLabels(), "我（自己）", "Self-Chat", "File_Helper")
+	for _, alias := range aliases {
+		if !comp.isSelfChatTarget("lark", "oc_any", alias, "Owner", nil, "") {
+			t.Fatalf("isSelfChatTarget missed chatTitle alias %q", alias)
+		}
+		if ok, _ := comp.MessageSendComposeEligible("user", userProto, nil, "", false, "lark", "oc_any", alias, "Owner"); ok {
+			t.Fatalf("MessageSendComposeEligible failed to exclude chatTitle alias %q", alias)
+		}
+		opt := []assistantwire.InboxOutboundOption{{
+			Key: "lark:user", Connector: "lark", Identity: connectorwire.OutboundIdentityUser,
+			ChatScope: connectorwire.OutboundChatScopeOwnerDM, Label: "Me (Owner)", ResolvedName: alias,
+		}}
+		if ok, _ := MessageSendShadowEligible("user", userProto, opt, "lark:user", false); ok {
+			t.Fatalf("MessageSendShadowEligible failed to exclude option alias %q", alias)
+		}
+	}
+
+	// Group-shaped KB self-chat with a non-self participant and bare filehelper KB chat MUST classify as self-chat
+	// even when caller passes an empty chatTitle.
+	if !comp.isSelfChatTarget("lark", "oc_zh_helper_grp", "", "Owner", nil, "") {
+		t.Fatal("isSelfChatTarget missed KB group-shaped 文件传输助手")
+	}
+	if !comp.isSelfChatTarget("wechat", "filehelper", "", "Owner", nil, "") {
+		t.Fatal("isSelfChatTarget missed wechat filehelper target")
+	}
+	if !comp.isSelfChatTarget("wechat", "wechat-filehelper", "", "Owner", nil, "") {
+		t.Fatal("isSelfChatTarget missed prefixed wechat-filehelper target")
+	}
+}

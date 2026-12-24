@@ -2066,6 +2066,7 @@ private fun AssistantOverlaysAndDialogs(ctx: AssistantPageContext, headerActions
                     ctx.say(notice)
                 },
                 onNotesSaved = { notice -> ctx.say(notice) },
+                onProjectNotice = { notice -> ctx.say(notice) },
             )
         }
     }

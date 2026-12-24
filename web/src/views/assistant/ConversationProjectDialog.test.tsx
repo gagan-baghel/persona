@@ -46,7 +46,7 @@ vi.mock("../../lib/api", async (original) => {
   };
 });
 
-import { ConversationProjectDialog } from "./ConversationProjectDialog";
+import { clearConversationNotesDrafts, ConversationProjectDialog } from "./ConversationProjectDialog";
 import { t } from "../../i18n";
 
 const projects = [
@@ -66,6 +66,8 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   document.body.innerHTML = "";
+  clearConversationNotesDrafts();
+  hub.view = { conversation_id: "conv1", project: "", suggestions: [{ project: "release", name: "Release train" }] };
   hub.puts = [];
   hub.notesGetStatus = 200;
   hub.notesGet = { notes: "", notes_at: null };
@@ -130,5 +132,59 @@ describe("ConversationProjectDialog", () => {
     expect(hub.notesPuts).toEqual([{ notes: "  Check rollback plan  ", notes_at: "2026-12-25T00:30:00Z" }]);
     expect(textarea.value).toBe("Check rollback plan");
     expect(document.querySelector("[data-conversation-notes-conflict]")).toBeNull();
+  });
+
+  it("keeps the dialog open when saving or removing a project with unsaved notes and preserves drafts across reopen", async () => {
+    const closed = vi.fn();
+    hub.notesGet = { notes: "Initial rule", notes_at: "2026-12-25T00:00:00Z" };
+    act(() => root.render(<ConversationProjectDialog open conversationId="conv1" onClose={closed} projects={projects} />));
+    await flush();
+
+    // Verify design-system Tailwind height tokens (no arbitrary [...px] classes).
+    const listEl = document.querySelector<HTMLUListElement>("[data-conversation-project-choices]")!;
+    const textarea = document.querySelector<HTMLTextAreaElement>("[data-conversation-notes-input]")!;
+    expect(listEl.className).toContain("max-h-44");
+    expect(listEl.className).not.toMatch(/(?:min|max)-h-\[\d+px\]/);
+    expect(textarea.className).toContain("min-h-20");
+    expect(textarea.className).not.toMatch(/(?:min|max)-h-\[\d+px\]/);
+
+    // Edit standing notes without saving, then bind a project: dialog must stay open and preserve the draft.
+    await act(async () => setTextarea(textarea, "Initial rule + unsaved edit"));
+    await act(async () => { choices()[0].click(); });
+    await flush();
+    expect(hub.puts).toEqual([{ project: "release" }]);
+    expect(closed).not.toHaveBeenCalled();
+    expect(choices()[0].getAttribute("aria-pressed")).toBe("true");
+    expect(textarea.value).toBe("Initial rule + unsaved edit");
+
+    // Removing the bound project with unsaved notes also keeps the dialog open and preserves the draft.
+    const remove = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === t("assistant-conversation-project.remove"));
+    expect(remove).toBeTruthy();
+    await act(async () => { remove!.click(); });
+    await flush();
+    expect(hub.puts).toEqual([{ project: "release" }, { project: "" }]);
+    expect(closed).not.toHaveBeenCalled();
+    expect(textarea.value).toBe("Initial rule + unsaved edit");
+
+    // Close and reopen: unsaved draft is restored for the same conversation until saved.
+    act(() => root.render(<ConversationProjectDialog open={false} conversationId="conv1" onClose={closed} projects={projects} />));
+    await flush();
+    act(() => root.render(<ConversationProjectDialog open conversationId="conv1" onClose={closed} projects={projects} />));
+    await flush();
+    const reopenedTextarea = document.querySelector<HTMLTextAreaElement>("[data-conversation-notes-input]")!;
+    expect(reopenedTextarea.value).toBe("Initial rule + unsaved edit");
+
+    // Saving notes clears the cached draft so subsequent reopens show the persisted server value.
+    const saveBtn = document.querySelector<HTMLButtonElement>("[data-conversation-notes-save]")!;
+    await act(async () => { saveBtn.click(); });
+    await flush();
+    expect(hub.notesPuts).toEqual([{ notes: "Initial rule + unsaved edit", notes_at: "2026-12-25T00:00:00Z" }]);
+
+    hub.notesGet = { notes: "Updated on server", notes_at: "2026-12-25T02:00:00Z" };
+    act(() => root.render(<ConversationProjectDialog open={false} conversationId="conv1" onClose={closed} projects={projects} />));
+    await flush();
+    act(() => root.render(<ConversationProjectDialog open conversationId="conv1" onClose={closed} projects={projects} />));
+    await flush();
+    expect(document.querySelector<HTMLTextAreaElement>("[data-conversation-notes-input]")!.value).toBe("Updated on server");
   });
 });

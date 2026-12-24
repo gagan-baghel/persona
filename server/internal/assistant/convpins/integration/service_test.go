@@ -529,9 +529,7 @@ func TestDirectionLimit100AndLocalizedHTTPResponses(t *testing.T) {
 	seed(t, store, assistant.Settings{Leaders: leaders})
 	service, host := manager(store)
 	// Confirm 100 leaders are active (above the old 20-leader cap) and the 101st fails with localized 409.
-	if got := profile(t, store).Leaders; len(got) != limit {
-		t.Fatalf("seeded leaders = %d, want %d", len(got), limit)
-	}
+	wantStoredDirectionIDs(t, store, leaders...)
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
 		req := httptest.NewRequest("POST", direction+"/make", nil)
 		req.Header.Set(w.RoleHeader, "full")

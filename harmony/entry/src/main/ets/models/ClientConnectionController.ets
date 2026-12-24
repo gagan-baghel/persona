@@ -373,7 +373,7 @@ export class ClientConnectionController {
   private routeCandidates(profile: HubProfile): MeshRouteCandidate[] {
     const via = profile.hubId ? profile.viaAddresses || [] : [];
     const alternate = profile.hubId && (profile.pin || via.length > 0) ? profile.addresses : [];
-    return buildMeshRouteCandidates(profile.baseUrl, alternate, via, profile.pin, profile.manualAddressOrder);
+    return buildMeshRouteCandidates(profile.baseUrl, alternate, via, profile.pin, profile.manualAddressOrder, profile.tlsPort || 0, profile.viaPins);
   }
   private canRecheckRoutes(): boolean {
     return this.foreground && this.model.networkOnline && !this.model.demo && !this.host.retired() && this.model.connected &&
@@ -670,7 +670,7 @@ export class ClientConnectionController {
       const profile = new HubProfile(Wire.text(item, 'id'), Wire.text(item, 'name'), Wire.text(item, 'baseUrl'));
       const label = Wire.text(item, 'label');
       if (label) this.host.workspaceNames().set(profile.id, label);
-      profile.addresses = Wire.strings(item, 'addresses'); profile.manualAddressOrder = Wire.bool(item, 'manualAddressOrder'); profile.viaAddresses = Wire.strings(item, 'viaAddresses'); profile.hubId = Wire.text(item, 'hubId'); profile.pin = Wire.text(item, 'pin'); profile.manager = Wire.text(item, 'manager');
+      profile.addresses = Wire.strings(item, 'addresses'); profile.manualAddressOrder = Wire.bool(item, 'manualAddressOrder'); profile.viaAddresses = Wire.strings(item, 'viaAddresses'); profile.viaPins = Wire.stringMap(item, 'viaPins'); profile.hubId = Wire.text(item, 'hubId'); profile.pin = Wire.text(item, 'pin'); profile.tlsPort = Wire.number(item, 'tlsPort', 0); profile.manager = Wire.text(item, 'manager');
       return profile;
     });
     this.model.ready = true;
@@ -803,9 +803,10 @@ export class ClientConnectionController {
   }
   async saveProfiles(): Promise<void> {
     if (this.model.isDetached()) return;
+    const emptyPins: Record<string, string> = {};
     const profiles = this.model.profiles.map((p: HubProfile): Record<string, Object> => Wire.payload(
-      ['id', 'name', 'baseUrl', 'addresses', 'viaAddresses', 'hubId', 'pin', 'manager', 'label', 'manualAddressOrder'],
-      [p.id, p.name, p.baseUrl, p.addresses, p.viaAddresses || [], p.hubId, p.pin, p.manager, this.host.workspaceNames().get(p.id) || '', p.manualAddressOrder]));
+      ['id', 'name', 'baseUrl', 'addresses', 'viaAddresses', 'viaPins', 'hubId', 'pin', 'tlsPort', 'manager', 'label', 'manualAddressOrder'],
+      [p.id, p.name, p.baseUrl, p.addresses, p.viaAddresses || [], p.viaPins || emptyPins, p.hubId, p.pin, p.tlsPort || 0, p.manager, this.host.workspaceNames().get(p.id) || '', p.manualAddressOrder]));
     await this.host.local().put('profiles', JSON.stringify({ profiles: profiles, active: this.model.profile.id }));
   }
   async useEndpoint(config: EndpointConfig, name: string, admit?: () => boolean, route?: PairingSshRoute): Promise<void> {
@@ -854,7 +855,11 @@ export class ClientConnectionController {
     }
     this.model.retireHubConnections(config.hubId);
     const profile = new HubProfile(config.hubId, name, config.baseUrl);
-    profile.addresses = config.alternateUrls?.slice() || []; profile.viaAddresses = config.viaUrls?.slice() || []; profile.hubId = config.hubId; profile.pin = config.pin; profile.manager = config.managerId;
+    profile.addresses = config.alternateUrls?.slice() || []; profile.viaAddresses = config.viaUrls?.slice() || [];
+    const savedViaPins: Record<string, string> = {};
+    if (config.viaPins) { for (const k of Object.keys(config.viaPins)) savedViaPins[k] = config.viaPins[k]; }
+    profile.viaPins = savedViaPins;
+    profile.hubId = config.hubId; profile.pin = config.pin; profile.tlsPort = config.tlsPort || 0; profile.manager = config.managerId;
     this.model.profiles = this.model.profiles.filter((item: HubProfile): boolean => item.id !== profile.id).concat([profile]);
     if (settleRoute) await settleRoute(true);
     await this.model.selectProfile(profile);
@@ -1057,7 +1062,7 @@ export class ClientConnectionController {
     let proxy: SshProxyLease | undefined;
     const networkRevision = this.networkRouteRevision, transport = this.routeTransport();
     let activeAddress = profile.baseUrl;
-    let activePin = candidateTlsPin(profile.pin, false, profile.baseUrl);
+    let activePin = candidateTlsPin(profile.pin, false, profile.baseUrl, profile.tlsPort || 0);
     let activeIsVia = false;
     let automaticRoute = false;
     // The SSH watcher is registered before the roster probe creates the socket.
@@ -1158,9 +1163,7 @@ export class ClientConnectionController {
       defaultOwner = Wire.text(roster, 'default'); this.model.rosterDefaultId = defaultOwner;
       const managerId = resolveManagerScope(profile.manager, defaultOwner, Wire.rows(roster, 'managers').map((item: Record<string, Object>): string => Wire.text(item, 'id')));
       if (managerId !== profile.manager) {
-        const canonical = new HubProfile(profile.id, profile.name, profile.baseUrl);
-        canonical.manualAddressOrder = profile.manualAddressOrder;
-        canonical.addresses = profile.addresses.slice(); canonical.viaAddresses = (profile.viaAddresses || []).slice(); canonical.hubId = profile.hubId; canonical.pin = profile.pin; canonical.manager = managerId;
+        const canonical = profile.clone(managerId);
         this.model.profiles = this.model.profiles.map((item: HubProfile): HubProfile => item.id === canonical.id ? canonical : item);
         await this.model.selectProfile(canonical); return;
       }
@@ -1393,10 +1396,49 @@ export class ClientConnectionController {
   }
   async selectManager(id: string): Promise<void> {
     if (this.model.demo && id === this.model.profile.manager) return;
-    const profile = new HubProfile(this.model.profile.id, this.model.profile.name, this.model.profile.baseUrl);
-    profile.addresses = this.model.profile.addresses.slice(); profile.manualAddressOrder = this.model.profile.manualAddressOrder; profile.viaAddresses = (this.model.profile.viaAddresses || []).slice(); profile.hubId = this.model.profile.hubId; profile.pin = this.model.profile.pin; profile.manager = id;
+    const profile = this.model.profile.clone(id);
     this.model.profiles = this.model.profiles.map((item: HubProfile): HubProfile => item.id === profile.id ? profile : item);
     await this.model.selectProfile(profile);
+  }
+  resetDisconnectedState(forDemo: boolean = false): void {
+    this.host.clearPendingSeen();
+    if (forDemo) { AssistantViewModel.forgetProfile('demo'); conversationTopicsStore.forgetHub('demo'); }
+    this.model.profile = new HubProfile(); this.model.connected = false; this.model.selected = new ResourceRow();
+    this.model.hubCompat = 'ok'; this.model.hubCompatNoticeDismissed = false; this.model.hubCompatDetail = '';
+    this.model.publicPlacementRead = undefined;
+    this.host.resetCollaborationRoles(); this.sessions.resetArchives();
+    this.host.sendAttempts().clear(); this.host.feedbackChanged();
+    this.model.sessionsReady = false; this.model.sessions = []; this.model.conversations = [];
+    this.model.machines = []; this.model.managers = []; this.model.todos = []; this.model.knowledge = []; this.model.inbox = [];
+    this.host.clearPendingDecisions(); this.host.clearDelegatedState();
+    this.model.messages = []; this.model.draft = ''; this.model.sourceContext = ''; this.model.draftRevision = ''; this.model.draftLoading = false;
+    this.host.clearLocalMessages();
+    this.model.offlineQueueItems = []; this.model.offlineQueueOptIn = false; this.model.offlineQueueBusy = false;
+    this.model.detail = ''; this.model.reply = ''; this.model.mainId = ''; this.model.mainMachineId = '';
+    this.sessions.resetNavigation('unknown', false);
+    this.model.todayTokens = 0; this.sessions.invalidateTodayTokens();
+    this.host.resetWidgetMeetings();
+    this.model.questionReadsBook.reset(); this.model.questionReadsRevision++;
+    this.model.countsViews = {}; this.model.countsRevision++; this.model.pushGradingEnabled = undefined;
+    this.model.unresolvedWrites = []; this.model.operationState = ''; this.model.resourceRows = [];
+    this.model.notificationTarget = ''; this.model.pendingXiaoYiRoute = ''; this.model.pendingContinuation = '';
+    this.model.continuationInspectorOpen = false; this.model.continuationWorkbenchTab = 0;
+    this.pendingContinuationDraft = undefined;
+    this.model.features = []; this.model.rememberedHubModules = null;
+    this.sessions.resetDisplayState(false);
+    this.sessions.resetLaunchDisplay();
+    if (!this.model.isDetached()) replyTranslationStore.resetAll();
+    this.model.nextSuggestionsValue = null; this.model.nextSuggestionsLoaded = false; this.model.nextSuggestionsSaving = false; this.model.nextSuggestionsError = '';
+    this.host.advanceNextSuggestionsRevision();
+    this.model.todosV2Prefs = defaultClientTodosV2Prefs(); this.model.labsSeen = null; this.model.todosV2Saving = false; this.model.todosV2Error = '';
+    this.model.timelineHighlights = false; this.model.timelineHighlightsSupported = false; this.model.timelineHighlightsSaving = false; this.model.timelineHighlightsConflict = false; this.model.timelineHighlightsError = ''; this.model.timelineHighlightsEventConversation = ''; this.model.timelineHighlightsRevision++;
+    this.model.dictationTranscriptionMode = ''; this.model.dictationTranscriptionExtension = ''; this.model.dictationTranscriptionReady = false;
+    this.model.interjectBackground = false; this.model.interjectBackgroundSupported = false; this.model.interjectBackgroundSaving = false; this.model.interjectBackgroundError = '';
+    this.host.advanceInterjectBackgroundRevision();
+    this.model.intelligentUIV1 = false; this.model.intelligentUIV1Supported = false; this.model.intelligentUIV1Saving = false; this.model.intelligentUIV1Conflict = false; this.model.intelligentUIV1Error = '';
+    this.model.visualAnswersDensity = 'auto'; this.model.visualAnswersDensitySupported = false; this.model.visualAnswersDensitySaving = false; this.model.visualAnswersDensityConflict = false; this.model.visualAnswersDensityError = '';
+    this.model.assistantSettingsRevision++; this.host.advanceAssistantLabsRevision();
+    this.model.error = ''; this.model.namingAgentKeys = []; this.publishedImageLimits = {};
   }
   async forgetProfile(id: string): Promise<void> {
     const parent = this.host.directoryParent();
@@ -1437,82 +1479,10 @@ export class ClientConnectionController {
       this.disconnect();
       this.fence.advance('');
       this.model.ssh.stop();
-      this.host.stopReconnect(); this.host.cancelDraftTimer(); this.host.clearPendingSeen(); this.host.closeTranscript(); this.model.releaseTerminal();
+      this.host.stopReconnect(); this.host.cancelDraftTimer(); this.host.closeTranscript(); this.model.releaseTerminal();
       this.repository?.close(); this.repository = undefined; this.host.advanceConnection();
       this.closePendingRoute();
-      this.model.profile = new HubProfile(); this.model.connected = false; this.model.selected = new ResourceRow();
-      this.model.publicPlacementRead = undefined;
-      this.host.resetCollaborationRoles();
-      this.sessions.resetArchives();
-      this.host.sendAttempts().clear(); this.host.feedbackChanged();
-      this.model.sessionsReady = false; this.model.sessions = []; this.model.conversations = []; this.model.machines = []; this.model.managers = []; this.model.todos = []; this.model.knowledge = []; this.model.inbox = [];
-      this.host.clearPendingDecisions();
-      this.host.clearDelegatedState();
-      this.model.messages = [];
-      this.model.draft = '';
-      this.model.sourceContext = '';
-      this.model.draftRevision = '';
-      this.host.clearLocalMessages();
-      this.model.offlineQueueItems = [];
-      this.model.offlineQueueOptIn = false;
-      this.model.offlineQueueBusy = false;
-      this.model.detail = '';
-      this.model.reply = '';
-      this.model.mainId = '';
-      this.model.mainMachineId = '';
-      this.sessions.resetNavigation('unknown', false);
-      this.model.todayTokens = 0;
-      this.sessions.invalidateTodayTokens();
-      this.host.resetWidgetMeetings();
-      this.model.questionReadsBook.reset();
-      this.model.questionReadsRevision++;
-      this.model.unresolvedWrites = [];
-      this.model.operationState = '';
-      this.model.notificationTarget = '';
-      this.model.pendingXiaoYiRoute = '';
-      this.model.pendingContinuation = '';
-      this.model.continuationInspectorOpen = false;
-      this.model.continuationWorkbenchTab = 0;
-      this.pendingContinuationDraft = undefined;
-      this.model.draftLoading = false;
-      this.model.features = [];
-      this.model.rememberedHubModules = null;
-      this.sessions.resetDisplayState(false);
-      this.model.nextSuggestionsValue = null;
-      this.model.nextSuggestionsLoaded = false;
-      this.model.nextSuggestionsSaving = false;
-      this.model.nextSuggestionsError = '';
-      this.host.advanceNextSuggestionsRevision();
-      this.model.todosV2Prefs = defaultClientTodosV2Prefs();
-      this.model.labsSeen = null;
-      this.model.todosV2Saving = false;
-      this.model.todosV2Error = '';
-      this.model.timelineHighlights = false;
-      this.model.timelineHighlightsSupported = false;
-      this.model.timelineHighlightsSaving = false;
-      this.model.timelineHighlightsConflict = false;
-      this.model.timelineHighlightsError = '';
-      this.model.timelineHighlightsEventConversation = '';
-      this.model.timelineHighlightsRevision++;
-      this.model.dictationTranscriptionMode = '';
-      this.model.dictationTranscriptionExtension = '';
-      this.model.dictationTranscriptionReady = false;
-      this.model.interjectBackground = false;
-      this.model.interjectBackgroundSupported = false;
-      this.model.interjectBackgroundSaving = false;
-      this.model.interjectBackgroundError = '';
-      this.host.advanceInterjectBackgroundRevision();
-      this.model.assistantSettingsRevision++;
-      this.host.advanceAssistantLabsRevision();
-      this.model.error = '';
-      this.model.hubCompat = 'ok';
-      this.model.hubCompatNoticeDismissed = false;
-      this.model.hubCompatDetail = '';
-      if (!this.model.isDetached()) replyTranslationStore.resetAll();
-      this.model.namingAgentKeys = [];
-      this.sessions.resetLaunchDisplay();
-      this.publishedImageLimits = {};
-      this.model.pushGradingEnabled = undefined;
+      this.resetDisconnectedState();
     }
     this.host.publishDirectory();
     try { await this.saveCleanup(); } catch (_) { this.model.error = 'cleanup_incomplete'; throw new Error('cleanup_incomplete'); }
@@ -1744,6 +1714,7 @@ export class ClientConnectionController {
           this.host.privatePlacementReads().disconnect();
           this.model.publicPlacementRead = undefined;
         }
+        this.sessions.resetRefreshThrottles();
         this.model.reconcileWrites().then(async (): Promise<void> => {
           if (helloCurrent()) await this.host.hydrateSessionListAfterHello(generation, scope);
         }).then(async (): Promise<void> => { if (helloCurrent()) await this.host.flushNotification(); }).then((): void => { if (helloCurrent()) void this.model.drainAutoSendOfflineQueue(); }).catch((error: Error): void => { if (helloCurrent()) this.failure(error); });
@@ -1812,6 +1783,7 @@ export class ClientConnectionController {
               this.host.refreshLoadedCollaborationRoles();
               this.host.sideViews().forEach((view: ClientModel): void => this.host.refreshLoadedCollaborationRoles(view));
             }).catch((): void => {});
+            this.sessions.markSettingsRefreshDirty();
             this.host.queueRefresh(true);
           }
         }
@@ -1853,6 +1825,7 @@ export class ClientConnectionController {
         }
       } else if (type === 'todo' || type === 'todos' || type === 'task' || type === 'tasks') {
         this.invalidateTaskReads();
+        this.sessions.markTodoRefreshDirty();
         for (const view of this.host.sideViews()) {
           if (!this.host.retired(view) && view.profile.id === this.model.profile.id) {
             this.host.peerConnection(view).invalidateTaskReads();
@@ -1871,6 +1844,10 @@ export class ClientConnectionController {
         if (type === 'inbox') {
           this.host.inboxRead().change++;
           this.repository?.invalidateInFlightGets?.('/api/v1/inbox');
+          this.sessions.markInboxRefreshDirty();
+        }
+        if (type === 'machines' || type === 'managers') {
+          this.sessions.markRosterRefreshDirty();
         }
         this.host.queueRefresh(['session','sessions','sessions_delta','session_delta','machines','managers','inbox'].includes(type));
       }
@@ -1893,8 +1870,7 @@ export class ClientConnectionController {
     this.notificationEpoch++;
     if (!this.foreground) return;
     if (!isDemoTarget && (this.model.profile.id !== id || this.model.profile.manager !== manager || !this.model.connected)) {
-      const profile = new HubProfile(saved.id, saved.name, saved.baseUrl); profile.addresses = saved.addresses.slice(); profile.manualAddressOrder = saved.manualAddressOrder; profile.viaAddresses = (saved.viaAddresses || []).slice(); profile.hubId = saved.hubId; profile.pin = saved.pin; profile.manager = manager;
-      await this.model.selectProfile(profile, this.model.profile.id === id && this.model.profile.manager === manager, true);
+      await this.model.selectProfile(saved.clone(manager), this.model.profile.id === id && this.model.profile.manager === manager, true);
     }
     await this.host.flushNotification();
   }
@@ -2028,13 +2004,9 @@ export class ClientConnectionController {
     targetProfile.addresses = deduped;
     targetProfile.manualAddressOrder = deduped.length > 0;
     if (this.model.profile.id === cleanId) {
-      const next = new HubProfile(this.model.profile.id, this.model.profile.name, this.model.profile.baseUrl);
+      const next = this.model.profile.clone();
       next.addresses = deduped.slice();
       next.manualAddressOrder = targetProfile.manualAddressOrder;
-      next.viaAddresses = (this.model.profile.viaAddresses || []).slice();
-      next.hubId = this.model.profile.hubId;
-      next.pin = this.model.profile.pin;
-      next.manager = this.model.profile.manager;
       this.model.profile = next;
     }
     if (!this.model.demo) {
@@ -2096,9 +2068,9 @@ export class ClientConnectionController {
       const isViaTarget = (this.model.profile.viaAddresses || []).some((viaUrl: string): boolean => canonicalUrlKey(viaUrl) === cleanKey);
       if (typeof Pairing.reachableRoute === 'function') {
         if (isViaTarget) {
-          await Pairing.reachableRoute('', [], [clean], this.model.profile.hubId, '', (): boolean => !this.host.retired(), access, true);
+          await Pairing.reachableRoute('', [], [clean], this.model.profile.hubId, '', (): boolean => !this.host.retired(), access, true, false, 0, this.model.profile.viaPins);
         } else {
-          await Pairing.reachableRoute(clean, [], [], this.model.profile.hubId, this.model.profile.pin, (): boolean => !this.host.retired(), access, true);
+          await Pairing.reachableRoute(clean, [], [], this.model.profile.hubId, this.model.profile.pin, (): boolean => !this.host.retired(), access, true, false, this.model.profile.tlsPort || 0);
         }
       } else {
         await Pairing.reachable(clean, [], this.model.profile.hubId, this.model.profile.pin, (): boolean => !this.host.retired(), access, true);
