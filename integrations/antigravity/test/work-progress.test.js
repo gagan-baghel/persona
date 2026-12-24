@@ -304,3 +304,32 @@ test('work.foreground 8-minute shell probe samples the newest non-daemon shell a
   assert.equal(waitLog.bytes, Buffer.byteLength('fresh-output\n'))
   assert.equal(waitLog.shell_count, 2)
 })
+
+test('a swarm worker whose only recent write is a background task log still counts as progress (#40640)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-swarm-task-log-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const child = '22222222-3333-4444-8555-666666666666'
+  const now = Date.now()
+  const generated = (id, name) => {
+    const path = join(dir, 'brain', id, '.system_generated', name)
+    mkdirSync(path, { recursive: true })
+    return path
+  }
+  writeFileSync(join(generated(SESSION, 'swarm'), 'members.json'), JSON.stringify({
+    members: { worker: { conversation_id: child, role: 'worker' } },
+  }))
+  const old = new Date(now - 30 * 60_000)
+  const transcript = join(generated(child, 'logs'), 'transcript.jsonl')
+  writeFileSync(transcript, '{}\n')
+  utimesSync(transcript, old, old)
+  const taskLog = join(generated(child, 'tasks'), 'task-1.log')
+  writeFileSync(taskLog, 'building...\n')
+
+  const work = createWorkProgress(dir, state => state?.status === 'RUNNING', {}, () => {})
+  const worker = { proc: {}, startedAt: now - 60 * 60_000, loadedSessions: new Map(), isSessionLoaded: id => id === SESSION }
+  const protects = status => work.protectsWorker(worker, SESSION, new Map([[child, { status }]]), { runningAll: [] }, true)
+  assert.equal(protects('RUNNING'), true, 'a growing task log is progress')
+  assert.equal(protects('IDLE'), false, 'a worker that stopped is not')
+  utimesSync(taskLog, old, old)
+  assert.equal(protects('RUNNING'), false, 'an old task log is not')
+})

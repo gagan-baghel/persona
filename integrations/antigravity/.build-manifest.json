@@ -180,9 +180,9 @@
       "outSha256": "ce78aa2924d3f1baab5cd23731dcd82ac12d55a25d111fcb4e3228e3e413c5b9"
     },
     "src/work-progress.ts": {
-      "srcSha256": "6934c0909f1f8c5e9fa6b53021072b9ee76ae3096bc74bc430fd569f17e2e4ee",
+      "srcSha256": "f16cc3240525efd8827b2240cbcbe9c4dc0ecabb86d86d00686b76cfd854019b",
       "out": "lib/work-progress.js",
-      "outSha256": "74c10d51bc6605197097328e852c34321f8c5c1cfeb9daa577de552f2c4048cd"
+      "outSha256": "fd42480b7510a516fe7269767ba26c04af451096b18af4684702c773c31365ce"
     }
   }
 }

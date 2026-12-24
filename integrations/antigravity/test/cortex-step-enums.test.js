@@ -115,7 +115,7 @@ test('stepsToItems handles CORTEX_STEP_STATUS_DONE plan updates, CORTEX_STEP_STA
   assert.equal(existsSync(join(controlDir, '.persona-observed-wakes')), true, 'positive control must write .persona-observed-wakes without system message')
 })
 
-test('work-progress foreground recognizes default_api:swarm_wait and CORTEX_STEP_STATUS_RUNNING/PENDING GENERIC steps', (t) => {
+test('work-progress foreground recognizes default_api:swarm_wait and CORTEX_STEP_STATUS_RUNNING/PENDING/DONE GENERIC steps', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-cortex-swarm-wait-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const swarmDir = join(dir, 'brain', PARENT, '.system_generated', 'swarm')
@@ -138,7 +138,7 @@ test('work-progress foreground recognizes default_api:swarm_wait and CORTEX_STEP
   const states = () => new Map([[CHILD, { status: 'CASCADE_RUN_STATUS_RUNNING' }]])
   const tasks = () => ({ runningAll: [] })
 
-  for (const status of ['CORTEX_STEP_STATUS_RUNNING', 'CORTEX_STEP_STATUS_PENDING']) {
+  for (const status of ['CORTEX_STEP_STATUS_RUNNING', 'CORTEX_STEP_STATUS_PENDING', 'CORTEX_STEP_STATUS_DONE', 'DONE']) {
     const exported = {
       history: 'h1',
       branch: 'b1',
