@@ -1,7 +1,34 @@
 import Foundation
 import AVFoundation
+import CoreAudio
 import Speech
 import Darwin
+
+/// Whether the Mac has a default input device with at least one input channel.
+///
+/// Check this before touching `AVAudioEngine.inputNode`: without an input device the node can still report a
+/// plausible format, and `installTap` then raises an Objective-C exception, which Swift cannot catch.
+private func hasAudioInputDevice() -> Bool {
+    var address = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyDefaultInputDevice,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+    var device = AudioDeviceID(kAudioObjectUnknown)
+    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+    guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr,
+          device != kAudioObjectUnknown else { return false }
+
+    address.mSelector = kAudioDevicePropertyStreamConfiguration
+    address.mScope = kAudioObjectPropertyScopeInput
+    guard AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr,
+          size >= UInt32(MemoryLayout<AudioBufferList>.size) else { return false }
+    let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+    defer { raw.deallocate() }
+    guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, raw) == noErr else { return false }
+    let buffers = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+    return buffers.contains { $0.mNumberChannels > 0 }
+}
 
 final class Dictation {
     private let engine = AVAudioEngine()
@@ -27,6 +54,8 @@ final class Dictation {
     }
 
     func begin(locale: Locale) {
+        // Checked before the permission requests: they are pointless on a Mac that has nothing to record with.
+        guard hasAudioInputDevice() else { fail("audio-capture"); return }
         AVCaptureDevice.requestAccess(for: .audio) { granted in
             DispatchQueue.main.async {
                 guard !self.finished, !self.stopping else { return }
@@ -54,6 +83,8 @@ final class Dictation {
         let onDevice = preferOnDevice && recognizer.supportsOnDeviceRecognition
         request.requiresOnDeviceRecognition = onDevice
         self.request = request
+        // Checked again: the device can be unplugged while a permission prompt is open.
+        guard hasAudioInputDevice() else { fail("audio-capture"); return }
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { fail("audio-capture"); return }

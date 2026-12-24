@@ -1,3 +1,6 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -141,4 +144,41 @@ test("terminal events clear the active child before invoking send so restarts an
   failSend = false;
   assert.equal(resilient.start(), true, "a throwing terminal listener must not wedge dictation");
   resilient.cancel();
+});
+
+const hasSwift = process.platform === "darwin" && spawnSync("xcrun", ["--find", "swiftc"], { stdio: "ignore" }).status === 0;
+
+// Stands in for a Mac without a microphone: CoreAudio answers that there is no default input device.
+const NO_INPUT_DEVICE = `
+#include <CoreAudio/CoreAudio.h>
+static OSStatus get(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32 qualifierSize,
+                    const void *qualifier, UInt32 *size, void *data) {
+  if (address->mSelector == kAudioHardwarePropertyDefaultInputDevice) {
+    *(AudioDeviceID *)data = kAudioObjectUnknown;
+    return noErr;
+  }
+  return AudioObjectGetPropertyData(object, address, qualifierSize, qualifier, size, data);
+}
+__attribute__((used, section("__DATA,__interpose"))) static const void *interpose[] = { get, AudioObjectGetPropertyData };
+`;
+
+test("the native helper reports audio-capture on a Mac without a microphone", { skip: !hasSwift }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "persona-dictation-helper-"));
+  try {
+    const helper = join(dir, "helper"), stub = join(dir, "no-input.c"), library = join(dir, "no-input.dylib");
+    writeFileSync(stub, NO_INPUT_DEVICE);
+    for (const args of [
+      ["swiftc", "-Onone", join(import.meta.dirname, "..", "..", "native", "macos-dictation.swift"), "-o", helper],
+      ["clang", "-dynamiclib", "-framework", "CoreAudio", stub, "-o", library],
+    ]) {
+      const build = spawnSync("xcrun", args, { encoding: "utf8" });
+      assert.equal(build.status, 0, build.stderr);
+    }
+    const result = spawnSync(helper, [], { encoding: "utf8", timeout: 20_000, stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, DYLD_INSERT_LIBRARIES: library } });
+    const events = result.stdout.trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as object);
+    assert.deepEqual({ status: result.status, signal: result.signal, events },
+      { status: 0, signal: null, events: [{ type: "error", code: "audio-capture" }] });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
