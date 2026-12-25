@@ -1117,6 +1117,14 @@ class SpaceProWave43AssistantModelsTest {
             state = state,
             coordinator = coordinator,
         )
+        runWave44HardeningPart3(
+            scope = scope,
+            fakeApi = fakeApi,
+            sessA = sessA,
+            sessB = sessB,
+            state = state,
+            coordinator = coordinator,
+        )
     }
 
     private suspend fun kotlinx.coroutines.test.TestScope.runWave44HardeningPart2(
@@ -1341,7 +1349,16 @@ class SpaceProWave43AssistantModelsTest {
         advanceUntilIdle()
         assertEquals(SpatialAssistantModelsErrorKind.InvalidLauncher, state.value.assistantModels.feedbackErrorKind)
         assertTrue(fakeApi.setModelPickManagers.isEmpty())
+    }
 
+    private suspend fun kotlinx.coroutines.test.TestScope.runWave44HardeningPart3(
+        scope: TestScope,
+        fakeApi: FakeModelsAssistantManagement,
+        sessA: Session,
+        sessB: Session,
+        state: MutableStateFlow<SpatialUiState>,
+        coordinator: SpatialAssistantModelsCoordinator,
+    ) {
         // 29. R11 P1-2 / R12 P1-2 & P2-2:
         // (a) Cancelling a refresh that discovered a new default manager forces syncScope reload & rejects obsolete mutations;
         // (b) Shared SpatialDefaultManagerDiscovery invalidates Models immediately when Governance observes a new default!
@@ -1506,6 +1523,28 @@ class SpaceProWave43AssistantModelsTest {
         advanceUntilIdle()
         assertEquals("claude", state.value.assistantModels.selectedLauncherName)
 
+        runWave44HardeningPart4(
+            fakeApi = fakeApi,
+            sessA = sessA,
+            sessB = sessB,
+            state = state,
+            coordinator = coordinator,
+            sharedDiscovery = sharedDiscovery,
+            sharedLock = sharedLock,
+            modelsShared = modelsShared,
+        )
+    }
+
+    private suspend fun kotlinx.coroutines.test.TestScope.runWave44HardeningPart4(
+        fakeApi: FakeModelsAssistantManagement,
+        sessA: Session,
+        sessB: Session,
+        state: MutableStateFlow<SpatialUiState>,
+        coordinator: SpatialAssistantModelsCoordinator,
+        sharedDiscovery: persona.spacepro.state.SpatialDefaultManagerDiscovery,
+        sharedLock: Any,
+        modelsShared: SpatialAssistantModelsCoordinator,
+    ) {
         // (b) R15 P2-5: resolveInitialModelDraft places an existing non-catalog custom model into customModelInput
         // when typed models are supported, preserving it on Apply without changes!
         val offeredCatalog = listOf(
@@ -1544,7 +1583,7 @@ class SpaceProWave43AssistantModelsTest {
         // (a) R16 P2-5: No-session launcher discovery MUST choose a computer owned by effectiveManager (NEVER another manager's)!
         val machineB = persona.core.contracts.Machine(id = "mac-b", name = "Mac B", online = true, manager = "m-other")
         val machineA = persona.core.contracts.Machine(id = "mac-a", name = "Mac A", online = true, manager = "m-default-r16")
-        obsDefaultMgr = "m-default-r16"
+        modelsShared.defaultManagerIdOverride = { "m-default-r16" }
         state.value = state.value.copy(
             machines = listOf(machineB, machineA),
             sessions = emptyList(),
