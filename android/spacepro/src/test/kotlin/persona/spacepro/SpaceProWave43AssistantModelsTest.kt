@@ -3819,6 +3819,26 @@ class SpaceProWave43AssistantModelsTest {
         assertFalse(state.value.assistantModels.clearReconcilePending)
         sessionsOverride = null
 
+        runR23AuditHardeningPart2(
+            sharedLock = sharedLock,
+            runtime = runtime,
+            sessDefA = sessDefA,
+            sessExpA = sessExpA,
+            state = state,
+            sharedDiscovery = sharedDiscovery,
+            sessionsGates = sessionsGates,
+        )
+    }
+
+    private suspend fun kotlinx.coroutines.test.TestScope.runR23AuditHardeningPart2(
+        sharedLock: Any,
+        runtime: persona.spacepro.state.SpatialHubRuntime,
+        sessDefA: Session,
+        sessExpA: Session,
+        state: MutableStateFlow<SpatialUiState>,
+        sharedDiscovery: persona.spacepro.state.SpatialDefaultManagerDiscovery,
+        sessionsGates: ArrayDeque<CompletableDeferred<List<Session>>>,
+    ) {
         // 10. R24-P2-3 + Coverage: Direct runtime fencing proves BOTH (a) an older non-cancelled restore reconcile
         // reaching the runtime commit path after a newer clear reconcile returns Superseded without clobbering, AND
         // (b) an older single-session reconcile completing after a newer full HTTP snapshot returns Superseded!
